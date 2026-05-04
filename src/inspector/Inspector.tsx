@@ -1,4 +1,3 @@
-import React from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 
 interface InspectorProps {

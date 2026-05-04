@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import Canvas from './canvas/Canvas'
 import Inspector from './inspector/Inspector'
 
