@@ -1,135 +1,66 @@
-# OPS Simulator — Claude Code Reference
-# Auto-read by Claude Code every session. Keep this current.
+# Ops Simulator — Claude Code Reference
+# Auto-read every session. Keep this current.
 
-## Project
-Business Operations Simulator. Visual node-graph tool for modelling claims
-operations workflows. Users place nodes on a canvas, wire them together,
-configure parameters, and run a time-stepped simulation. See PRD.md for
-full requirements.
+## Product
+Visual digital twin of an operations shop (claims first). Users build their shop
+(Personas + Connectors), run it, and get an answer: "how many people do I need?"
+Tagline: Balance your customers, your people and your business.
+
+Source of truth for product scope: Confluence space SIM
+- Product Brief:      https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/66037
+- Vision & Roadmap:   https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/66100
+- Market Research:    https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/66054
+Engineering requirements: PRD.md (this repo).
+
+## Team
+- Toby Merritt — Product Owner and tester
+- Claude — PM and developer (Jira user "Claude")
 
 ## Stack
-TypeScript + React 18 + React Flow v12 + Vite + Zustand
-Desktop wrapper: DEFERRED — build in browser first, add Tauri when v1 is complete.
-
-## Entry Point
-npm run dev
+TypeScript + React 18 + React Flow v12 + Vite + Zustand + Vitest. Browser only.
+No server for the prototype. Desktop wrapper (Tauri) and cloud: deferred.
 
 ## Current Work
-Epic:   OPS-1 — Canvas & Node Foundation
-Task:   Canvas, node types, drag/connect, port wiring, workflow JSON round-trips
-Status: Scaffold complete — npm install + npm run dev works; 6/6 tests pass
+Prototype target: 2026-12-31. Jira project SIM.
+See Jira for the active task; update this line when the focus changes.
+Focus: SIM-14 docs refresh → SIM-16 discrete-event engine → SIM-17 validation.
 
 ## Hard Constraints — DO NOT VIOLATE
-1. No in-memory token storage during simulation. Event log to disk only (PRD 4.4).
-2. JSON workflow schema is fixed (PRD 10.1). Do not rename or add fields.
-3. Nodes must be instantiated dynamically at runtime from type config.
-4. Port connections must be typed and validated before being accepted.
-5. Simulation engine (src/simulation/) has zero UI imports — pure logic only.
-6. igoRate + nigoRate + escalationRate must equal exactly 1.0. Enforce in UI.
-7. Jira issue type is Task only. Story does not exist in this project.
-8. File paths must be cross-platform. No hard-coded Windows separators.
-
-## Naming Conventions
-Files:      kebab-case.ts / kebab-case.tsx
-Classes:    PascalCase
-Functions:  camelCase
-Constants:  UPPER_SNAKE_CASE
-Interfaces: PascalCase (e.g. Token, WorkflowNode, Connection)
-CSS:        kebab-case BEM (e.g. node-card--critical)
-Tests:      *.test.ts
-
-## Target Directory Structure
-ops-simulator-claude/
-├── CLAUDE.md
-├── PRD.md
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-├── tailwind.config.ts
-├── src/
-│   ├── main.tsx                 # Entry point
-│   ├── App.tsx                  # Root — mode switch Build/Run
-│   ├── canvas/
-│   │   ├── Canvas.tsx
-│   │   └── edges/
-│   ├── nodes/
-│   │   ├── InputNode.tsx
-│   │   ├── ProcessorNode.tsx
-│   │   ├── JunctionNode.tsx
-│   │   └── EndpointNode.tsx
-│   ├── simulation/              # NO UI imports in this folder
-│   │   ├── engine.ts
-│   │   ├── tick.ts
-│   │   └── eventLog.ts
-│   ├── inspector/
-│   │   └── Inspector.tsx
-│   ├── store/
-│   │   └── workflowStore.ts
-│   ├── types/
-│   │   └── index.ts
-│   └── utils/
-│       ├── csvExport.ts
-│       └── workflowIO.ts
-└── tests/
-
-## Key Interfaces (from PRD 4.8 — these are fixed)
-interface Token {
-  id: string;
-  createdTick: number;
-  state: 'queued' | 'processing' | 'complete' | 'failed';
-}
-
-interface WorkflowNode {
-  id: string;
-  type: 'input' | 'processor' | 'junction' | 'endpoint';
-  position: { x: number; y: number };
-  label: string;
-}
-
-interface Connection {
-  id: string;
-  fromNode: string;
-  fromPort: 'igo' | 'nigo' | 'escalate' | 'claims' | 'merged';
-  toNode: string;
-  toPort: 'claims' | 'flowA' | 'flowB';
-}
-
-interface Workflow {
-  version: string;
-  nodes: WorkflowNode[];
-  connections: Connection[];
-  settings: {
-    granularity: 'minute' | 'hour' | 'day';
-    speed: 1 | 2 | 5 | 10 | 50;
-    runDuration: number;
-  };
-}
-
-interface EventLogEntry {
-  tokenId: string;
-  event: 'created' | 'routed' | 'processed' | 'failed' | 'completed';
-  nodeId: string;
-  tick: number;
-  timestamp: number;
-  queueDepth: number;
-}
+1. src/simulation/ is pure TypeScript: zero UI, React, DOM or browser-storage imports.
+2. Engine is discrete-event with a seeded RNG. Same seed + same model = identical results.
+3. Results come from multiple replications and are reported as ranges, never a single run.
+4. Every engine change passes the validation suite (SIM-17) before merge.
+5. Routing splits from a step (e.g. IGO + NIGO + escalate) must total exactly 100%. Enforce in UI and validate on load.
+6. Connections are typed and validated before they are accepted.
+7. Shrinkage is never zero by default.
+8. The workflow JSON schema is versioned. Breaking changes bump the version and ship a migration.
+9. AI (SIM-12) only builds or explains models; it never calculates results. AI output is validated against the schema before loading.
+10. Never store AI API keys anywhere but browser local storage; never log them.
+11. Jira issue types: Epic and Task only (no Story).
+12. Cross-platform paths only.
 
 ## DO NOT
-- Generate placeholder/lorem ipsum data or stubs that silently do nothing
-- Add features not in PRD.md without asking
-- Modify the workflow JSON schema
-- Store tokens in RAM during simulation
-- Import UI modules into src/simulation/
-- Create Jira issues of type Story
-- Use Tauri yet — browser-first until v1 is feature complete
+- Add product features not in the Product Brief, Roadmap or a Jira task without asking the PO.
+- Ship placeholder logic that silently does nothing.
+- Hard-code real people's names or real company data; use synthetic data.
+- Start post-prototype epics (labels: post-prototype, v2, future) before the prototype ships.
+
+## Naming Conventions
+Files: kebab-case.ts / kebab-case.tsx (React components may use PascalCase.tsx)
+Types/interfaces/classes: PascalCase · functions/variables: camelCase · constants: UPPER_SNAKE_CASE
+Tests: *.test.ts
+
+## Workflow
+- Branch per Jira task: sim-<n>-short-name. PR title starts with the key (e.g. "SIM-16: ...").
+- One commit per working change; squash-merge to main.
+- The PO reviews demos at sprint end, not every PR.
+- Merging needs the PO's explicit approval in chat, for every PR. Keep PRs small so a quick
+  approval is safe; give each one a short summary.
+- Keep Jira status current; record decisions in Confluence.
 
 ## Repository
-GitHub: github.com/tobyjamesmerritt-cloud
-Local:  C:\Projects\ops-simulator-claude  (outside OneDrive — intentional)
-Commits: one per working feature, not per file
+GitHub: tobyjamesmerritt-cloud/ops-simulator-claude
+PO local path: C:\Projects\ops-simulator-claude (outside OneDrive — intentional)
 
-## Development Commands
-npm install          — install dependencies
-npm run dev          — start dev server
-npm run build        — production build
-npm run test         — run unit tests (Vitest)
+## Commands
+npm install · npm run dev · npm run build · npm run test
