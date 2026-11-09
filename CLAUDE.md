@@ -54,6 +54,8 @@ Tests: *.test.ts
 - Branch per Jira task: sim-<n>-short-name. PR title starts with the key (e.g. "SIM-16: ...").
 - One commit per working change; squash-merge to main.
 - The PO reviews demos at sprint end, not every PR.
+- Merging needs the PO's explicit approval in chat, for every PR. Keep PRs small so a quick
+  approval is safe; give each one a short summary.
 - Keep Jira status current; record decisions in Confluence.
 
 ## Repository
