@@ -1,4 +1,3 @@
-import React from 'react'
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react'
 
 type JunctionNodeType = Node<{ label: string }, 'junction'>

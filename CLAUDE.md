@@ -16,8 +16,8 @@ npm run dev
 
 ## Current Work
 Epic:   OPS-1 — Canvas & Node Foundation
-Task:   Scaffold — project structure and minimal entry point
-Status: Not started
+Task:   Canvas, node types, drag/connect, port wiring, workflow JSON round-trips
+Status: Scaffold complete — npm install + npm run dev works; 6/6 tests pass
 
 ## Hard Constraints — DO NOT VIOLATE
 1. No in-memory token storage during simulation. Event log to disk only (PRD 4.4).
