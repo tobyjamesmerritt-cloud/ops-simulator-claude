@@ -1,0 +1,415 @@
+/**
+ * Multi-step work network: sources feed steps, steps route finished work onward by
+ * percentage (e.g. IGO / NIGO / escalate), back to an earlier step as rework, or to
+ * a named exit. Each step has c identical workers and an implicit queue.
+ *
+ * Time unit: minutes. Pure TypeScript; no UI or browser imports.
+ */
+import { EventQueue } from './event-queue'
+import { createRng, type Rng } from './rng'
+import type { Sampler } from './distributions'
+
+/** Shares are percentages and must total exactly 100 for every source and step. */
+export interface Route {
+  /** Step id or exit id. */
+  to: string
+  /** Percentage of items leaving this node that take this route. */
+  share: number
+  /** Marks the route as rework (e.g. NIGO back to an earlier step). */
+  rework?: boolean
+}
+
+export interface SourceConfig {
+  id: string
+  /** Samples time between arrivals (minutes). */
+  interarrival: Sampler
+  routes: Route[]
+}
+
+/**
+ * - `oldest-first`: first come, first served at this step (default).
+ * - `rework-first`: rework items are served before first-pass items; FIFO within each.
+ */
+export type QueueOrder = 'oldest-first' | 'rework-first'
+
+export interface StepConfig {
+  id: string
+  /** Number of workers. */
+  servers: number
+  /** Samples handle time (minutes). */
+  service: Sampler
+  routes: Route[]
+  queueOrder?: QueueOrder
+}
+
+export interface NetworkModel {
+  sources: SourceConfig[]
+  steps: StepConfig[]
+  /** Named end points, e.g. "closed", "siu-referral". */
+  exits: string[]
+}
+
+export interface NetworkRunConfig {
+  /** Simulated length in minutes. */
+  duration: number
+  /** Minutes to ignore at the start for statistics (warm-up). */
+  warmup?: number
+  seed: number
+}
+
+export interface StepResult {
+  /** Items that reached the step (first pass + rework), whole run. */
+  arrived: number
+  /** Of which arrived via a rework route. */
+  reworkArrived: number
+  completed: number
+  waitingAtEnd: number
+  inServiceAtEnd: number
+  /** Mean wait in queue (minutes), services started after warm-up. */
+  meanWait: number
+  /** Mean wait for rework items only; NaN if none. */
+  meanWaitRework: number
+  /** Mean wait for first-pass items only; NaN if none. */
+  meanWaitFirstPass: number
+  /** Busy worker-minutes / available worker-minutes after warm-up. */
+  utilisation: number
+  /** Time-average number waiting + in service after warm-up. */
+  meanNumberInSystem: number
+  /** Completions per minute after warm-up. */
+  throughput: number
+}
+
+export interface NetworkResult {
+  /** Items created by sources, whole run. */
+  arrived: number
+  /** Items that left through each exit, whole run. */
+  exited: Record<string, number>
+  /** Items still inside the network at the end (waiting or in service). */
+  workInProgressAtEnd: number
+  /** Mean end-to-end time (minutes) for items exiting after warm-up. */
+  meanTimeInNetwork: number
+  /** Mean number of rework loops per item exiting after warm-up. */
+  meanReworkPerItem: number
+  steps: Record<string, StepResult>
+}
+
+export interface ValidationIssue {
+  path: string
+  message: string
+}
+
+const SHARE_TOLERANCE = 1e-9
+
+/** Checks a model before it is run. Returns an empty array when valid. */
+export function validateNetwork(model: NetworkModel): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const ids = new Map<string, string>()
+  const claim = (id: string, path: string): void => {
+    if (!id) issues.push({ path, message: 'id must not be empty' })
+    else if (ids.has(id)) issues.push({ path, message: `duplicate id "${id}" (also ${ids.get(id)})` })
+    else ids.set(id, path)
+  }
+  model.sources.forEach((s, i) => claim(s.id, `sources[${i}]`))
+  model.steps.forEach((s, i) => claim(s.id, `steps[${i}]`))
+  model.exits.forEach((e, i) => claim(e, `exits[${i}]`))
+
+  const stepIds = new Set(model.steps.map((s) => s.id))
+  const exitIds = new Set(model.exits)
+
+  if (model.sources.length === 0) issues.push({ path: 'sources', message: 'at least one source is required' })
+  if (model.exits.length === 0) issues.push({ path: 'exits', message: 'at least one exit is required' })
+
+  const checkRoutes = (routes: Route[], path: string, isSource: boolean): void => {
+    if (routes.length === 0) {
+      issues.push({ path: `${path}.routes`, message: 'at least one route is required' })
+      return
+    }
+    let total = 0
+    routes.forEach((r, i) => {
+      const rp = `${path}.routes[${i}]`
+      if (!stepIds.has(r.to) && !exitIds.has(r.to)) issues.push({ path: rp, message: `unknown target "${r.to}"` })
+      if (isSource && exitIds.has(r.to)) issues.push({ path: rp, message: 'a source must route to a step' })
+      if (r.rework && !stepIds.has(r.to)) issues.push({ path: rp, message: 'a rework route must go to a step' })
+      if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
+      else total += r.share
+    })
+    if (Math.abs(total - 100) > SHARE_TOLERANCE) {
+      issues.push({ path: `${path}.routes`, message: `shares must total 100% (got ${total}%)` })
+    }
+  }
+
+  model.sources.forEach((s, i) => checkRoutes(s.routes, `sources[${i}]`, true))
+  model.steps.forEach((s, i) => {
+    const p = `steps[${i}]`
+    if (!Number.isInteger(s.servers) || s.servers < 1) issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    checkRoutes(s.routes, p, false)
+  })
+
+  // Every step must be able to reach an exit; otherwise work is trapped forever.
+  if (issues.length === 0) {
+    const canExit = new Set<string>()
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const s of model.steps) {
+        if (canExit.has(s.id)) continue
+        if (s.routes.some((r) => r.share > 0 && (exitIds.has(r.to) || canExit.has(r.to)))) {
+          canExit.add(s.id)
+          changed = true
+        }
+      }
+    }
+    model.steps.forEach((s, i) => {
+      if (!canExit.has(s.id)) issues.push({ path: `steps[${i}]`, message: `work at "${s.id}" can never reach an exit` })
+    })
+  }
+  return issues
+}
+
+function assertValid(model: NetworkModel): void {
+  const issues = validateNetwork(model)
+  if (issues.length) throw new Error(`invalid network: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`)
+}
+
+/** Picks a route with one uniform draw. Shares are percentages totalling 100. */
+function pickRoute(routes: Route[], rng: Rng): Route {
+  const u = rng.next() * 100
+  let acc = 0
+  for (const r of routes) {
+    acc += r.share
+    if (u < acc) return r
+  }
+  // Floating-point edge: fall back to the last route with a positive share.
+  for (let i = routes.length - 1; i >= 0; i--) if (routes[i].share > 0) return routes[i]
+  return routes[routes.length - 1]
+}
+
+/** FIFO with O(1) amortised push/shift (Array.shift is O(n) on large backlogs). */
+class Fifo<T> {
+  private items: T[] = []
+  private head = 0
+  get length(): number {
+    return this.items.length - this.head
+  }
+  push(x: T): void {
+    this.items.push(x)
+  }
+  shift(): T | undefined {
+    if (this.head >= this.items.length) return undefined
+    const x = this.items[this.head++]
+    if (this.head > 1024 && this.head * 2 > this.items.length) {
+      this.items = this.items.slice(this.head)
+      this.head = 0
+    }
+    return x
+  }
+}
+
+interface Item {
+  id: number
+  createdAt: number
+  /** Time the item joined its current step's queue. */
+  enteredStepAt: number
+  /** Whether the current visit came via a rework route. */
+  isRework: boolean
+  reworkCount: number
+}
+
+interface StepState {
+  cfg: StepConfig
+  busy: number
+  firstPass: Fifo<Item>
+  rework: Fifo<Item>
+  arrived: number
+  reworkArrived: number
+  completed: number
+  waitSum: number
+  waitCount: number
+  waitSumRework: number
+  waitCountRework: number
+  busyArea: number
+  numberArea: number
+  completedAfterWarmup: number
+}
+
+type Ev =
+  | { kind: 'arrival'; source: number }
+  | { kind: 'departure'; step: number; item: Item }
+
+/**
+ * Expected visits per minute to each step (traffic equations), from mean source
+ * rates and routing shares. Used to validate the engine and for quick estimates.
+ */
+export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
+  assertValid(model)
+  const external: Record<string, number> = {}
+  for (const s of model.steps) external[s.id] = 0
+  for (const src of model.sources) {
+    const m = meanInterarrival[src.id]
+    if (!(m > 0)) throw new Error(`trafficRates: mean interarrival for "${src.id}" must be > 0`)
+    for (const r of src.routes) external[r.to] += (r.share / 100) / m
+  }
+  let rates = { ...external }
+  for (let iter = 0; iter < 100_000; iter++) {
+    const next: Record<string, number> = { ...external }
+    for (const s of model.steps) {
+      for (const r of s.routes) if (r.to in next) next[r.to] += rates[s.id] * (r.share / 100)
+    }
+    const delta = Math.max(...model.steps.map((s) => Math.abs(next[s.id] - rates[s.id])))
+    rates = next
+    if (delta < 1e-14) return rates
+  }
+  throw new Error('trafficRates: did not converge')
+}
+
+export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkResult {
+  assertValid(model)
+  if (!(cfg.duration > 0)) throw new Error('duration must be > 0')
+  const warmup = cfg.warmup ?? 0
+  if (warmup < 0 || warmup >= cfg.duration) throw new Error('warmup must be in [0, duration)')
+
+  const rng = createRng(cfg.seed)
+  const events = new EventQueue<Ev>()
+  const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
+  const steps: StepState[] = model.steps.map((s) => ({
+    cfg: s,
+    busy: 0,
+    firstPass: new Fifo<Item>(),
+    rework: new Fifo<Item>(),
+    arrived: 0,
+    reworkArrived: 0,
+    completed: 0,
+    waitSum: 0,
+    waitCount: 0,
+    waitSumRework: 0,
+    waitCountRework: 0,
+    busyArea: 0,
+    numberArea: 0,
+    completedAfterWarmup: 0,
+  }))
+  const exited: Record<string, number> = {}
+  for (const e of model.exits) exited[e] = 0
+
+  let now = 0
+  let lastT = 0
+  let nextId = 0
+  let arrived = 0
+  let timeInNetworkSum = 0
+  let reworkSum = 0
+  let exitedAfterWarmup = 0
+
+  const advance = (t: number): void => {
+    const from = Math.max(lastT, warmup)
+    const to = Math.max(t, warmup)
+    if (to > from) {
+      const dt = to - from
+      for (const s of steps) {
+        s.busyArea += s.busy * dt
+        s.numberArea += (s.busy + s.firstPass.length + s.rework.length) * dt
+      }
+    }
+    lastT = t
+  }
+
+  const startService = (si: number, item: Item): void => {
+    const s = steps[si]
+    s.busy++
+    if (now >= warmup) {
+      const wait = now - item.enteredStepAt
+      s.waitSum += wait
+      s.waitCount++
+      if (item.isRework) {
+        s.waitSumRework += wait
+        s.waitCountRework++
+      }
+    }
+    events.schedule(now + s.cfg.service(rng), { kind: 'departure', step: si, item })
+  }
+
+  const nextInQueue = (s: StepState): Item | undefined => {
+    if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
+    // oldest-first: a single FIFO is kept in `firstPass`.
+    return s.firstPass.shift()
+  }
+
+  const send = (item: Item, route: Route): void => {
+    const si = stepIndex.get(route.to)
+    if (si === undefined) {
+      exited[route.to]++
+      if (now >= warmup) {
+        timeInNetworkSum += now - item.createdAt
+        reworkSum += item.reworkCount
+        exitedAfterWarmup++
+      }
+      return
+    }
+    const s = steps[si]
+    item.enteredStepAt = now
+    item.isRework = route.rework === true
+    if (item.isRework) {
+      item.reworkCount++
+      s.reworkArrived++
+    }
+    s.arrived++
+    if (s.busy < s.cfg.servers) startService(si, item)
+    else if (item.isRework && s.cfg.queueOrder === 'rework-first') s.rework.push(item)
+    else s.firstPass.push(item)
+  }
+
+  model.sources.forEach((src, i) => events.schedule(src.interarrival(rng), { kind: 'arrival', source: i }))
+
+  while (events.size > 0) {
+    if ((events.peekTime() as number) > cfg.duration) break
+    const ev = events.pop()!
+    advance(ev.time)
+    now = ev.time
+    const p = ev.payload
+    if (p.kind === 'arrival') {
+      const src = model.sources[p.source]
+      arrived++
+      const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
+      send(item, pickRoute(src.routes, rng))
+      events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
+    } else {
+      const s = steps[p.step]
+      s.busy--
+      s.completed++
+      if (now >= warmup) s.completedAfterWarmup++
+      const next = nextInQueue(s)
+      if (next) startService(p.step, next)
+      send(p.item, pickRoute(s.cfg.routes, rng))
+    }
+  }
+  advance(cfg.duration)
+
+  const observed = cfg.duration - warmup
+  const stepResults: Record<string, StepResult> = {}
+  let wip = 0
+  for (const s of steps) {
+    const waiting = s.firstPass.length + s.rework.length
+    wip += waiting + s.busy
+    const firstPassCount = s.waitCount - s.waitCountRework
+    stepResults[s.cfg.id] = {
+      arrived: s.arrived,
+      reworkArrived: s.reworkArrived,
+      completed: s.completed,
+      waitingAtEnd: waiting,
+      inServiceAtEnd: s.busy,
+      meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
+      meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
+      meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
+      utilisation: s.busyArea / (s.cfg.servers * observed),
+      meanNumberInSystem: s.numberArea / observed,
+      throughput: s.completedAfterWarmup / observed,
+    }
+  }
+
+  return {
+    arrived,
+    exited,
+    workInProgressAtEnd: wip,
+    meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
+    meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
+    steps: stepResults,
+  }
+}
