@@ -8,6 +8,7 @@
 import { EventQueue } from './event-queue'
 import { createRng, type Rng } from './rng'
 import type { Sampler } from './distributions'
+import { compileRoster, validateShifts, weekOffsetOfDate, type Roster, type ShiftTemplate } from './calendar'
 
 /** Shares are percentages and must total exactly 100 for every source and step. */
 export interface Route {
@@ -32,10 +33,19 @@ export interface SourceConfig {
  */
 export type QueueOrder = 'oldest-first' | 'rework-first'
 
+/**
+ * Staffing is either a fixed number of workers (`servers`, on duty 24/7) or a weekly
+ * roster of `shifts`. Give exactly one.
+ *
+ * When a shift ends, workers finish the item in hand before leaving (no item is cut
+ * off part-way); that extra time is reported as `overrunMinutes`.
+ */
 export interface StepConfig {
   id: string
-  /** Number of workers. */
-  servers: number
+  /** Number of workers on duty around the clock. */
+  servers?: number
+  /** Weekly roster; capacity at any moment is the sum of headcounts on shift. */
+  shifts?: ShiftTemplate[]
   /** Samples handle time (minutes). */
   service: Sampler
   routes: Route[]
@@ -55,6 +65,11 @@ export interface NetworkRunConfig {
   /** Minutes to ignore at the start for statistics (warm-up). */
   warmup?: number
   seed: number
+  /**
+   * Calendar date of time 0 ("YYYY-MM-DD", run starts at 00:00). Sets the weekday that
+   * rosters line up with. Default: the run starts on a Monday.
+   */
+  startDate?: string
 }
 
 export interface StepResult {
@@ -71,8 +86,12 @@ export interface StepResult {
   meanWaitRework: number
   /** Mean wait for first-pass items only; NaN if none. */
   meanWaitFirstPass: number
-  /** Busy worker-minutes / available worker-minutes after warm-up. */
+  /** Busy rostered worker-minutes / rostered worker-minutes after warm-up (0 if never rostered). */
   utilisation: number
+  /** Rostered worker-minutes after warm-up. */
+  rosteredMinutes: number
+  /** Worker-minutes spent finishing items after a shift ended, after warm-up. */
+  overrunMinutes: number
   /** Time-average number waiting + in service after warm-up. */
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
@@ -141,7 +160,13 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   model.sources.forEach((s, i) => checkRoutes(s.routes, `sources[${i}]`, true))
   model.steps.forEach((s, i) => {
     const p = `steps[${i}]`
-    if (!Number.isInteger(s.servers) || s.servers < 1) issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    if (s.servers !== undefined && s.shifts !== undefined) {
+      issues.push({ path: p, message: 'give either servers or shifts, not both' })
+    } else if (s.shifts !== undefined) {
+      issues.push(...validateShifts(s.shifts, `${p}.shifts`))
+    } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
+      issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    }
     checkRoutes(s.routes, p, false)
   })
 
@@ -217,6 +242,10 @@ interface Item {
 
 interface StepState {
   cfg: StepConfig
+  /** Undefined for fixed 24/7 staffing. */
+  roster: Roster | undefined
+  /** Workers currently on shift. */
+  capacity: number
   busy: number
   firstPass: Fifo<Item>
   rework: Fifo<Item>
@@ -228,6 +257,8 @@ interface StepState {
   waitSumRework: number
   waitCountRework: number
   busyArea: number
+  capacityArea: number
+  overrunArea: number
   numberArea: number
   completedAfterWarmup: number
 }
@@ -235,6 +266,7 @@ interface StepState {
 type Ev =
   | { kind: 'arrival'; source: number }
   | { kind: 'departure'; step: number; item: Item }
+  | { kind: 'shift'; step: number }
 
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
@@ -268,25 +300,33 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const warmup = cfg.warmup ?? 0
   if (warmup < 0 || warmup >= cfg.duration) throw new Error('warmup must be in [0, duration)')
 
+  const weekOffsetAtStart = cfg.startDate === undefined ? 0 : weekOffsetOfDate(cfg.startDate)
   const rng = createRng(cfg.seed)
   const events = new EventQueue<Ev>()
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
-  const steps: StepState[] = model.steps.map((s) => ({
-    cfg: s,
-    busy: 0,
-    firstPass: new Fifo<Item>(),
-    rework: new Fifo<Item>(),
-    arrived: 0,
-    reworkArrived: 0,
-    completed: 0,
-    waitSum: 0,
-    waitCount: 0,
-    waitSumRework: 0,
-    waitCountRework: 0,
-    busyArea: 0,
-    numberArea: 0,
-    completedAfterWarmup: 0,
-  }))
+  const steps: StepState[] = model.steps.map((s) => {
+    const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
+    return {
+      cfg: s,
+      roster,
+      capacity: roster ? roster.capacityAt(0) : (s.servers as number),
+      busy: 0,
+      firstPass: new Fifo<Item>(),
+      rework: new Fifo<Item>(),
+      arrived: 0,
+      reworkArrived: 0,
+      completed: 0,
+      waitSum: 0,
+      waitCount: 0,
+      waitSumRework: 0,
+      waitCountRework: 0,
+      busyArea: 0,
+      capacityArea: 0,
+      overrunArea: 0,
+      numberArea: 0,
+      completedAfterWarmup: 0,
+    }
+  })
   const exited: Record<string, number> = {}
   for (const e of model.exits) exited[e] = 0
 
@@ -304,7 +344,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (to > from) {
       const dt = to - from
       for (const s of steps) {
-        s.busyArea += s.busy * dt
+        const onRoster = Math.min(s.busy, s.capacity)
+        s.busyArea += onRoster * dt
+        s.overrunArea += (s.busy - onRoster) * dt
+        s.capacityArea += s.capacity * dt
         s.numberArea += (s.busy + s.firstPass.length + s.rework.length) * dt
       }
     }
@@ -351,12 +394,18 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       s.reworkArrived++
     }
     s.arrived++
-    if (s.busy < s.cfg.servers) startService(si, item)
+    if (s.busy < s.capacity) startService(si, item)
     else if (item.isRework && s.cfg.queueOrder === 'rework-first') s.rework.push(item)
     else s.firstPass.push(item)
   }
 
   model.sources.forEach((src, i) => events.schedule(src.interarrival(rng), { kind: 'arrival', source: i }))
+  // Shift changes draw no random numbers, so adding a roster never disturbs the arrival
+  // and handle-time streams of an otherwise identical model.
+  steps.forEach((s, i) => {
+    const t = s.roster?.nextChangeAfter(0) ?? Infinity
+    if (t < Infinity) events.schedule(t, { kind: 'shift', step: i })
+  })
 
   while (events.size > 0) {
     if ((events.peekTime() as number) > cfg.duration) break
@@ -370,14 +419,28 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
-    } else {
+    } else if (p.kind === 'departure') {
       const s = steps[p.step]
       s.busy--
       s.completed++
       if (now >= warmup) s.completedAfterWarmup++
-      const next = nextInQueue(s)
-      if (next) startService(p.step, next)
+      if (s.busy < s.capacity) {
+        const next = nextInQueue(s)
+        if (next) startService(p.step, next)
+      }
       send(p.item, pickRoute(s.cfg.routes, rng))
+    } else {
+      const s = steps[p.step]
+      const roster = s.roster as Roster
+      s.capacity = roster.capacityAt(now)
+      // Workers coming on shift pick up waiting work. Workers going off shift finish
+      // their current item; no new work starts while busy >= capacity.
+      while (s.busy < s.capacity) {
+        const next = nextInQueue(s)
+        if (!next) break
+        startService(p.step, next)
+      }
+      events.schedule(roster.nextChangeAfter(now), { kind: 'shift', step: p.step })
     }
   }
   advance(cfg.duration)
@@ -398,7 +461,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
-      utilisation: s.busyArea / (s.cfg.servers * observed),
+      utilisation: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
+      rosteredMinutes: s.capacityArea,
+      overrunMinutes: s.overrunArea,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
     }

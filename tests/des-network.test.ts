@@ -179,7 +179,7 @@ describe('network: invariants and queue order', () => {
 
 describe('network: reference claims scenario v0.1 (Auto PD, synthetic)', () => {
   // Confluence "Reference Scenario — Claims Assumptions v0.1": 80,000 Auto PD claims a
-  // year, arriving 24/7 here (calendars come in a later slice). Touch times use
+  // year, arriving 24/7 and staffed 24/7 here (rostered version in des-calendar.test.ts). Touch times use
   // triangular(easy, usual, hard). NIGO at FNOL 15% (callback, back to FNOL);
   // SIU referral 5% at triage. Handling touch time only; external waits come later.
   const perMinute = 80_000 / 365 / 1440
@@ -222,7 +222,7 @@ describe('network: reference claims scenario v0.1 (Auto PD, synthetic)', () => {
     }, 10)
     for (const id of ['fnol', 'triage', 'handling', 'payment'] as const) {
       const cfg = model.steps.find((s) => s.id === id)!
-      expectClose(sim[id], (rates[id] * meanTouch[id]) / cfg.servers)
+      expectClose(sim[id], (rates[id] * meanTouch[id]) / cfg.servers!)
     }
     expectClose(sim.siuShare, 0.05)
     expectClose(sim.rework, 0.15 / 0.85)
