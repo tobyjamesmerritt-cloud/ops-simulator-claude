@@ -82,6 +82,50 @@ export interface NetworkRunConfig {
    * rosters line up with. Default: the run starts on a Monday.
    */
   startDate?: string
+  /**
+   * When set, results also include a `timeline`: the run cut into periods of this many
+   * minutes (1440 = daily), from time 0. The summary results are unchanged.
+   */
+  bucketMinutes?: number
+}
+
+/** One step's results per period. Arrays have one entry per period. */
+export interface StepTimeline {
+  /** Items that reached the step in the period. */
+  arrived: number[]
+  completed: number[]
+  /** Items waiting in the queue at the end of the period. */
+  waitingAtEnd: number[]
+  inServiceAtEnd: number[]
+  /** Worker-minutes spent working in the period (rostered time plus overrun). */
+  busyMinutes: number[]
+  /** Worker-minutes rostered in the period. */
+  rosteredMinutes: number[]
+  /** Total queue wait (minutes) of items whose service started in the period. */
+  waitMinutes: number[]
+  /** Number of items whose service started in the period. */
+  started: number[]
+}
+
+/**
+ * Results over time. Flows (arrived, exited, completed) are totals within each period;
+ * stocks (open, waiting) are values at the end of each period. The last period is
+ * shorter when the run length is not a whole number of periods.
+ * Something that happens exactly on a boundary counts in the period that follows.
+ */
+export interface NetworkTimeline {
+  bucketMinutes: number
+  /** End time of each period, minutes from the run start. */
+  periodEnd: number[]
+  /** Items created by each source in the period. */
+  arrivedBySource: Record<string, number[]>
+  /** Items that left through each exit in the period. */
+  exited: Record<string, number[]>
+  /** Items open at the end of the period: waiting, in service or in an external wait. */
+  openAtEnd: number[]
+  /** Of which in an external wait. */
+  waitingExternallyAtEnd: number[]
+  steps: Record<string, StepTimeline>
 }
 
 export interface StepResult {
@@ -126,6 +170,8 @@ export interface NetworkResult {
   /** Mean number of rework loops per item exiting after warm-up. */
   meanReworkPerItem: number
   steps: Record<string, StepResult>
+  /** Present only when `bucketMinutes` was given. */
+  timeline?: NetworkTimeline
 }
 
 export interface ValidationIssue {
@@ -373,6 +419,11 @@ interface StepState {
   overrunArea: number
   numberArea: number
   completedAfterWarmup: number
+  /** Whole-run totals (not cut by warm-up), used for the timeline. */
+  busyAll: number
+  capacityAll: number
+  waitAll: number
+  startedAll: number
 }
 
 type Ev =
@@ -380,6 +431,7 @@ type Ev =
   | { kind: 'departure'; step: number; item: Item }
   | { kind: 'shift'; step: number }
   | { kind: 'return'; item: Item; route: Route }
+  | { kind: 'period' }
 
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
@@ -413,6 +465,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   if (!(cfg.duration > 0)) throw new Error('duration must be > 0')
   const warmup = cfg.warmup ?? 0
   if (warmup < 0 || warmup >= cfg.duration) throw new Error('warmup must be in [0, duration)')
+  const bucket = cfg.bucketMinutes
+  if (bucket !== undefined && !(Number.isFinite(bucket) && bucket > 0)) throw new Error('bucketMinutes must be > 0')
 
   const weekOffsetAtStart = cfg.startDate === undefined ? 0 : weekOffsetOfDate(cfg.startDate)
   const rng = createRng(cfg.seed)
@@ -441,6 +495,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       overrunArea: 0,
       numberArea: 0,
       completedAfterWarmup: 0,
+      busyAll: 0,
+      capacityAll: 0,
+      waitAll: 0,
+      startedAll: 0,
     }
   })
   const exited: Record<string, number> = {}
@@ -454,8 +512,63 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let reworkSum = 0
   let exitedAfterWarmup = 0
   let waitingExternally = 0
+  const arrivedBySource = model.sources.map(() => 0)
+
+  // Timeline: at each period boundary, record the change in the running totals.
+  const timeline: NetworkTimeline | undefined = bucket === undefined ? undefined : {
+    bucketMinutes: bucket,
+    periodEnd: [],
+    arrivedBySource: Object.fromEntries(model.sources.map((s) => [s.id, []])),
+    exited: Object.fromEntries(model.exits.map((e) => [e, []])),
+    openAtEnd: [],
+    waitingExternallyAtEnd: [],
+    steps: Object.fromEntries(model.steps.map((s) => [s.id, {
+      arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
+      busyMinutes: [], rosteredMinutes: [], waitMinutes: [], started: [],
+    }])),
+  }
+  const prevSource = model.sources.map(() => 0)
+  const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, wait: 0, started: 0 }))
+  const closePeriod = (t: number): void => {
+    const tl = timeline as NetworkTimeline
+    tl.periodEnd.push(t)
+    model.sources.forEach((src, i) => {
+      tl.arrivedBySource[src.id].push(arrivedBySource[i] - prevSource[i])
+      prevSource[i] = arrivedBySource[i]
+    })
+    for (const e of model.exits) {
+      tl.exited[e].push(exited[e] - prevExit[e])
+      prevExit[e] = exited[e]
+    }
+    let open = waitingExternally
+    steps.forEach((s, i) => {
+      const out = tl.steps[s.cfg.id]
+      const prev = prevStep[i]
+      const waiting = s.firstPass.length + s.rework.length
+      open += waiting + s.busy
+      out.arrived.push(s.arrived - prev.arrived)
+      out.completed.push(s.completed - prev.completed)
+      out.waitingAtEnd.push(waiting)
+      out.inServiceAtEnd.push(s.busy)
+      out.busyMinutes.push(s.busyAll - prev.busy)
+      out.rosteredMinutes.push(s.capacityAll - prev.capacity)
+      out.waitMinutes.push(s.waitAll - prev.wait)
+      out.started.push(s.startedAll - prev.started)
+      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, wait: s.waitAll, started: s.startedAll }
+    })
+    tl.openAtEnd.push(open)
+    tl.waitingExternallyAtEnd.push(waitingExternally)
+  }
 
   const advance = (t: number): void => {
+    if (bucket !== undefined && t > lastT) {
+      const dtAll = t - lastT
+      for (const s of steps) {
+        s.busyAll += s.busy * dtAll
+        s.capacityAll += s.capacity * dtAll
+      }
+    }
     const from = Math.max(lastT, warmup)
     const to = Math.max(t, warmup)
     if (to > from) {
@@ -474,6 +587,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const startService = (si: number, item: Item): void => {
     const s = steps[si]
     s.busy++
+    s.waitAll += now - item.enteredStepAt
+    s.startedAll++
     if (now >= warmup) {
       const wait = now - item.enteredStepAt
       s.waitSum += wait
@@ -533,6 +648,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const t = s.roster?.nextChangeAfter(0) ?? Infinity
     if (t < Infinity) events.schedule(t, { kind: 'shift', step: i })
   })
+  // Period boundaries draw no random numbers either, so asking for a timeline never
+  // changes what happens in the run.
+  if (bucket !== undefined) events.schedule(bucket, { kind: 'period' })
 
   while (events.size > 0) {
     if ((events.peekTime() as number) > cfg.duration) break
@@ -543,6 +661,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (p.kind === 'arrival') {
       const src = model.sources[p.source]
       arrived++
+      arrivedBySource[p.source]++
       const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
@@ -559,6 +678,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else if (p.kind === 'return') {
       waitingExternally--
       enter(p.item, p.route, true)
+    } else if (p.kind === 'period') {
+      closePeriod(now)
+      // Multiply rather than add, so boundaries never drift with rounding.
+      events.schedule(((timeline as NetworkTimeline).periodEnd.length + 1) * (bucket as number), { kind: 'period' })
     } else {
       const s = steps[p.step]
       const roster = s.roster as Roster
@@ -574,6 +697,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
   advance(cfg.duration)
+  if (timeline && (timeline.periodEnd.length === 0 || timeline.periodEnd[timeline.periodEnd.length - 1] < cfg.duration)) {
+    closePeriod(cfg.duration)
+  }
 
   const observed = cfg.duration - warmup
   const stepResults: Record<string, StepResult> = {}
@@ -608,5 +734,6 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
     steps: stepResults,
+    ...(timeline ? { timeline } : {}),
   }
 }
