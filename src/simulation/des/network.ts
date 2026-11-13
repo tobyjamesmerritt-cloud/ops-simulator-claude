@@ -46,11 +46,19 @@ export type QueueOrder = 'oldest-first' | 'oldest-at-step' | 'rework-first'
 export const QUEUE_ORDERS: readonly QueueOrder[] = ['oldest-first', 'oldest-at-step', 'rework-first']
 
 /**
+ * Default shift-end cut-off (minutes), per PO decision 2026-11-13: at shift end an item
+ * with more than this much handle time left is paused; anything shorter is finished.
+ */
+export const DEFAULT_SHIFT_END_CUTOFF = 15
+
+/**
  * Staffing is either a fixed number of workers (`servers`, on duty 24/7) or a weekly
  * roster of `shifts`. Give exactly one.
  *
- * When a shift ends, workers finish the item in hand before leaving (no item is cut
- * off part-way); that extra time is reported as `overrunMinutes`.
+ * When a shift ends, each worker going off shift either finishes the item in hand
+ * (that extra time is reported as `overrunMinutes`) or, if more than `shiftEndCutoff`
+ * minutes are left, pauses it. A paused item keeps its remaining handle time and is
+ * resumed by the first free worker at this step, ahead of the queue.
  */
 export interface StepConfig {
   id: string
@@ -62,6 +70,11 @@ export interface StepConfig {
   service: Sampler
   routes: Route[]
   queueOrder?: QueueOrder
+  /**
+   * Shift-end cut-off in minutes (only with `shifts`). Default
+   * `DEFAULT_SHIFT_END_CUTOFF`. `Infinity` means always finish the item in hand.
+   */
+  shiftEndCutoff?: number
 }
 
 export interface NetworkModel {
@@ -94,9 +107,13 @@ export interface StepTimeline {
   /** Items that reached the step in the period. */
   arrived: number[]
   completed: number[]
-  /** Items waiting in the queue at the end of the period. */
+  /** Items waiting in the queue at the end of the period, including paused items. */
   waitingAtEnd: number[]
+  /** Of which paused at a shift end. */
+  pausedAtEnd: number[]
   inServiceAtEnd: number[]
+  /** Times an item was paused at a shift end in the period. */
+  paused: number[]
   /** Worker-minutes spent working in the period (rostered time plus overrun). */
   busyMinutes: number[]
   /** Worker-minutes rostered in the period. */
@@ -136,8 +153,13 @@ export interface StepResult {
   /** Of which arrived after an external wait on the route. */
   arrivedAfterWait: number
   completed: number
+  /** Items waiting at the end, including paused items. */
   waitingAtEnd: number
+  /** Of which paused at a shift end and not yet resumed. */
+  pausedAtEnd: number
   inServiceAtEnd: number
+  /** Times an item was paused at a shift end, whole run. */
+  paused: number
   /** Mean wait in queue (minutes), services started after warm-up. */
   meanWait: number
   /** Mean wait for rework items only; NaN if none. */
@@ -233,6 +255,13 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       issues.push(...validateShifts(s.shifts, `${p}.shifts`))
     } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
       issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    }
+    if (s.shiftEndCutoff !== undefined) {
+      if (s.shifts === undefined) {
+        issues.push({ path: `${p}.shiftEndCutoff`, message: 'a shift-end cut-off needs shifts' })
+      } else if (typeof s.shiftEndCutoff !== 'number' || Number.isNaN(s.shiftEndCutoff) || s.shiftEndCutoff < 0) {
+        issues.push({ path: `${p}.shiftEndCutoff`, message: `shift-end cut-off must be >= 0 minutes (got ${s.shiftEndCutoff})` })
+      }
     }
     if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
@@ -393,6 +422,16 @@ interface Item {
   /** Whether the current visit came via a rework route. */
   isRework: boolean
   reworkCount: number
+  /** Handle time still to do, set while the item is paused. */
+  remaining: number
+}
+
+interface InService {
+  item: Item
+  /** Scheduled completion time. */
+  end: number
+  /** Matches the departure event; a paused item's old departure is ignored. */
+  token: number
 }
 
 interface StepState {
@@ -406,6 +445,12 @@ interface StepState {
   firstPass: ItemQueue
   /** Rework waiting under `rework-first`; empty otherwise. */
   rework: ItemQueue
+  /** Items paused at a shift end; served before both queues. */
+  paused: ItemQueue
+  /** Items in service, by item id. */
+  inService: Map<number, InService>
+  cutoff: number
+  pausedCount: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -428,7 +473,7 @@ interface StepState {
 
 type Ev =
   | { kind: 'arrival'; source: number }
-  | { kind: 'departure'; step: number; item: Item }
+  | { kind: 'departure'; step: number; item: Item; token: number }
   | { kind: 'shift'; step: number }
   | { kind: 'return'; item: Item; route: Route }
   | { kind: 'period' }
@@ -482,6 +527,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       busy: 0,
       firstPass: newQueue(),
       rework: newQueue(),
+      paused: new OldestClaimHeap(),
+      inService: new Map(),
+      cutoff: s.shiftEndCutoff ?? DEFAULT_SHIFT_END_CUTOFF,
+      pausedCount: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -512,6 +561,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let reworkSum = 0
   let exitedAfterWarmup = 0
   let waitingExternally = 0
+  let nextToken = 0
+  const waitingAt = (s: StepState): number => s.firstPass.length + s.rework.length + s.paused.length
   const arrivedBySource = model.sources.map(() => 0)
 
   // Timeline: at each period boundary, record the change in the running totals.
@@ -524,12 +575,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: [],
     steps: Object.fromEntries(model.steps.map((s) => [s.id, {
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
-      busyMinutes: [], rosteredMinutes: [], waitMinutes: [], started: [],
+      busyMinutes: [], rosteredMinutes: [], waitMinutes: [], started: [], pausedAtEnd: [], paused: [],
     }])),
   }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
-  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, wait: 0, started: 0 }))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, wait: 0, started: 0, paused: 0 }))
   const closePeriod = (t: number): void => {
     const tl = timeline as NetworkTimeline
     tl.periodEnd.push(t)
@@ -545,17 +596,22 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     steps.forEach((s, i) => {
       const out = tl.steps[s.cfg.id]
       const prev = prevStep[i]
-      const waiting = s.firstPass.length + s.rework.length
+      const waiting = waitingAt(s)
       open += waiting + s.busy
       out.arrived.push(s.arrived - prev.arrived)
       out.completed.push(s.completed - prev.completed)
       out.waitingAtEnd.push(waiting)
+      out.pausedAtEnd.push(s.paused.length)
       out.inServiceAtEnd.push(s.busy)
+      out.paused.push(s.pausedCount - prev.paused)
       out.busyMinutes.push(s.busyAll - prev.busy)
       out.rosteredMinutes.push(s.capacityAll - prev.capacity)
       out.waitMinutes.push(s.waitAll - prev.wait)
       out.started.push(s.startedAll - prev.started)
-      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, wait: s.waitAll, started: s.startedAll }
+      prevStep[i] = {
+        arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll,
+        wait: s.waitAll, started: s.startedAll, paused: s.pausedCount,
+      }
     })
     tl.openAtEnd.push(open)
     tl.waitingExternallyAtEnd.push(waitingExternally)
@@ -578,7 +634,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.busyArea += onRoster * dt
         s.overrunArea += (s.busy - onRoster) * dt
         s.capacityArea += s.capacity * dt
-        s.numberArea += (s.busy + s.firstPass.length + s.rework.length) * dt
+        s.numberArea += (s.busy + waitingAt(s)) * dt
       }
     }
     lastT = t
@@ -598,7 +654,53 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.waitCountRework++
       }
     }
-    events.schedule(now + s.cfg.service(rng), { kind: 'departure', step: si, item })
+    occupy(si, item, s.cfg.service(rng))
+  }
+
+  /** A worker takes the item for `work` minutes. */
+  const occupy = (si: number, item: Item, work: number): void => {
+    const token = nextToken++
+    const end = now + work
+    steps[si].inService.set(item.id, { item, end, token })
+    events.schedule(end, { kind: 'departure', step: si, item, token })
+  }
+
+  /** A free worker resumes a paused item first, otherwise takes the next in the queue. */
+  const startNext = (si: number): boolean => {
+    const s = steps[si]
+    const resumed = s.paused.shift()
+    if (resumed) {
+      s.busy++
+      occupy(si, resumed, resumed.remaining)
+      resumed.remaining = 0
+      return true
+    }
+    const next = nextInQueue(s)
+    if (!next) return false
+    startService(si, next)
+    return true
+  }
+
+  /**
+   * Shift end: of the workers going off shift, those holding an item with more than the
+   * cut-off left pause it. Items with the most time left are paused first; the rest are
+   * finished (overrun). Draws no random numbers.
+   */
+  const pauseAtShiftEnd = (si: number): void => {
+    const s = steps[si]
+    const leaving = s.busy - s.capacity
+    if (leaving <= 0 || !(s.cutoff < Infinity)) return
+    const candidates = [...s.inService.values()]
+      .filter((x) => x.end - now > s.cutoff)
+      .sort((a, b) => (b.end - a.end) || (a.item.id - b.item.id))
+      .slice(0, leaving)
+    for (const x of candidates) {
+      s.inService.delete(x.item.id)
+      s.busy--
+      x.item.remaining = x.end - now
+      s.paused.push(x.item)
+      s.pausedCount++
+    }
   }
 
   const nextInQueue = (s: StepState): Item | undefined => {
@@ -662,18 +764,18 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
-      const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
+      const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, remaining: 0 }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
     } else if (p.kind === 'departure') {
       const s = steps[p.step]
+      // A departure for an item that was paused since it was scheduled is stale.
+      if (s.inService.get(p.item.id)?.token !== p.token) continue
+      s.inService.delete(p.item.id)
       s.busy--
       s.completed++
       if (now >= warmup) s.completedAfterWarmup++
-      if (s.busy < s.capacity) {
-        const next = nextInQueue(s)
-        if (next) startService(p.step, next)
-      }
+      if (s.busy < s.capacity) startNext(p.step)
       send(p.item, pickRoute(s.cfg.routes, rng))
     } else if (p.kind === 'return') {
       waitingExternally--
@@ -686,13 +788,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const s = steps[p.step]
       const roster = s.roster as Roster
       s.capacity = roster.capacityAt(now)
-      // Workers coming on shift pick up waiting work. Workers going off shift finish
-      // their current item; no new work starts while busy >= capacity.
-      while (s.busy < s.capacity) {
-        const next = nextInQueue(s)
-        if (!next) break
-        startService(p.step, next)
-      }
+      // Workers going off shift pause long items and finish short ones; no new work
+      // starts while busy >= capacity. Workers coming on shift resume paused items
+      // first, then pick up waiting work.
+      pauseAtShiftEnd(p.step)
+      while (s.busy < s.capacity && startNext(p.step)) { /* keep starting */ }
       events.schedule(roster.nextChangeAfter(now), { kind: 'shift', step: p.step })
     }
   }
@@ -705,7 +805,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const stepResults: Record<string, StepResult> = {}
   let wip = 0
   for (const s of steps) {
-    const waiting = s.firstPass.length + s.rework.length
+    const waiting = waitingAt(s)
     wip += waiting + s.busy
     const firstPassCount = s.waitCount - s.waitCountRework
     stepResults[s.cfg.id] = {
@@ -714,7 +814,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       arrivedAfterWait: s.arrivedAfterWait,
       completed: s.completed,
       waitingAtEnd: waiting,
+      pausedAtEnd: s.paused.length,
       inServiceAtEnd: s.busy,
+      paused: s.pausedCount,
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
