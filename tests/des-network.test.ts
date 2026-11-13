@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { exponential, triangular } from '../src/simulation/des/distributions'
-import { runNetwork, trafficRates, validateNetwork, type NetworkModel } from '../src/simulation/des/network'
+import { exponential } from '../src/simulation/des/distributions'
+import { runNetwork, trafficRates, validateNetwork, type NetworkModel, type QueueOrder } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
+import { AUTO_CLAIMS_PER_MINUTE, DAY, MEAN_TOUCH, referenceAutoPd } from './fixtures/reference-auto-pd'
 
 /** Simulated mean must be within 3 confidence half-widths, or 5% relative, of theory. */
 function expectClose(sim: { mean: number; ci95: number }, theory: number): void {
@@ -161,52 +162,42 @@ describe('network: invariants and queue order', () => {
     expect(runNetwork(model, { duration: 5_000, seed: 7 })).not.toEqual(runNetwork(model, { duration: 5_000, seed: 8 }))
   })
 
-  it('rework-first serves rework ahead of first-pass work', () => {
-    const build = (queueOrder: 'oldest-first' | 'rework-first'): NetworkModel => ({
+  it('rework-first serves rework ahead of first-pass work; oldest-at-step treats them alike', () => {
+    const build = (queueOrder: QueueOrder): NetworkModel => ({
       sources: [{ id: 'in', interarrival: exponential(1 / 0.6), routes: [{ to: 's', share: 100 }] }],
       steps: [{ id: 's', servers: 1, service: exponential(1), queueOrder, routes: [{ to: 'done', share: 70 }, { to: 's', share: 30, rework: true }] }],
       exits: ['done'],
     })
     const r1 = runNetwork(build('rework-first'), { duration: DURATION, warmup: WARMUP, seed: 3 })
     expect(r1.steps.s.meanWaitRework).toBeLessThan(0.5 * r1.steps.s.meanWaitFirstPass)
-    const r2 = runNetwork(build('oldest-first'), { duration: DURATION, warmup: WARMUP, seed: 3 })
+    const r2 = runNetwork(build('oldest-at-step'), { duration: DURATION, warmup: WARMUP, seed: 3 })
     expect(r2.steps.s.meanWaitRework / r2.steps.s.meanWaitFirstPass).toBeGreaterThan(0.8)
     expect(r2.steps.s.meanWaitRework / r2.steps.s.meanWaitFirstPass).toBeLessThan(1.25)
+    // Default oldest-first ranks by claim age: a returning claim is always older than
+    // the first-pass claims behind it, so rework waits much less here too.
+    const r3 = runNetwork(build('oldest-first'), { duration: DURATION, warmup: WARMUP, seed: 3 })
+    expect(r3.steps.s.meanWaitRework).toBeLessThan(0.5 * r3.steps.s.meanWaitFirstPass)
     // Queue order changes who waits, not how busy the step is.
     expect(r1.steps.s.utilisation).toBeCloseTo(r2.steps.s.utilisation, 1)
+    expect(r3.steps.s.utilisation).toBeCloseTo(r2.steps.s.utilisation, 1)
   })
 })
 
 describe('network: reference claims scenario v0.1 (Auto PD, synthetic)', () => {
-  // Confluence "Reference Scenario — Claims Assumptions v0.1": 80,000 Auto PD claims a
-  // year, arriving 24/7 and staffed 24/7 here (rostered version in des-calendar.test.ts). Touch times use
-  // triangular(easy, usual, hard). NIGO at FNOL 15% (callback, back to FNOL);
-  // SIU referral 5% at triage. Handling touch time only; external waits come later.
-  const perMinute = 80_000 / 365 / 1440
-  const model: NetworkModel = {
-    sources: [{
-      id: 'channels', interarrival: exponential(1 / perMinute),
-      routes: [{ to: 'fnol', share: 100 }],
-    }],
-    steps: [
-      { id: 'fnol', servers: 6, service: triangular(10, 20, 45), queueOrder: 'rework-first',
-        routes: [{ to: 'triage', share: 85 }, { to: 'fnol', share: 15, rework: true }] },
-      { id: 'triage', servers: 3, service: triangular(5, 10, 20),
-        routes: [{ to: 'assignment', share: 95 }, { to: 'siu-referral', share: 5 }] },
-      { id: 'assignment', servers: 2, service: triangular(1, 5, 15), routes: [{ to: 'handling', share: 100 }] },
-      { id: 'handling', servers: 50, service: triangular(90, 210, 600), routes: [{ to: 'payment', share: 100 }] },
-      { id: 'payment', servers: 3, service: triangular(5, 10, 30), routes: [{ to: 'closed', share: 100 }] },
-    ],
-    exits: ['closed', 'siu-referral'],
-  }
-  const meanTouch: Record<string, number> = { fnol: 25, triage: 35 / 3, assignment: 7, handling: 300, payment: 15 }
-  const DAY = 1440
+  // Model: tests/fixtures/reference-auto-pd.ts. NIGO here is 100% immediate callback so
+  // the check stays a pure steady-state queueing comparison; the default (wait for the
+  // customer) is covered in des-external-wait.test.ts.
+  const perMinute = AUTO_CLAIMS_PER_MINUTE
+  const model = referenceAutoPd({ nigoWaitShare: 0 })
+  const meanTouch = MEAN_TOUCH
 
   it('traffic equations give the expected visit rates', () => {
     const rates = trafficRates(model, { channels: 1 / perMinute })
     expect(rates.fnol).toBeCloseTo(perMinute / 0.85, 10)
     expect(rates.triage).toBeCloseTo(perMinute, 10)
     expect(rates.handling).toBeCloseTo(perMinute * 0.95, 10)
+    // 60% auto-assigned by default: only 40% of the 95% non-SIU claims visit assignment.
+    expect(rates.assignment).toBeCloseTo(perMinute * 0.95 * 0.4, 10)
   })
 
   it('utilisation, exits and rework match the assumptions', () => {
@@ -215,12 +206,12 @@ describe('network: reference claims scenario v0.1 (Auto PD, synthetic)', () => {
       const r = runNetwork(model, { duration: 60 * DAY, warmup: 5 * DAY, seed })
       const out = r.exited.closed + r.exited['siu-referral']
       return {
-        fnol: r.steps.fnol.utilisation, triage: r.steps.triage.utilisation,
+        fnol: r.steps.fnol.utilisation, triage: r.steps.triage.utilisation, assignment: r.steps.assignment.utilisation,
         handling: r.steps.handling.utilisation, payment: r.steps.payment.utilisation,
         siuShare: r.exited['siu-referral'] / out, rework: r.meanReworkPerItem,
       }
     }, 10)
-    for (const id of ['fnol', 'triage', 'handling', 'payment'] as const) {
+    for (const id of ['fnol', 'triage', 'assignment', 'handling', 'payment'] as const) {
       const cfg = model.steps.find((s) => s.id === id)!
       expectClose(sim[id], (rates[id] * meanTouch[id]) / cfg.servers!)
     }

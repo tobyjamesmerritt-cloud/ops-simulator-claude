@@ -1,7 +1,8 @@
 /**
  * Multi-step work network: sources feed steps, steps route finished work onward by
  * percentage (e.g. IGO / NIGO / escalate), back to an earlier step as rework, or to
- * a named exit. Each step has c identical workers and an implicit queue.
+ * a named exit. Each step has c identical workers and an implicit queue. A route may
+ * carry an external wait (e.g. waiting for customer documents) that uses no staff.
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
@@ -18,6 +19,11 @@ export interface Route {
   share: number
   /** Marks the route as rework (e.g. NIGO back to an earlier step). */
   rework?: boolean
+  /**
+   * External wait before the item reaches the target step, e.g. waiting for the
+   * customer to send documents. Uses no staff. Only on step routes that go to a step.
+   */
+  wait?: Sampler
 }
 
 export interface SourceConfig {
@@ -28,10 +34,16 @@ export interface SourceConfig {
 }
 
 /**
- * - `oldest-first`: first come, first served at this step (default).
- * - `rework-first`: rework items are served before first-pass items; FIFO within each.
+ * - `oldest-first` (default): the oldest claim is served first, by the time the claim
+ *   was created, not the time it joined this step. A claim coming back from rework or
+ *   an external wait goes ahead of newer claims.
+ * - `oldest-at-step`: first come, first served at this step.
+ * - `rework-first`: rework items are served before first-pass items; oldest claim
+ *   first within each group.
  */
-export type QueueOrder = 'oldest-first' | 'rework-first'
+export type QueueOrder = 'oldest-first' | 'oldest-at-step' | 'rework-first'
+
+export const QUEUE_ORDERS: readonly QueueOrder[] = ['oldest-first', 'oldest-at-step', 'rework-first']
 
 /**
  * Staffing is either a fixed number of workers (`servers`, on duty 24/7) or a weekly
@@ -77,6 +89,8 @@ export interface StepResult {
   arrived: number
   /** Of which arrived via a rework route. */
   reworkArrived: number
+  /** Of which arrived after an external wait on the route. */
+  arrivedAfterWait: number
   completed: number
   waitingAtEnd: number
   inServiceAtEnd: number
@@ -103,8 +117,10 @@ export interface NetworkResult {
   arrived: number
   /** Items that left through each exit, whole run. */
   exited: Record<string, number>
-  /** Items still inside the network at the end (waiting or in service). */
+  /** Items still open at the end: waiting, in service or in an external wait. */
   workInProgressAtEnd: number
+  /** Of which in an external wait (e.g. waiting for customer documents). */
+  waitingExternallyAtEnd: number
   /** Mean end-to-end time (minutes) for items exiting after warm-up. */
   meanTimeInNetwork: number
   /** Mean number of rework loops per item exiting after warm-up. */
@@ -149,6 +165,11 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       if (!stepIds.has(r.to) && !exitIds.has(r.to)) issues.push({ path: rp, message: `unknown target "${r.to}"` })
       if (isSource && exitIds.has(r.to)) issues.push({ path: rp, message: 'a source must route to a step' })
       if (r.rework && !stepIds.has(r.to)) issues.push({ path: rp, message: 'a rework route must go to a step' })
+      if (r.wait !== undefined) {
+        if (isSource) issues.push({ path: rp, message: 'a source route cannot have an external wait' })
+        else if (!stepIds.has(r.to)) issues.push({ path: rp, message: 'a route with an external wait must go to a step' })
+        if (typeof r.wait !== 'function') issues.push({ path: rp, message: 'wait must be a sampler' })
+      }
       if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
       else total += r.share
     })
@@ -166,6 +187,9 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       issues.push(...validateShifts(s.shifts, `${p}.shifts`))
     } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
       issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    }
+    if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
+      issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
     }
     checkRoutes(s.routes, p, false)
   })
@@ -194,6 +218,42 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
 function assertValid(model: NetworkModel): void {
   const issues = validateNetwork(model)
   if (issues.length) throw new Error(`invalid network: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`)
+}
+
+export interface NigoOptions {
+  /** Step the item goes back to (e.g. FNOL). */
+  to: string
+  /** Percentage of items leaving the step that are not in good order. */
+  share: number
+  /**
+   * Percentage of NIGO items that wait for the customer before coming back; the rest
+   * get an immediate callback. Default 100 (all wait), per PO decision 2026-11-11.
+   */
+  waitShare?: number
+  /** External wait for the customer (minutes). Required when waitShare > 0. */
+  wait?: Sampler
+}
+
+/**
+ * Builds the rework routes for a NIGO outcome split between "wait for customer"
+ * (external wait, then re-enter) and "immediate callback". Routes with a zero share
+ * are left out. Add the returned routes to the step's other routes.
+ */
+export function nigoRoutes(opts: NigoOptions): Route[] {
+  const waitShare = opts.waitShare ?? 100
+  if (!(Number.isFinite(opts.share) && opts.share >= 0 && opts.share <= 100)) {
+    throw new Error(`nigoRoutes: share must be in [0, 100] (got ${opts.share})`)
+  }
+  if (!(Number.isFinite(waitShare) && waitShare >= 0 && waitShare <= 100)) {
+    throw new Error(`nigoRoutes: waitShare must be in [0, 100] (got ${waitShare})`)
+  }
+  if (waitShare > 0 && opts.wait === undefined) throw new Error('nigoRoutes: wait is required when waitShare > 0')
+  const waiting = (opts.share * waitShare) / 100
+  const callback = opts.share - waiting
+  const routes: Route[] = []
+  if (waiting > 0) routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait })
+  if (callback > 0) routes.push({ to: opts.to, share: callback, rework: true })
+  return routes
 }
 
 /** Picks a route with one uniform draw. Shares are percentages totalling 100. */
@@ -230,6 +290,55 @@ class Fifo<T> {
   }
 }
 
+/** Min-heap of items by claim creation time, then id (deterministic ties). */
+class OldestClaimHeap {
+  private heap: Item[] = []
+  get length(): number {
+    return this.heap.length
+  }
+  private less(a: Item, b: Item): boolean {
+    return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id)
+  }
+  push(x: Item): void {
+    const h = this.heap
+    h.push(x)
+    let i = h.length - 1
+    while (i > 0) {
+      const p = (i - 1) >> 1
+      if (!this.less(h[i], h[p])) break
+      ;[h[i], h[p]] = [h[p], h[i]]
+      i = p
+    }
+  }
+  shift(): Item | undefined {
+    const h = this.heap
+    if (h.length === 0) return undefined
+    const top = h[0]
+    const last = h.pop() as Item
+    if (h.length > 0) {
+      h[0] = last
+      let i = 0
+      for (;;) {
+        const l = 2 * i + 1
+        const r = l + 1
+        let m = i
+        if (l < h.length && this.less(h[l], h[m])) m = l
+        if (r < h.length && this.less(h[r], h[m])) m = r
+        if (m === i) break
+        ;[h[i], h[m]] = [h[m], h[i]]
+        i = m
+      }
+    }
+    return top
+  }
+}
+
+interface ItemQueue {
+  readonly length: number
+  push(x: Item): void
+  shift(): Item | undefined
+}
+
 interface Item {
   id: number
   createdAt: number
@@ -247,10 +356,13 @@ interface StepState {
   /** Workers currently on shift. */
   capacity: number
   busy: number
-  firstPass: Fifo<Item>
-  rework: Fifo<Item>
+  /** All waiting work, or first-pass work only under `rework-first`. */
+  firstPass: ItemQueue
+  /** Rework waiting under `rework-first`; empty otherwise. */
+  rework: ItemQueue
   arrived: number
   reworkArrived: number
+  arrivedAfterWait: number
   completed: number
   waitSum: number
   waitCount: number
@@ -267,10 +379,12 @@ type Ev =
   | { kind: 'arrival'; source: number }
   | { kind: 'departure'; step: number; item: Item }
   | { kind: 'shift'; step: number }
+  | { kind: 'return'; item: Item; route: Route }
 
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
  * rates and routing shares. Used to validate the engine and for quick estimates.
+ * External waits on routes delay work but do not change these long-run rates.
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   assertValid(model)
@@ -306,15 +420,17 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
   const steps: StepState[] = model.steps.map((s) => {
     const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
+    const newQueue = (): ItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<Item>() : new OldestClaimHeap())
     return {
       cfg: s,
       roster,
       capacity: roster ? roster.capacityAt(0) : (s.servers as number),
       busy: 0,
-      firstPass: new Fifo<Item>(),
-      rework: new Fifo<Item>(),
+      firstPass: newQueue(),
+      rework: newQueue(),
       arrived: 0,
       reworkArrived: 0,
+      arrivedAfterWait: 0,
       completed: 0,
       waitSum: 0,
       waitCount: 0,
@@ -337,6 +453,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let timeInNetworkSum = 0
   let reworkSum = 0
   let exitedAfterWarmup = 0
+  let waitingExternally = 0
 
   const advance = (t: number): void => {
     const from = Math.max(lastT, warmup)
@@ -371,11 +488,20 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   const nextInQueue = (s: StepState): Item | undefined => {
     if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
-    // oldest-first: a single FIFO is kept in `firstPass`.
+    // oldest-first / oldest-at-step: a single queue is kept in `firstPass`.
     return s.firstPass.shift()
   }
 
   const send = (item: Item, route: Route): void => {
+    if (route.wait !== undefined) {
+      waitingExternally++
+      events.schedule(now + route.wait(rng), { kind: 'return', item, route })
+      return
+    }
+    enter(item, route, false)
+  }
+
+  const enter = (item: Item, route: Route, afterWait: boolean): void => {
     const si = stepIndex.get(route.to)
     if (si === undefined) {
       exited[route.to]++
@@ -393,6 +519,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       item.reworkCount++
       s.reworkArrived++
     }
+    if (afterWait) s.arrivedAfterWait++
     s.arrived++
     if (s.busy < s.capacity) startService(si, item)
     else if (item.isRework && s.cfg.queueOrder === 'rework-first') s.rework.push(item)
@@ -429,6 +556,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         if (next) startService(p.step, next)
       }
       send(p.item, pickRoute(s.cfg.routes, rng))
+    } else if (p.kind === 'return') {
+      waitingExternally--
+      enter(p.item, p.route, true)
     } else {
       const s = steps[p.step]
       const roster = s.roster as Roster
@@ -455,6 +585,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     stepResults[s.cfg.id] = {
       arrived: s.arrived,
       reworkArrived: s.reworkArrived,
+      arrivedAfterWait: s.arrivedAfterWait,
       completed: s.completed,
       waitingAtEnd: waiting,
       inServiceAtEnd: s.busy,
@@ -472,7 +603,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   return {
     arrived,
     exited,
-    workInProgressAtEnd: wip,
+    workInProgressAtEnd: wip + waitingExternally,
+    waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
     steps: stepResults,
