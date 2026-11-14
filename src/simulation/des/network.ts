@@ -49,15 +49,22 @@ export const QUEUE_ORDERS: readonly QueueOrder[] = ['oldest-first', 'oldest-at-s
  * Staffing is either a fixed number of workers (`servers`, on duty 24/7) or a weekly
  * roster of `shifts`. Give exactly one.
  *
- * When a shift ends, workers finish the item in hand before leaving (no item is cut
- * off part-way); that extra time is reported as `overrunMinutes`.
+ * When a shift ends, a worker may keep going on the item in hand for up to
+ * `shiftEndCutoffMinutes` (default 15); that extra time is reported as `overrunMinutes`.
+ * If the item is still not done at the cut-off, work stops. The unfinished item keeps
+ * its remaining handle time and goes ahead of the queue: the first free worker resumes
+ * it. Use `Infinity` to always finish the item in hand.
  */
+export const DEFAULT_SHIFT_END_CUTOFF_MINUTES = 15
+
 export interface StepConfig {
   id: string
   /** Number of workers on duty around the clock. */
   servers?: number
   /** Weekly roster; capacity at any moment is the sum of headcounts on shift. */
   shifts?: ShiftTemplate[]
+  /** Longest a worker keeps working past shift end (minutes). Default 15; `Infinity` = no limit. */
+  shiftEndCutoffMinutes?: number
   /** Samples handle time (minutes). */
   service: Sampler
   routes: Route[]
@@ -150,6 +157,8 @@ export interface StepResult {
   rosteredMinutes: number
   /** Worker-minutes spent finishing items after a shift ended, after warm-up. */
   overrunMinutes: number
+  /** Times work was stopped at the shift-end cut-off and handed on, whole run. */
+  cutOffs: number
   /** Time-average number waiting + in service after warm-up. */
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
@@ -233,6 +242,14 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       issues.push(...validateShifts(s.shifts, `${p}.shifts`))
     } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
       issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+    }
+    if (s.shiftEndCutoffMinutes !== undefined) {
+      const c = s.shiftEndCutoffMinutes
+      if (s.shifts === undefined) {
+        issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'only applies to steps with shifts' })
+      } else if (Number.isNaN(c) || c < 0) {
+        issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
+      }
     }
     if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
@@ -393,6 +410,14 @@ interface WorkItem {
   /** Whether the current visit came via a rework route. */
   isRework: boolean
   reworkCount: number
+  /** Handle time still to do after being stopped at a shift-end cut-off. */
+  remaining?: number
+  /** Changes whenever service starts or stops, so stale events can be ignored. */
+  serviceToken: number
+  /** When the current service is due to finish. */
+  serviceEnd: number
+  /** When the current service started. */
+  serviceStart: number
 }
 
 interface StepState {
@@ -406,6 +431,11 @@ interface StepState {
   firstPass: WorkItemQueue
   /** Rework waiting under `rework-first`; empty otherwise. */
   rework: WorkItemQueue
+  /** Work stopped at a shift-end cut-off; served before anything else. */
+  resume: WorkItem[]
+  /** Items being worked on right now, by id. */
+  inService: Map<number, WorkItem>
+  cutOffs: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -428,7 +458,8 @@ interface StepState {
 
 type Ev =
   | { kind: 'arrival'; source: number }
-  | { kind: 'departure'; step: number; item: WorkItem }
+  | { kind: 'departure'; step: number; item: WorkItem; token: number }
+  | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; step: number }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'period' }
@@ -482,6 +513,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       busy: 0,
       firstPass: newQueue(),
       rework: newQueue(),
+      resume: [],
+      inService: new Map<number, WorkItem>(),
+      cutOffs: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -545,7 +579,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     steps.forEach((s, i) => {
       const out = tl.steps[s.cfg.id]
       const prev = prevStep[i]
-      const waiting = s.firstPass.length + s.rework.length
+      const waiting = s.firstPass.length + s.rework.length + s.resume.length
       open += waiting + s.busy
       out.arrived.push(s.arrived - prev.arrived)
       out.completed.push(s.completed - prev.completed)
@@ -578,7 +612,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.busyArea += onRoster * dt
         s.overrunArea += (s.busy - onRoster) * dt
         s.capacityArea += s.capacity * dt
-        s.numberArea += (s.busy + s.firstPass.length + s.rework.length) * dt
+        s.numberArea += (s.busy + s.firstPass.length + s.rework.length + s.resume.length) * dt
       }
     }
     lastT = t
@@ -587,21 +621,33 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const startService = (si: number, item: WorkItem): void => {
     const s = steps[si]
     s.busy++
-    s.waitAll += now - item.enteredStepAt
-    s.startedAll++
-    if (now >= warmup) {
-      const wait = now - item.enteredStepAt
-      s.waitSum += wait
-      s.waitCount++
-      if (item.isRework) {
-        s.waitSumRework += wait
-        s.waitCountRework++
+    const resumed = item.remaining !== undefined
+    // Wait is measured up to the first start; time parked after a cut-off is not counted.
+    if (!resumed) {
+      s.waitAll += now - item.enteredStepAt
+      s.startedAll++
+      if (now >= warmup) {
+        const wait = now - item.enteredStepAt
+        s.waitSum += wait
+        s.waitCount++
+        if (item.isRework) {
+          s.waitSumRework += wait
+          s.waitCountRework++
+        }
       }
     }
-    events.schedule(now + s.cfg.service(rng), { kind: 'departure', step: si, item })
+    // A resumed item uses its remaining time and draws no random number.
+    const duration = item.remaining ?? s.cfg.service(rng)
+    item.remaining = undefined
+    item.serviceToken++
+    item.serviceStart = now
+    item.serviceEnd = now + duration
+    s.inService.set(item.id, item)
+    events.schedule(item.serviceEnd, { kind: 'departure', step: si, item, token: item.serviceToken })
   }
 
   const nextInQueue = (s: StepState): WorkItem | undefined => {
+    if (s.resume.length > 0) return s.resume.shift()
     if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
     // oldest-first / oldest-at-step: a single queue is kept in `firstPass`.
     return s.firstPass.shift()
@@ -662,11 +708,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
-      const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
+      const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0, serviceStart: 0 }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
     } else if (p.kind === 'departure') {
+      if (p.token !== p.item.serviceToken) continue // stopped at a cut-off earlier
       const s = steps[p.step]
+      s.inService.delete(p.item.id)
       s.busy--
       s.completed++
       if (now >= warmup) s.completedAfterWarmup++
@@ -675,6 +723,18 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         if (next) startService(p.step, next)
       }
       send(p.item, pickRoute(s.cfg.routes, rng))
+    } else if (p.kind === 'cutoff') {
+      const s = steps[p.step]
+      // Only stop work if someone is still over the roster and this item is still in hand.
+      if (p.token === p.item.serviceToken && s.busy > s.capacity) {
+        s.inService.delete(p.item.id)
+        s.busy--
+        s.cutOffs++
+        p.item.remaining = p.item.serviceEnd - now
+        p.item.enteredStepAt = now
+        p.item.serviceToken++
+        s.resume.push(p.item)
+      }
     } else if (p.kind === 'return') {
       waitingExternally--
       enter(p.item, p.route, true)
@@ -686,6 +746,21 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const s = steps[p.step]
       const roster = s.roster as Roster
       s.capacity = roster.capacityAt(now)
+      // Workers going off shift: any item that cannot finish within the cut-off is
+      // stopped at the cut-off. Which items the leavers hold is not modelled, so the
+      // longest-held items (oldest start, then lowest id) are taken as theirs.
+      const over = s.busy - s.capacity
+      if (over > 0) {
+        const cutoff = s.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
+        const held = [...s.inService.values()]
+          .sort((a, b) => a.serviceStart - b.serviceStart || a.id - b.id)
+          .slice(0, over)
+        for (const item of held) {
+          if (item.serviceEnd > now + cutoff) {
+            events.schedule(now + cutoff, { kind: 'cutoff', step: p.step, item, token: item.serviceToken })
+          }
+        }
+      }
       // Workers coming on shift pick up waiting work. Workers going off shift finish
       // their current item; no new work starts while busy >= capacity.
       while (s.busy < s.capacity) {
@@ -705,7 +780,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const stepResults: Record<string, StepResult> = {}
   let wip = 0
   for (const s of steps) {
-    const waiting = s.firstPass.length + s.rework.length
+    const waiting = s.firstPass.length + s.rework.length + s.resume.length
     wip += waiting + s.busy
     const firstPassCount = s.waitCount - s.waitCountRework
     stepResults[s.cfg.id] = {
@@ -721,6 +796,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       utilisation: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
       rosteredMinutes: s.capacityArea,
       overrunMinutes: s.overrunArea,
+      cutOffs: s.cutOffs,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
     }
