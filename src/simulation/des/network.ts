@@ -34,11 +34,11 @@ export interface SourceConfig {
 }
 
 /**
- * - `oldest-first` (default): the oldest claim is served first, by the time the claim
- *   was created, not the time it joined this step. A claim coming back from rework or
- *   an external wait goes ahead of newer claims.
+ * - `oldest-first` (default): the oldest work item is served first, by the time it
+ *   was created, not the time it joined this step. A work item coming back from rework or
+ *   an external wait goes ahead of newer work items.
  * - `oldest-at-step`: first come, first served at this step.
- * - `rework-first`: rework items are served before first-pass items; oldest claim
+ * - `rework-first`: rework items are served before first-pass items; oldest work item
  *   first within each group.
  */
 export type QueueOrder = 'oldest-first' | 'oldest-at-step' | 'rework-first'
@@ -185,14 +185,14 @@ const SHARE_TOLERANCE = 1e-9
 export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const ids = new Map<string, string>()
-  const claim = (id: string, path: string): void => {
+  const reserveId = (id: string, path: string): void => {
     if (!id) issues.push({ path, message: 'id must not be empty' })
     else if (ids.has(id)) issues.push({ path, message: `duplicate id "${id}" (also ${ids.get(id)})` })
     else ids.set(id, path)
   }
-  model.sources.forEach((s, i) => claim(s.id, `sources[${i}]`))
-  model.steps.forEach((s, i) => claim(s.id, `steps[${i}]`))
-  model.exits.forEach((e, i) => claim(e, `exits[${i}]`))
+  model.sources.forEach((s, i) => reserveId(s.id, `sources[${i}]`))
+  model.steps.forEach((s, i) => reserveId(s.id, `steps[${i}]`))
+  model.exits.forEach((e, i) => reserveId(e, `exits[${i}]`))
 
   const stepIds = new Set(model.steps.map((s) => s.id))
   const exitIds = new Set(model.exits)
@@ -336,16 +336,16 @@ class Fifo<T> {
   }
 }
 
-/** Min-heap of items by claim creation time, then id (deterministic ties). */
-class OldestClaimHeap {
-  private heap: Item[] = []
+/** Min-heap of items by creation time, then id (deterministic ties). */
+class OldestWorkItemHeap {
+  private heap: WorkItem[] = []
   get length(): number {
     return this.heap.length
   }
-  private less(a: Item, b: Item): boolean {
+  private less(a: WorkItem, b: WorkItem): boolean {
     return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id)
   }
-  push(x: Item): void {
+  push(x: WorkItem): void {
     const h = this.heap
     h.push(x)
     let i = h.length - 1
@@ -356,11 +356,11 @@ class OldestClaimHeap {
       i = p
     }
   }
-  shift(): Item | undefined {
+  shift(): WorkItem | undefined {
     const h = this.heap
     if (h.length === 0) return undefined
     const top = h[0]
-    const last = h.pop() as Item
+    const last = h.pop() as WorkItem
     if (h.length > 0) {
       h[0] = last
       let i = 0
@@ -379,13 +379,13 @@ class OldestClaimHeap {
   }
 }
 
-interface ItemQueue {
+interface WorkItemQueue {
   readonly length: number
-  push(x: Item): void
-  shift(): Item | undefined
+  push(x: WorkItem): void
+  shift(): WorkItem | undefined
 }
 
-interface Item {
+interface WorkItem {
   id: number
   createdAt: number
   /** Time the item joined its current step's queue. */
@@ -403,9 +403,9 @@ interface StepState {
   capacity: number
   busy: number
   /** All waiting work, or first-pass work only under `rework-first`. */
-  firstPass: ItemQueue
+  firstPass: WorkItemQueue
   /** Rework waiting under `rework-first`; empty otherwise. */
-  rework: ItemQueue
+  rework: WorkItemQueue
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -428,9 +428,9 @@ interface StepState {
 
 type Ev =
   | { kind: 'arrival'; source: number }
-  | { kind: 'departure'; step: number; item: Item }
+  | { kind: 'departure'; step: number; item: WorkItem }
   | { kind: 'shift'; step: number }
-  | { kind: 'return'; item: Item; route: Route }
+  | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'period' }
 
 /**
@@ -474,7 +474,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
   const steps: StepState[] = model.steps.map((s) => {
     const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
-    const newQueue = (): ItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<Item>() : new OldestClaimHeap())
+    const newQueue = (): WorkItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<WorkItem>() : new OldestWorkItemHeap())
     return {
       cfg: s,
       roster,
@@ -584,7 +584,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     lastT = t
   }
 
-  const startService = (si: number, item: Item): void => {
+  const startService = (si: number, item: WorkItem): void => {
     const s = steps[si]
     s.busy++
     s.waitAll += now - item.enteredStepAt
@@ -601,13 +601,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     events.schedule(now + s.cfg.service(rng), { kind: 'departure', step: si, item })
   }
 
-  const nextInQueue = (s: StepState): Item | undefined => {
+  const nextInQueue = (s: StepState): WorkItem | undefined => {
     if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
     // oldest-first / oldest-at-step: a single queue is kept in `firstPass`.
     return s.firstPass.shift()
   }
 
-  const send = (item: Item, route: Route): void => {
+  const send = (item: WorkItem, route: Route): void => {
     if (route.wait !== undefined) {
       waitingExternally++
       events.schedule(now + route.wait(rng), { kind: 'return', item, route })
@@ -616,7 +616,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     enter(item, route, false)
   }
 
-  const enter = (item: Item, route: Route, afterWait: boolean): void => {
+  const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
     const si = stepIndex.get(route.to)
     if (si === undefined) {
       exited[route.to]++
@@ -662,7 +662,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
-      const item: Item = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
+      const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0 }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
     } else if (p.kind === 'departure') {
