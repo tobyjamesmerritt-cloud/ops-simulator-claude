@@ -38,6 +38,7 @@ Focus: SIM-14 docs refresh → SIM-16 discrete-event engine → SIM-17 validatio
 10. Never store AI API keys anywhere but browser local storage; never log them.
 11. Jira issue types: Epic and Task only (no Story).
 12. Cross-platform paths only.
+13. The engine is generic. src/simulation/ holds no logic, defaults or identifiers specific to claims (or any one industry). Claims is the example: its steps, percentages and times live in scenario data and templates (tests/fixtures, later the workflow JSON), never in engine code. New behaviour goes in as a configurable building block.
 
 ## DO NOT
 - Add product features not in the Product Brief, Roadmap or a Jira task without asking the PO.
