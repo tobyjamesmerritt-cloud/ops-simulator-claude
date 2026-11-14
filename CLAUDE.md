@@ -50,6 +50,7 @@ Focus: SIM-14 docs refresh → SIM-16 discrete-event engine → SIM-17 validatio
 Files: kebab-case.ts / kebab-case.tsx (React components may use PascalCase.tsx)
 Types/interfaces/classes: PascalCase · functions/variables: camelCase · constants: UPPER_SNAKE_CASE
 Tests: *.test.ts
+Engine term for a unit of work: "work item" (WorkItem). Claims is only a scenario label.
 
 ## Workflow
 - Branch per Jira task: sim-<n>-short-name. PR title starts with the key (e.g. "SIM-16: ...").
