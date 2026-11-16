@@ -9,6 +9,7 @@
 import { EventQueue } from './event-queue'
 import { createRng, type Rng } from './rng'
 import type { Sampler } from './distributions'
+import { compileArrivalPattern, validateArrivalPattern, type ArrivalPattern } from './arrival-pattern'
 import { compileRoster, validateShifts, weekOffsetOfDate, type Roster, type ShiftTemplate } from './calendar'
 
 /** Shares are percentages and must total exactly 100 for every source and step. */
@@ -26,10 +27,16 @@ export interface Route {
   wait?: Sampler
 }
 
+/**
+ * A source creates work items. Give exactly one of:
+ * - `interarrival`: samples the time between arrivals (minutes), the same all the time;
+ * - `pattern`: an average per day shaped by weekly, monthly and hourly weights
+ *   (see arrival-pattern.ts). Random (Poisson) arrivals within each hour.
+ */
 export interface SourceConfig {
   id: string
-  /** Samples time between arrivals (minutes). */
-  interarrival: Sampler
+  interarrival?: Sampler
+  pattern?: ArrivalPattern
   routes: Route[]
 }
 
@@ -233,7 +240,17 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }
   }
 
-  model.sources.forEach((s, i) => checkRoutes(s.routes, `sources[${i}]`, true))
+  model.sources.forEach((s, i) => {
+    const p = `sources[${i}]`
+    if ((s.interarrival === undefined) === (s.pattern === undefined)) {
+      issues.push({ path: p, message: 'give either interarrival or pattern, not both or neither' })
+    } else if (s.interarrival !== undefined && typeof s.interarrival !== 'function') {
+      issues.push({ path: `${p}.interarrival`, message: 'interarrival must be a sampler' })
+    } else if (s.pattern !== undefined) {
+      issues.push(...validateArrivalPattern(s.pattern, `${p}.pattern`))
+    }
+    checkRoutes(s.routes, p, true)
+  })
   model.steps.forEach((s, i) => {
     const p = `steps[${i}]`
     if (s.servers !== undefined && s.shifts !== undefined) {
@@ -687,7 +704,20 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     else s.firstPass.push(item)
   }
 
-  model.sources.forEach((src, i) => events.schedule(src.interarrival(rng), { kind: 'arrival', source: i }))
+  // Time of the next arrival from each source. Sources without a pattern draw exactly
+  // as before, so existing models give identical results.
+  const nextArrival: ((t: number) => number)[] = model.sources.map((src) => {
+    if (src.pattern === undefined) {
+      const gap = src.interarrival as Sampler
+      return (t) => t + gap(rng)
+    }
+    const process = compileArrivalPattern(src.pattern, cfg.startDate)
+    return (t) => process.next(t, rng)
+  })
+  model.sources.forEach((_src, i) => {
+    const t = nextArrival[i](0)
+    if (t < Infinity) events.schedule(t, { kind: 'arrival', source: i })
+  })
   // Shift changes draw no random numbers, so adding a roster never disturbs the arrival
   // and handle-time streams of an otherwise identical model.
   steps.forEach((s, i) => {
@@ -710,7 +740,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       arrivedBySource[p.source]++
       const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0, serviceStart: 0 }
       send(item, pickRoute(src.routes, rng))
-      events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
+      const t = nextArrival[p.source](now)
+      if (t < Infinity) events.schedule(t, { kind: 'arrival', source: p.source })
     } else if (p.kind === 'departure') {
       if (p.token !== p.item.serviceToken) continue // stopped at a cut-off earlier
       const s = steps[p.step]

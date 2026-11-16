@@ -8,11 +8,26 @@
  * Handling is touch time only; repair and appraisal waits arrive with the case lifecycle.
  */
 import { exponential, triangular } from '../../src/simulation/des/distributions'
+import type { ArrivalPattern } from '../../src/simulation/des/arrival-pattern'
 import { nigoRoutes, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
 export const AUTO_CLAIMS_PER_MINUTE = AUTO_CLAIMS_PER_YEAR / 365 / DAY
+
+/** PO weekly volume for Auto PD (Nov 14, rough, synthetic): yearly average before seasonality. */
+export const AUTO_PD_PER_WEEK = 1500
+
+/**
+ * Auto PD arrival shape, Reference Scenario v0.2: weekly Mon-Sun 120/110/100/90/85/15/10;
+ * winter (Dec-Feb) 120%, summer (Jun-Aug) 80%, other months 100%. No time-of-day shape
+ * yet: that is per channel (SIM-35).
+ */
+export const AUTO_PD_ARRIVALS: ArrivalPattern = {
+  perDay: AUTO_PD_PER_WEEK / 7,
+  weekly: [120, 110, 100, 90, 85, 15, 10],
+  monthly: [120, 120, 100, 100, 100, 80, 80, 80, 100, 100, 100, 120],
+}
 
 /** Customer document returns: usually 5 days, 1 to 21 (mean 9 days). */
 export const customerDocumentWait = triangular(1 * DAY, 5 * DAY, 21 * DAY)
