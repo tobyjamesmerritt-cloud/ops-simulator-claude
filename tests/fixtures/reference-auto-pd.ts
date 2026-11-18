@@ -9,6 +9,7 @@
  */
 import { exponential, triangular } from '../../src/simulation/des/distributions'
 import { nigoRoutes, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
+import { NO_SHRINKAGE, type Shrinkage } from '../../src/simulation/des/shrinkage'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
@@ -30,6 +31,12 @@ export interface ReferenceAutoPdOptions {
   nigoWaitShare?: number
   /** Queue order at FNOL. Default: engine default (oldest claim first). */
   fnolQueueOrder?: QueueOrder
+  /**
+   * Shrinkage for every step. Default here: none, because the fixed 24/7 headcounts in
+   * this fixture are checked against queueing theory. Pass DEFAULT_SHRINKAGE for the
+   * realistic office case.
+   */
+  shrinkage?: Shrinkage
 }
 
 export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel {
@@ -58,5 +65,6 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
       { id: 'payment', servers: 3, service: triangular(5, 10, 30), routes: [{ to: 'closed', share: 100 }] },
     ],
     exits: ['closed', 'siu-referral'],
+    defaultShrinkage: opts.shrinkage ?? NO_SHRINKAGE,
   }
 }

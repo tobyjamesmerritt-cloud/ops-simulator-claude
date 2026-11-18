@@ -7,6 +7,7 @@ import {
 import { runNetwork, validateNetwork, type NetworkModel, type StepConfig } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 const HOUR = 60
 
@@ -107,6 +108,7 @@ function single(staff: Pick<StepConfig, 'servers' | 'shifts'>, interarrival = ex
     sources: [{ id: 'in', interarrival, routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', ...staff, service, routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 }
 
@@ -233,6 +235,7 @@ describe('network with shifts: reference claims scenario v0.1 (FNOL, synthetic)'
       routes: [{ to: 'closed', share: 85 }, { to: 'fnol', share: 15, rework: true }],
     }],
     exits: ['closed'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
   const workPerWeek = (perMinute / 0.85) * 25 * WEEK
   const rosteredPerWeek = compileRoster(shifts).weeklyWorkerMinutes

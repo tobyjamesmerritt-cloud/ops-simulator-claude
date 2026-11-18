@@ -6,6 +6,7 @@ import { mmc } from '../src/simulation/des/queueing-theory'
 import {
   AUTO_CLAIMS_PER_MINUTE, CUSTOMER_DOCUMENT_WAIT_MEAN, DAY, referenceAutoPd,
 } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 function expectClose(sim: { mean: number; ci95: number }, theory: number, rel = 0.05): void {
   const tolerance = Math.max(3 * sim.ci95, rel * Math.abs(theory))
@@ -48,6 +49,7 @@ describe('network: validation of waits and queue order', () => {
     sources: [{ id: 'in', interarrival: exponential(2), routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', servers: 1, service: exponential(1), routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
 
   it('rejects a wait on a source route or on a route to an exit', () => {
@@ -78,6 +80,7 @@ describe('network: external waits (benchmarks and invariants)', () => {
       routes: [{ to: 'done', share: 60 }, ...nigoRoutes({ to: 's', share: 40, waitShare, wait: exponential(D) })],
     }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
 
   it('matches Jackson theory plus the delay, and Little\'s Law for items waiting outside', () => {
@@ -131,6 +134,7 @@ describe('network: oldest-claim queue order', () => {
         { id: 'b', servers: 1, service: exponential(1.5), queueOrder, routes: [{ to: 'done', share: 100 }] },
       ],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     })
     const ta = mmc(3, lambda, 1 / 4.8)
     const tb = mmc(1, lambda, 1 / 1.5)
@@ -153,6 +157,7 @@ describe('network: oldest-claim queue order', () => {
         routes: [{ to: 'done', share: 70 }, ...nigoRoutes({ to: 's', share: 30, wait: exponential(30) })],
       }],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     })
     const run = (q: QueueOrder) => runNetwork(build(q), { duration: DURATION, warmup: WARMUP, seed: 5 }).steps.s
     const byClaim = run('oldest-first')
