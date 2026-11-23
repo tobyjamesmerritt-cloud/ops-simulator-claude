@@ -65,4 +65,6 @@ GitHub: tobyjamesmerritt-cloud/ops-simulator-claude
 PO local path: C:\Projects\ops-simulator-claude (outside OneDrive — intentional)
 
 ## Commands
-npm install · npm run dev · npm run build · npm run test
+npm install · npm run dev · npm run build · npm run test · npm run typecheck · npm run lint
+npm run check = typecheck + lint + test + build (the same steps CI runs on every PR; run it before pushing).
+CI: .github/workflows/ci.yml (SIM-15). The lint config enforces hard constraint 1 for src/simulation/.
