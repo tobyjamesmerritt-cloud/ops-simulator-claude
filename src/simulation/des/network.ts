@@ -71,11 +71,38 @@ export interface StepConfig {
   queueOrder?: QueueOrder
 }
 
+/**
+ * Work already open when the run starts (PRD §3 "starting state"), by step and age.
+ * Without it every run starts with an empty shop, which understates backlog and waits
+ * for as long as the shop takes to fill up.
+ *
+ * - Without `waitRemaining`, the items are waiting in the step's queue at time 0 (free
+ *   workers start on them straight away). They are counted in the step's
+ *   `startingQueue`, not in `arrived`.
+ * - With `waitRemaining`, the items are in an external wait at time 0 (e.g. waiting for
+ *   a vendor). When the wait ends they arrive at the step like any work coming back
+ *   from a wait (counted in `arrived` and `arrivedAfterWait`).
+ *
+ * Each item then follows the step's routes as normal and draws a full handle time.
+ */
+export interface StartingInventory {
+  /** Step the items are open at. */
+  at: string
+  /** Number of open items at time 0 (whole number, 0 or more). */
+  count: number
+  /** Minutes since each item was created, as at time 0. Default: 0. Sets queue order. */
+  age?: Sampler
+  /** Minutes left of an external wait at time 0, after which the item joins `at`. */
+  waitRemaining?: Sampler
+}
+
 export interface NetworkModel {
   sources: SourceConfig[]
   steps: StepConfig[]
   /** Named end points, e.g. "closed", "siu-referral". */
   exits: string[]
+  /** Work already open at time 0. Default: none (the run starts empty). */
+  startingInventory?: StartingInventory[]
 }
 
 export interface NetworkRunConfig {
@@ -163,6 +190,22 @@ export interface StepResult {
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
   throughput: number
+  /** Starting-inventory items placed in this step's queue at time 0 (not in `arrived`). */
+  startingQueue: number
+}
+
+/** How the work open at time 0 fared. Present only when the model has starting inventory. */
+export interface StartingInventoryResult {
+  /** Items open at time 0. */
+  placed: number
+  /** Of which have left through an exit (whole run). */
+  exited: number
+  /** Of which are still open at the end. */
+  openAtEnd: number
+  /** Mean minutes from time 0 to exit, for items exiting after warm-up (0 if none). */
+  meanTimeToExit: number
+  /** Mean end-to-end minutes including the age at time 0, items exiting after warm-up (0 if none). */
+  meanTimeInNetwork: number
 }
 
 export interface NetworkResult {
@@ -174,11 +217,16 @@ export interface NetworkResult {
   workInProgressAtEnd: number
   /** Of which in an external wait (e.g. waiting for customer documents). */
   waitingExternallyAtEnd: number
-  /** Mean end-to-end time (minutes) for items exiting after warm-up. */
+  /**
+   * Mean end-to-end time (minutes) for items exiting after warm-up. Items created by
+   * sources only: starting inventory is reported in `startingInventory`.
+   */
   meanTimeInNetwork: number
-  /** Mean number of rework loops per item exiting after warm-up. */
+  /** Mean number of rework loops per item exiting after warm-up (items created by sources). */
   meanReworkPerItem: number
   steps: Record<string, StepResult>
+  /** Present only when the model has starting inventory. */
+  startingInventory?: StartingInventoryResult
   /** Present only when `bucketMinutes` was given. */
   timeline?: NetworkTimeline
 }
@@ -255,6 +303,18 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
     }
     checkRoutes(s.routes, p, false)
+  })
+
+  model.startingInventory?.forEach((inv, i) => {
+    const p = `startingInventory[${i}]`
+    if (!stepIds.has(inv.at)) issues.push({ path: `${p}.at`, message: `unknown step "${inv.at}"` })
+    if (!(Number.isInteger(inv.count) && inv.count >= 0)) {
+      issues.push({ path: `${p}.count`, message: `count must be a whole number, 0 or more (got ${inv.count})` })
+    }
+    if (inv.age !== undefined && typeof inv.age !== 'function') issues.push({ path: `${p}.age`, message: 'age must be a sampler' })
+    if (inv.waitRemaining !== undefined && typeof inv.waitRemaining !== 'function') {
+      issues.push({ path: `${p}.waitRemaining`, message: 'waitRemaining must be a sampler' })
+    }
   })
 
   // Every step must be able to reach an exit; otherwise work is trapped forever.
@@ -410,6 +470,8 @@ interface WorkItem {
   /** Whether the current visit came via a rework route. */
   isRework: boolean
   reworkCount: number
+  /** Open at time 0 (starting inventory) rather than created by a source. */
+  starting?: boolean
   /** Handle time still to do after being stopped at a shift-end cut-off. */
   remaining?: number
   /** Changes whenever service starts or stops, so stale events can be ignored. */
@@ -436,6 +498,7 @@ interface StepState {
   /** Items being worked on right now, by id. */
   inService: Map<number, WorkItem>
   cutOffs: number
+  startingQueue: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -516,6 +579,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       resume: [],
       inService: new Map<number, WorkItem>(),
       cutOffs: 0,
+      startingQueue: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -546,6 +610,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let reworkSum = 0
   let exitedAfterWarmup = 0
   let waitingExternally = 0
+  const start = { placed: 0, exited: 0, exitedAfterWarmup: 0, timeToExitSum: 0, timeInNetworkSum: 0 }
   const arrivedBySource = model.sources.map(() => 0)
 
   // Timeline: at each period boundary, record the change in the running totals.
@@ -666,7 +731,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const si = stepIndex.get(route.to)
     if (si === undefined) {
       exited[route.to]++
-      if (now >= warmup) {
+      if (item.starting) {
+        start.exited++
+        if (now >= warmup) {
+          start.exitedAfterWarmup++
+          start.timeToExitSum += now
+          start.timeInNetworkSum += now - item.createdAt
+        }
+      } else if (now >= warmup) {
         timeInNetworkSum += now - item.createdAt
         reworkSum += item.reworkCount
         exitedAfterWarmup++
@@ -697,6 +769,37 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   // Period boundaries draw no random numbers either, so asking for a timeline never
   // changes what happens in the run.
   if (bucket !== undefined) events.schedule(bucket, { kind: 'period' })
+
+  // Starting inventory. Ages and remaining waits come from their own random stream, so
+  // they never shift the arrival and handle-time draws. Models without it are unchanged.
+  if (model.startingInventory?.some((inv) => inv.count > 0)) {
+    const startRng = createRng((cfg.seed ^ 0x1a7e57a7) >>> 0)
+    const draw = (sampler: Sampler, what: string): number => {
+      const v = sampler(startRng)
+      if (!(v >= 0 && Number.isFinite(v))) throw new Error(`startingInventory: ${what} must be a finite number >= 0 (got ${v})`)
+      return v
+    }
+    for (const inv of model.startingInventory) {
+      const si = stepIndex.get(inv.at) as number
+      for (let k = 0; k < inv.count; k++) {
+        const age = inv.age ? draw(inv.age, 'age') : 0
+        const item: WorkItem = {
+          id: nextId++, createdAt: -age, enteredStepAt: 0, isRework: false, reworkCount: 0,
+          starting: true, serviceToken: 0, serviceEnd: 0, serviceStart: 0,
+        }
+        start.placed++
+        if (inv.waitRemaining) {
+          waitingExternally++
+          events.schedule(draw(inv.waitRemaining, 'waitRemaining'), { kind: 'return', item, route: { to: inv.at, share: 100 } })
+        } else {
+          const s = steps[si]
+          s.startingQueue++
+          if (s.busy < s.capacity) startService(si, item)
+          else s.firstPass.push(item)
+        }
+      }
+    }
+  }
 
   while (events.size > 0) {
     if ((events.peekTime() as number) > cfg.duration) break
@@ -799,6 +902,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       cutOffs: s.cutOffs,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
+      startingQueue: s.startingQueue,
     }
   }
 
@@ -810,6 +914,15 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
     steps: stepResults,
+    ...(model.startingInventory !== undefined ? {
+      startingInventory: {
+        placed: start.placed,
+        exited: start.exited,
+        openAtEnd: start.placed - start.exited,
+        meanTimeToExit: start.exitedAfterWarmup ? start.timeToExitSum / start.exitedAfterWarmup : 0,
+        meanTimeInNetwork: start.exitedAfterWarmup ? start.timeInNetworkSum / start.exitedAfterWarmup : 0,
+      },
+    } : {}),
     ...(timeline ? { timeline } : {}),
   }
 }

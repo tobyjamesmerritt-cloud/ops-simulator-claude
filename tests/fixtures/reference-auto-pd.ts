@@ -8,7 +8,7 @@
  * Handling is touch time only; repair and appraisal waits arrive with the case lifecycle.
  */
 import { exponential, triangular } from '../../src/simulation/des/distributions'
-import { nigoRoutes, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
+import { nigoRoutes, type NetworkModel, type QueueOrder, type StartingInventory } from '../../src/simulation/des/network'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
@@ -30,6 +30,8 @@ export interface ReferenceAutoPdOptions {
   nigoWaitShare?: number
   /** Queue order at FNOL. Default: engine default (oldest claim first). */
   fnolQueueOrder?: QueueOrder
+  /** Claims already open at time 0. Default: none (the shop starts empty). */
+  startingInventory?: StartingInventory[]
 }
 
 export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel {
@@ -58,5 +60,6 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
       { id: 'payment', servers: 3, service: triangular(5, 10, 30), routes: [{ to: 'closed', share: 100 }] },
     ],
     exits: ['closed', 'siu-referral'],
+    ...(opts.startingInventory ? { startingInventory: opts.startingInventory } : {}),
   }
 }
