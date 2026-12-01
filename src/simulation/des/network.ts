@@ -71,11 +71,38 @@ export interface StepConfig {
   queueOrder?: QueueOrder
 }
 
+/**
+ * Failure demand: outside parties (customers, brokers) contacting you about work that
+ * is still open, e.g. "where is my claim?" calls. Each open work item makes contacts at
+ * random (a Poisson process) at `perItemPerMinute`. Once the item has gone
+ * `escalateAfterMinutes` without an update, the rate is multiplied by `escalationFactor`.
+ *
+ * An update is the item's creation or a worker finishing a touch on it at any step.
+ * Each contact is handled by a worker at step `handledBy`, in that step's queue (ordered
+ * by the age of the item it is about), takes `contact` minutes, and then ends. Contacts
+ * are not work items: they never route on or exit, make no contacts of their own, and
+ * do not count as an update.
+ */
+export interface FailureDemand {
+  /** Contacts per open item per minute, before any escalation. */
+  perItemPerMinute: number
+  /** Minutes without an update after which the rate escalates. Default: never. */
+  escalateAfterMinutes?: number
+  /** Rate multiplier once escalated. Default 1. */
+  escalationFactor?: number
+  /** Step whose workers handle the contacts. */
+  handledBy: string
+  /** Handle time of one contact (minutes). */
+  contact: Sampler
+}
+
 export interface NetworkModel {
   sources: SourceConfig[]
   steps: StepConfig[]
   /** Named end points, e.g. "closed", "siu-referral". */
   exits: string[]
+  /** Contacts about open work (status chasers). Off when absent. */
+  failureDemand?: FailureDemand
 }
 
 export interface NetworkRunConfig {
@@ -159,6 +186,12 @@ export interface StepResult {
   overrunMinutes: number
   /** Times work was stopped at the shift-end cut-off and handed on, whole run. */
   cutOffs: number
+  /** Failure-demand contacts that reached the step (included in `arrived`), whole run. */
+  failureDemandArrived: number
+  /** Failure-demand contacts finished at the step (included in `completed`), whole run. */
+  failureDemandHandled: number
+  /** Handle time of the finished failure-demand contacts (minutes), whole run. */
+  failureDemandMinutes: number
   /** Time-average number waiting + in service after warm-up. */
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
@@ -178,9 +211,24 @@ export interface NetworkResult {
   meanTimeInNetwork: number
   /** Mean number of rework loops per item exiting after warm-up. */
   meanReworkPerItem: number
+  /** Contacts about open work. All zero when the model has no failure demand. */
+  failureDemand: FailureDemandSummary
   steps: Record<string, StepResult>
   /** Present only when `bucketMinutes` was given. */
   timeline?: NetworkTimeline
+}
+
+export interface FailureDemandSummary {
+  /** Contacts made, whole run. */
+  contacts: number
+  /** Contacts finished by a worker, whole run. */
+  handled: number
+  /** Handle time of the finished contacts (minutes), whole run. */
+  minutes: number
+  /** Contacts waiting or in service at the end (not counted as open work items). */
+  openAtEnd: number
+  /** Mean contacts made per item exiting after warm-up, over its whole life. */
+  meanContactsPerItem: number
 }
 
 export interface ValidationIssue {
@@ -257,6 +305,22 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     checkRoutes(s.routes, p, false)
   })
 
+  const fd = model.failureDemand
+  if (fd !== undefined) {
+    const p = 'failureDemand'
+    if (!stepIds.has(fd.handledBy)) issues.push({ path: `${p}.handledBy`, message: `contacts must be handled by a step (got "${fd.handledBy}")` })
+    if (!(Number.isFinite(fd.perItemPerMinute) && fd.perItemPerMinute >= 0)) {
+      issues.push({ path: `${p}.perItemPerMinute`, message: `must be a number >= 0 (got ${fd.perItemPerMinute})` })
+    }
+    if (fd.escalateAfterMinutes !== undefined && (Number.isNaN(fd.escalateAfterMinutes) || fd.escalateAfterMinutes < 0)) {
+      issues.push({ path: `${p}.escalateAfterMinutes`, message: 'must be 0 or more (or Infinity)' })
+    }
+    if (fd.escalationFactor !== undefined && !(Number.isFinite(fd.escalationFactor) && fd.escalationFactor >= 0)) {
+      issues.push({ path: `${p}.escalationFactor`, message: `must be a number >= 0 (got ${fd.escalationFactor})` })
+    }
+    if (typeof fd.contact !== 'function') issues.push({ path: `${p}.contact`, message: 'contact must be a sampler' })
+  }
+
   // Every step must be able to reach an exit; otherwise work is trapped forever.
   if (issues.length === 0) {
     const canExit = new Set<string>()
@@ -317,6 +381,24 @@ export function nigoRoutes(opts: NigoOptions): Route[] {
   if (waiting > 0) routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait })
   if (callback > 0) routes.push({ to: opts.to, share: callback, rework: true })
   return routes
+}
+
+/**
+ * Expected failure-demand contacts from one item over `minutes` without an update
+ * (the cumulative contact rate). Use it to size failure demand or to check results.
+ */
+export function expectedContacts(fd: Pick<FailureDemand, 'perItemPerMinute' | 'escalateAfterMinutes' | 'escalationFactor'>, minutes: number): number {
+  const r = fd.perItemPerMinute
+  if (r === 0 || minutes <= 0) return 0
+  const after = fd.escalateAfterMinutes ?? Infinity
+  if (minutes <= after) return r * minutes
+  return r * after + r * (fd.escalationFactor ?? 1) * (minutes - after)
+}
+
+/** Contact rate per minute for an item that has gone `minutes` without an update. */
+function contactRate(fd: FailureDemand, minutes: number): number {
+  const escalated = minutes >= (fd.escalateAfterMinutes ?? Infinity)
+  return escalated ? fd.perItemPerMinute * (fd.escalationFactor ?? 1) : fd.perItemPerMinute
 }
 
 /** Picks a route with one uniform draw. Shares are percentages totalling 100. */
@@ -418,6 +500,16 @@ interface WorkItem {
   serviceEnd: number
   /** When the current service started. */
   serviceStart: number
+  /** Set on a failure-demand contact: the work item it is about. */
+  contactFor?: WorkItem
+  /** Contact only: handle time drawn for it. */
+  contactHandle?: number
+  /** Last update (creation or finished touch); failure demand escalates from here. */
+  lastUpdate?: number
+  /** Failure-demand contacts this item has made. */
+  contacts?: number
+  /** Set when the item leaves through an exit. */
+  closed?: boolean
 }
 
 interface StepState {
@@ -436,6 +528,9 @@ interface StepState {
   /** Items being worked on right now, by id. */
   inService: Map<number, WorkItem>
   cutOffs: number
+  fdArrived: number
+  fdHandled: number
+  fdMinutes: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -462,12 +557,14 @@ type Ev =
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; step: number }
   | { kind: 'return'; item: WorkItem; route: Route }
+  | { kind: 'contact'; item: WorkItem }
   | { kind: 'period' }
 
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
  * rates and routing shares. Used to validate the engine and for quick estimates.
  * External waits on routes delay work but do not change these long-run rates.
+ * Failure-demand contacts are not included: they depend on how long work stays open.
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   assertValid(model)
@@ -516,6 +613,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       resume: [],
       inService: new Map<number, WorkItem>(),
       cutOffs: 0,
+      fdArrived: 0,
+      fdHandled: 0,
+      fdMinutes: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -547,6 +647,22 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let exitedAfterWarmup = 0
   let waitingExternally = 0
   const arrivedBySource = model.sources.map(() => 0)
+
+  // Failure demand has its own random stream and draws nothing from the main one, so a
+  // model without it (or at rate 0) runs exactly as before. Switched on, contacts still
+  // change the order of later events, so the rest of the run differs in its details.
+  const fd = model.failureDemand !== undefined && model.failureDemand.perItemPerMinute > 0 ? model.failureDemand : undefined
+  const fdRng = createRng((cfg.seed ^ 0xfa11de3d) >>> 0)
+  const fdStep = fd ? (stepIndex.get(fd.handledBy) as number) : -1
+  // Contacts are drawn by thinning: candidates come at the highest rate the item can
+  // reach, and each is kept with chance (rate now / highest rate). The rate then depends
+  // on the time since the last update at the moment of the candidate, so an update never
+  // needs the item's pending event moved, and each open item has one pending event.
+  const fdPeakRate = fd ? fd.perItemPerMinute * Math.max(1, fd.escalationFactor ?? 1) : 0
+  let fdContacts = 0
+  let fdOpen = 0
+  let fdNextId = 0
+  let contactsSumAfterWarmup = 0
 
   // Timeline: at each period boundary, record the change in the running totals.
   const timeline: NetworkTimeline | undefined = bucket === undefined ? undefined : {
@@ -591,7 +707,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       out.started.push(s.startedAll - prev.started)
       prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, wait: s.waitAll, started: s.startedAll }
     })
-    tl.openAtEnd.push(open)
+    // Contacts sit in step queues but are not open work items.
+    tl.openAtEnd.push(open - fdOpen)
     tl.waitingExternallyAtEnd.push(waitingExternally)
   }
 
@@ -637,7 +754,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
     }
     // A resumed item uses its remaining time and draws no random number.
-    const duration = item.remaining ?? s.cfg.service(rng)
+    let duration: number
+    if (resumed) duration = item.remaining as number
+    else if (item.contactFor) duration = item.contactHandle = (fd as FailureDemand).contact(fdRng)
+    else duration = s.cfg.service(rng)
     item.remaining = undefined
     item.serviceToken++
     item.serviceStart = now
@@ -666,9 +786,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const si = stepIndex.get(route.to)
     if (si === undefined) {
       exited[route.to]++
+      item.closed = true
       if (now >= warmup) {
         timeInNetworkSum += now - item.createdAt
         reworkSum += item.reworkCount
+        contactsSumAfterWarmup += item.contacts ?? 0
         exitedAfterWarmup++
       }
       return
@@ -685,6 +807,28 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (s.busy < s.capacity) startService(si, item)
     else if (item.isRework && s.cfg.queueOrder === 'rework-first') s.rework.push(item)
     else s.firstPass.push(item)
+  }
+
+  /** Schedules the item's next candidate contact. */
+  const scheduleCandidate = (item: WorkItem): void => {
+    events.schedule(now - Math.log(1 - fdRng.next()) / fdPeakRate, { kind: 'contact', item })
+  }
+
+  const makeContact = (about: WorkItem): void => {
+    about.contacts = (about.contacts ?? 0) + 1
+    fdContacts++
+    fdOpen++
+    const s = steps[fdStep]
+    s.arrived++
+    s.fdArrived++
+    // Ordered by the age of the item it is about (like a chase on that item).
+    const c: WorkItem = {
+      id: -++fdNextId, createdAt: about.createdAt, enteredStepAt: now, isRework: false, reworkCount: 0,
+      serviceToken: 0, serviceEnd: 0, serviceStart: 0, contactFor: about, contactHandle: undefined,
+      lastUpdate: now, contacts: 0, closed: false,
+    }
+    if (s.busy < s.capacity) startService(fdStep, c)
+    else s.firstPass.push(c)
   }
 
   model.sources.forEach((src, i) => events.schedule(src.interarrival(rng), { kind: 'arrival', source: i }))
@@ -708,9 +852,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
-      const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0, serviceStart: 0 }
+      // Every field is set up front so all items share one object shape (faster in JS engines).
+      const item: WorkItem = {
+        id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0,
+        serviceStart: 0, contactFor: undefined, contactHandle: undefined, lastUpdate: now, contacts: 0, closed: false,
+      }
       send(item, pickRoute(src.routes, rng))
       events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
+      if (fd) scheduleCandidate(item)
     } else if (p.kind === 'departure') {
       if (p.token !== p.item.serviceToken) continue // stopped at a cut-off earlier
       const s = steps[p.step]
@@ -722,7 +871,22 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         const next = nextInQueue(s)
         if (next) startService(p.step, next)
       }
+      if (p.item.contactFor) {
+        // A contact ends here: it does not route on and is not an update.
+        s.fdHandled++
+        s.fdMinutes += p.item.contactHandle as number
+        fdOpen--
+        continue
+      }
+      // A finished touch is an update: it restarts the failure-demand clock.
+      p.item.lastUpdate = now
       send(p.item, pickRoute(s.cfg.routes, rng))
+    } else if (p.kind === 'contact') {
+      if (p.item.closed) continue
+      const f = fd as FailureDemand
+      const rate = contactRate(f, now - (p.item.lastUpdate as number))
+      if (rate === fdPeakRate || fdRng.next() * fdPeakRate < rate) makeContact(p.item)
+      scheduleCandidate(p.item)
     } else if (p.kind === 'cutoff') {
       const s = steps[p.step]
       // Only stop work if someone is still over the roster and this item is still in hand.
@@ -797,6 +961,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       rosteredMinutes: s.capacityArea,
       overrunMinutes: s.overrunArea,
       cutOffs: s.cutOffs,
+      failureDemandArrived: s.fdArrived,
+      failureDemandHandled: s.fdHandled,
+      failureDemandMinutes: s.fdMinutes,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
     }
@@ -805,10 +972,17 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   return {
     arrived,
     exited,
-    workInProgressAtEnd: wip + waitingExternally,
+    workInProgressAtEnd: wip - fdOpen + waitingExternally,
     waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
+    failureDemand: {
+      contacts: fdContacts,
+      handled: steps.reduce((n, s) => n + s.fdHandled, 0),
+      minutes: steps.reduce((n, s) => n + s.fdMinutes, 0),
+      openAtEnd: fdOpen,
+      meanContactsPerItem: exitedAfterWarmup ? contactsSumAfterWarmup / exitedAfterWarmup : 0,
+    },
     steps: stepResults,
     ...(timeline ? { timeline } : {}),
   }
