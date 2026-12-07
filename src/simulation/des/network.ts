@@ -2,7 +2,8 @@
  * Multi-step work network: sources feed steps, steps route finished work onward by
  * percentage (e.g. IGO / NIGO / escalate), back to an earlier step as rework, or to
  * a named exit. Each step has c identical workers and an implicit queue. A route may
- * carry an external wait (e.g. waiting for customer documents) that uses no staff.
+ * carry an external wait (e.g. waiting for customer documents) that uses no staff,
+ * and that wait may be a chase loop: wait, chase, wait again, then give up and move on.
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
@@ -29,6 +30,37 @@ export interface Route {
    * customer to send documents. Uses no staff. Only on step routes that go to a step.
    */
   wait?: Sampler
+  /**
+   * Turns the external wait into a chase loop (see `ChaseLoop`). Needs `wait`, which
+   * is reused for every round. `to` is where the item goes once the outside party responds.
+   */
+  chase?: ChaseLoop
+}
+
+/**
+ * A chase loop: the item waits on an outside party (e.g. a customer sending documents).
+ * Each round is one external wait (the route's `wait`). At the end of a round the
+ * party has responded with probability `responsePercent`; if so the item goes to the
+ * route's `to` step. If not, and rounds remain, a worker at step `by` makes a chase
+ * contact (`contact` handle time, shared with that step's other work and reported as
+ * failure demand) and the next round starts. After the last round without a response
+ * the item moves on to `giveUpTo` (a step or an exit) without what it was waiting for.
+ *
+ * `attempts` counts the rounds, including the original request, so chase contacts per
+ * item are at most `attempts - 1`, and the share moved on unanswered is
+ * (1 - responsePercent/100) ^ attempts.
+ */
+export interface ChaseLoop {
+  /** Step whose workers make the chase contacts (the current owner of the work). */
+  by: string
+  /** Handle time of one chase contact (minutes). */
+  contact: Sampler
+  /** Chance (%) that the outside party responds in each round, 0 to 100. */
+  responsePercent: number
+  /** Rounds of waiting, including the original request. Whole number, 1 or more. */
+  attempts: number
+  /** Step or exit an item goes to when every round ends without a response. */
+  giveUpTo: string
 }
 
 /**
@@ -196,6 +228,12 @@ export interface StepResult {
   overrunMinutes: number
   /** Times work was stopped at the shift-end cut-off and handed on, whole run. */
   cutOffs: number
+  /** Chase contacts that reached the step (included in `arrived`), whole run. */
+  chaseArrived: number
+  /** Chase contacts finished at the step (included in `completed`), whole run. */
+  chaseContacts: number
+  /** Handle time of the finished chase contacts (minutes): failure demand, whole run. */
+  chaseMinutes: number
   /** Time-average number waiting + in service after warm-up. */
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
@@ -215,9 +253,20 @@ export interface NetworkResult {
   meanTimeInNetwork: number
   /** Mean number of rework loops per item exiting after warm-up. */
   meanReworkPerItem: number
+  /** Chase loops, whole run. All zero when the model has none. */
+  chase: ChaseSummary
   steps: Record<string, StepResult>
   /** Present only when `bucketMinutes` was given. */
   timeline?: NetworkTimeline
+}
+
+export interface ChaseSummary {
+  /** Items that entered a chase loop. */
+  started: number
+  /** Loops that ended with a response. */
+  responded: number
+  /** Loops that ran out of rounds; the item moved on without a response. */
+  movedOnUnanswered: number
 }
 
 export interface ValidationIssue {
@@ -262,11 +311,30 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         else if (!stepIds.has(r.to)) issues.push({ path: rp, message: 'a route with an external wait must go to a step' })
         if (typeof r.wait !== 'function') issues.push({ path: rp, message: 'wait must be a sampler' })
       }
+      if (r.chase !== undefined) checkChase(r, rp, isSource)
       if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
       else total += r.share
     })
     if (Math.abs(total - 100) > SHARE_TOLERANCE) {
       issues.push({ path: `${path}.routes`, message: `shares must total 100% (got ${total}%)` })
+    }
+  }
+
+  const checkChase = (r: Route, rp: string, isSource: boolean): void => {
+    const c = r.chase as ChaseLoop
+    const cp = `${rp}.chase`
+    if (isSource) issues.push({ path: cp, message: 'a source route cannot have a chase loop' })
+    if (r.wait === undefined) issues.push({ path: cp, message: 'a chase loop needs the route\'s wait (one wait per round)' })
+    if (!stepIds.has(c.by)) issues.push({ path: `${cp}.by`, message: `chase contacts must be made by a step (got "${c.by}")` })
+    if (!stepIds.has(c.giveUpTo) && !exitIds.has(c.giveUpTo)) {
+      issues.push({ path: `${cp}.giveUpTo`, message: `unknown target "${c.giveUpTo}"` })
+    }
+    if (typeof c.contact !== 'function') issues.push({ path: `${cp}.contact`, message: 'contact must be a sampler' })
+    if (!(Number.isFinite(c.responsePercent) && c.responsePercent >= 0 && c.responsePercent <= 100)) {
+      issues.push({ path: `${cp}.responsePercent`, message: `must be in [0, 100] (got ${c.responsePercent})` })
+    }
+    if (!(Number.isInteger(c.attempts) && c.attempts >= 1)) {
+      issues.push({ path: `${cp}.attempts`, message: `must be a whole number, 1 or more (got ${c.attempts})` })
     }
   }
 
@@ -314,7 +382,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       changed = false
       for (const s of model.steps) {
         if (canExit.has(s.id)) continue
-        if (s.routes.some((r) => r.share > 0 && (exitIds.has(r.to) || canExit.has(r.to)))) {
+        if (s.routes.some((r) => r.share > 0 && routeTargets(r).some((t) => exitIds.has(t) || canExit.has(t)))) {
           canExit.add(s.id)
           changed = true
         }
@@ -347,6 +415,24 @@ export function shrinkageWarnings(model: NetworkModel): ValidationIssue[] {
   return warnings
 }
 
+/** Where work taking a route can end up next (a chase loop has two outcomes). */
+function routeTargets(r: Route): string[] {
+  const c = r.chase
+  if (c === undefined) return [r.to]
+  const out: string[] = []
+  if (c.responsePercent > 0) out.push(r.to)
+  if (c.responsePercent < 100) out.push(c.giveUpTo)
+  return out
+}
+
+/** Chance a chase loop ends unanswered, and its expected chase contacts per item. */
+export function chaseLoopOdds(c: Pick<ChaseLoop, 'responsePercent' | 'attempts'>): { unanswered: number; contacts: number } {
+  const q = 1 - c.responsePercent / 100
+  let contacts = 0
+  for (let k = 1; k < c.attempts; k++) contacts += q ** k
+  return { unanswered: q ** c.attempts, contacts }
+}
+
 function assertValid(model: NetworkModel): void {
   const issues = validateNetwork(model)
   if (issues.length) throw new Error(`invalid network: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`)
@@ -364,6 +450,8 @@ export interface NigoOptions {
   waitShare?: number
   /** External wait for the customer (minutes). Required when waitShare > 0. */
   wait?: Sampler
+  /** Chase the customer while waiting (applies to the waiting share only). */
+  chase?: ChaseLoop
 }
 
 /**
@@ -383,7 +471,9 @@ export function nigoRoutes(opts: NigoOptions): Route[] {
   const waiting = (opts.share * waitShare) / 100
   const callback = opts.share - waiting
   const routes: Route[] = []
-  if (waiting > 0) routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait })
+  if (waiting > 0) {
+    routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait, ...(opts.chase ? { chase: opts.chase } : {}) })
+  }
   if (callback > 0) routes.push({ to: opts.to, share: callback, rework: true })
   return routes
 }
@@ -487,6 +577,12 @@ interface WorkItem {
   serviceEnd: number
   /** When the current service started. */
   serviceStart: number
+  /** Set while the item is in a chase loop: the route that started it and the round. */
+  chase?: { route: Route; round: number }
+  /** The current visit is a chase contact, not normal work at the step. */
+  chaseContact?: boolean
+  /** Full handle time drawn for the current visit. */
+  visitHandle?: number
 }
 
 interface StepState {
@@ -514,6 +610,9 @@ interface StepState {
   /** Items being worked on right now, by id. */
   inService: Map<number, WorkItem>
   cutOffs: number
+  chaseArrived: number
+  chaseContacts: number
+  chaseMinutes: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -550,7 +649,9 @@ type Ev =
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
  * rates and routing shares. Used to validate the engine and for quick estimates.
- * External waits on routes delay work but do not change these long-run rates.
+ * External waits on routes delay work but do not change these long-run rates. Chase
+ * loops add their expected chase contacts to the chasing step's visits (a chase
+ * contact is a visit, but it does not follow that step's routes).
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   assertValid(model)
@@ -561,15 +662,35 @@ export function trafficRates(model: NetworkModel, meanInterarrival: Record<strin
     if (!(m > 0)) throw new Error(`trafficRates: mean interarrival for "${src.id}" must be > 0`)
     for (const r of src.routes) external[r.to] += (r.share / 100) / m
   }
+  // `rates` holds normal visits only. Chase contacts are added at the end: they do not
+  // follow the chasing step's routes, the item goes back to waiting instead.
+  const withChaseContacts = (normal: Record<string, number>): Record<string, number> => {
+    const out = { ...normal }
+    for (const s of model.steps) {
+      for (const r of s.routes) {
+        if (r.chase) out[r.chase.by] += normal[s.id] * (r.share / 100) * chaseLoopOdds(r.chase).contacts
+      }
+    }
+    return out
+  }
   let rates = { ...external }
   for (let iter = 0; iter < 100_000; iter++) {
     const next: Record<string, number> = { ...external }
     for (const s of model.steps) {
-      for (const r of s.routes) if (r.to in next) next[r.to] += rates[s.id] * (r.share / 100)
+      for (const r of s.routes) {
+        const flow = rates[s.id] * (r.share / 100)
+        if (r.chase === undefined) {
+          if (r.to in next) next[r.to] += flow
+          continue
+        }
+        const { unanswered } = chaseLoopOdds(r.chase)
+        next[r.to] += flow * (1 - unanswered)
+        if (r.chase.giveUpTo in next) next[r.chase.giveUpTo] += flow * unanswered
+      }
     }
     const delta = Math.max(...model.steps.map((s) => Math.abs(next[s.id] - rates[s.id])))
     rates = next
-    if (delta < 1e-14) return rates
+    if (delta < 1e-14) return withChaseContacts(rates)
   }
   throw new Error('trafficRates: did not converge')
 }
@@ -612,6 +733,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       resume: [],
       inService: new Map<number, WorkItem>(),
       cutOffs: 0,
+      chaseArrived: 0,
+      chaseContacts: 0,
+      chaseMinutes: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -646,6 +770,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let reworkSum = 0
   let exitedAfterWarmup = 0
   let waitingExternally = 0
+  const chase: ChaseSummary = { started: 0, responded: 0, movedOnUnanswered: 0 }
   const arrivedBySource = model.sources.map(() => 0)
 
   // Timeline: at each period boundary, record the change in the running totals.
@@ -742,7 +867,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
     }
     // A resumed item uses its remaining time and draws no random number.
-    const duration = item.remaining ?? s.cfg.service(rng)
+    let duration: number
+    if (resumed) duration = item.remaining as number
+    else {
+      duration = item.chaseContact ? (item.chase as { route: Route }).route.chase!.contact(rng) : s.cfg.service(rng)
+      item.visitHandle = duration
+    }
     item.remaining = undefined
     item.serviceToken++
     item.serviceStart = now
@@ -785,11 +915,40 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   const send = (item: WorkItem, route: Route): void => {
     if (route.wait !== undefined) {
+      if (route.chase !== undefined) {
+        chase.started++
+        item.chase = { route, round: 1 }
+      }
       waitingExternally++
       events.schedule(now + route.wait(rng), { kind: 'return', item, route })
       return
     }
     enter(item, route, false)
+  }
+
+  /** End of a chase round: responded, chase again, or move on unanswered. */
+  const endChaseRound = (item: WorkItem, route: Route): void => {
+    const c = route.chase as ChaseLoop
+    const state = item.chase as { route: Route; round: number }
+    if (rng.next() * 100 < c.responsePercent) {
+      chase.responded++
+      item.chase = undefined
+      enter(item, route, true)
+    } else if (state.round < c.attempts) {
+      const si = stepIndex.get(c.by) as number
+      const s = steps[si]
+      item.chaseContact = true
+      item.enteredStepAt = now
+      item.isRework = false
+      s.arrived++
+      s.chaseArrived++
+      if (s.busy < s.capacity) startService(si, item)
+      else s.firstPass.push(item)
+    } else {
+      chase.movedOnUnanswered++
+      item.chase = undefined
+      enter(item, { to: c.giveUpTo, share: 0 }, true)
+    }
   }
 
   const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
@@ -873,6 +1032,17 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         const next = nextInQueue(s)
         if (next) startService(p.step, next)
       }
+      if (p.item.chaseContact) {
+        // Chase contact made: the item goes back to waiting for the next round.
+        const state = p.item.chase as { route: Route; round: number }
+        p.item.chaseContact = false
+        s.chaseContacts++
+        s.chaseMinutes += p.item.visitHandle as number
+        state.round++
+        waitingExternally++
+        events.schedule(now + (state.route.wait as Sampler)(rng), { kind: 'return', item: p.item, route: state.route })
+        continue
+      }
       send(p.item, pickRoute(s.cfg.routes, rng))
     } else if (p.kind === 'cutoff') {
       const s = steps[p.step]
@@ -888,7 +1058,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
     } else if (p.kind === 'return') {
       waitingExternally--
-      enter(p.item, p.route, true)
+      if (p.route.chase !== undefined) endChaseRound(p.item, p.route)
+      else enter(p.item, p.route, true)
     } else if (p.kind === 'shrinkage') {
       const s = steps[p.step]
       // Workers going on a break or absent finish the item in hand; no cut-off applies.
@@ -954,6 +1125,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       offWorkMinutes: s.offWorkArea,
       overrunMinutes: s.overrunArea,
       cutOffs: s.cutOffs,
+      chaseArrived: s.chaseArrived,
+      chaseContacts: s.chaseContacts,
+      chaseMinutes: s.chaseMinutes,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
     }
@@ -966,6 +1140,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
+    chase,
     steps: stepResults,
     ...(timeline ? { timeline } : {}),
   }

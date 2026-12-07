@@ -9,8 +9,8 @@
  */
 import { exponential, triangular } from '../../src/simulation/des/distributions'
 import type { ArrivalPattern } from '../../src/simulation/des/arrival-pattern'
-import { nigoRoutes, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
 import { NO_SHRINKAGE, type Shrinkage } from '../../src/simulation/des/shrinkage'
+import { nigoRoutes, type ChaseLoop, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
@@ -52,6 +52,20 @@ export interface ReferenceAutoPdOptions {
    * realistic office case.
    */
   shrinkage?: Shrinkage
+  /**
+   * Chase customers for missing documents (SIM-32). Default off, so earlier results
+   * are unchanged. Unanswered claims move on to an adjuster (handling).
+   */
+  nigoChase?: boolean
+}
+
+/** Status contact: usually 8 minutes, 4 easy, 20 hard (mean 32/3). */
+export const chaseContact = triangular(4, 8, 20)
+export const CHASE_CONTACT_MEAN = (4 + 8 + 20) / 3
+
+/** PO defaults, Nov 13: 70% respond each round, 3 rounds; unanswered go to an adjuster. */
+export const FNOL_CHASE: ChaseLoop = {
+  by: 'fnol', contact: chaseContact, responsePercent: 70, attempts: 3, giveUpTo: 'handling',
 }
 
 export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel {
@@ -64,7 +78,10 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
         id: 'fnol', servers: 6, service: triangular(10, 20, 45), queueOrder: opts.fnolQueueOrder,
         routes: [
           { to: 'triage', share: 85 },
-          ...nigoRoutes({ to: 'fnol', share: 15, waitShare: opts.nigoWaitShare, wait: customerDocumentWait }),
+          ...nigoRoutes({
+            to: 'fnol', share: 15, waitShare: opts.nigoWaitShare, wait: customerDocumentWait,
+            ...(opts.nigoChase ? { chase: FNOL_CHASE } : {}),
+          }),
         ],
       },
       {
