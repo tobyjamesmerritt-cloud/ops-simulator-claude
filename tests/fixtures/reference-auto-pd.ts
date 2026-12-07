@@ -10,7 +10,9 @@
 import { exponential, triangular } from '../../src/simulation/des/distributions'
 import type { ArrivalPattern } from '../../src/simulation/des/arrival-pattern'
 import { NO_SHRINKAGE, type Shrinkage } from '../../src/simulation/des/shrinkage'
-import { nigoRoutes, optionalChild, type ChaseLoop, type NetworkModel, type QueueOrder, type Route } from '../../src/simulation/des/network'
+import {
+  nigoRoutes, optionalChild, type ChaseLoop, type NetworkModel, type QueueOrder, type Route, type StartingInventory,
+} from '../../src/simulation/des/network'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
@@ -64,6 +66,8 @@ export interface ReferenceAutoPdOptions {
    * Default false, so earlier results do not change.
    */
   exposures?: boolean
+  /** Claims already open at time 0. Default: none (the shop starts empty). */
+  startingInventory?: StartingInventory[]
 }
 
 /** Status contact: usually 8 minutes, 4 easy, 20 hard (mean 32/3). */
@@ -139,5 +143,6 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
     ],
     exits: opts.exposures ? ['closed', 'siu-referral', 'exposure-closed'] : ['closed', 'siu-referral'],
     defaultShrinkage: opts.shrinkage ?? NO_SHRINKAGE,
+    ...(opts.startingInventory ? { startingInventory: opts.startingInventory } : {}),
   }
 }
