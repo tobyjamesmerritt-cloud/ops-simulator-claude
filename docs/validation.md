@@ -1,0 +1,43 @@
+# Engine validation suite (SIM-17)
+
+Every engine change must keep these tests green (CLAUDE.md, hard constraint 4).
+They check the discrete-event engine against queueing theory and basic accounting,
+so a wrong answer shows up as a failing test, not as a wrong staffing number.
+
+Run everything: `npm run test`. Run only the validation files:
+`npx vitest run tests/des-validation tests/des-network tests/des-calendar`.
+
+## Tolerance rule
+
+Simulated results are means over 30 replications (seeds 1–30). A check passes when
+the simulated mean is within **3 × the 95% confidence half-width, or 5%** of the
+theory value, whichever is larger. Runs are seeded, so a passing test always passes.
+New tests were also checked on other base seeds (1, 1001, 5001); all stayed well
+inside the tolerance (worst case 39% of it).
+
+## What is covered
+
+| SIM-17 requirement | Check | File |
+|---|---|---|
+| M/M/1 wait, time in system, utilisation | 80% busy, 30 runs | `des-validation.test.ts` |
+| M/M/c (Erlang C) wait and utilisation | M/M/3 at 83%; textbook Erlang C value | `des-validation.test.ts` |
+| M/M/c at shop scale | M/M/50 at 92% busy, 10-minute handle time | `des-validation-general.test.ts` |
+| Skewed and fixed handle times (M/G/1) | Fixed (M/D/1), log-normal cv 0.6 and 1.2, triangular 5/8/30, against Pollaczek–Khinchine; more variable handle times give longer waits | `des-validation-general.test.ts` |
+| Network engine with non-exponential handle times | One step, fixed and log-normal handle times, against M/G/1 | `des-validation-general.test.ts` |
+| Multi-step networks | Tandem M/M/1 → M/M/2, 70/30 split, 40% rework feedback (Jackson theory) | `des-network.test.ts` |
+| External waits (e.g. waiting for documents) | Jackson theory plus the delay | `des-external-wait.test.ts` |
+| Little's Law | Station L = λW; queue only Lq = λWq per run; rework network; items waiting outside | `des-validation.test.ts`, `des-validation-general.test.ts`, `des-network.test.ts`, `des-external-wait.test.ts` |
+| Conservation (arrived = waiting + in service + completed) | Station; network; external waits; shift cut-off; every day of the timeline | most `des-*` files |
+| Determinism per seed | Station; network; external waits; cut-off; timeline; replications | most `des-*` files |
+| Queue order does not change mean waits | Oldest-first vs first come first served in tandem M/M/3 → M/M/1 | `des-external-wait.test.ts` |
+| Calendar edge cases | Overnight shifts across midnight and the week boundary; weekend with no staff; start on a Saturday; 24/7 roster equals fixed staffing; three 8-hour shifts match M/M/c | `des-calendar.test.ts` |
+| Shift end | Cut-off boundary, hand-on to the first free worker, no work lost | `des-shift-cutoff.test.ts` |
+
+## Known gaps (next)
+
+- **M/G/c** (several workers, skewed handle times) has no exact formula. An
+  approximation (Allen–Cunneen) could be checked with a wider tolerance.
+- **Time-varying arrivals** (SIM-43, PR #12) and **shrinkage** (PR #13) bring their
+  own checks; they join this table when those PRs merge.
+- No test yet checks that the reported 95% range covers the true value about 95% of
+  the time (coverage). It needs many more runs, so it may belong in a slower nightly job.
