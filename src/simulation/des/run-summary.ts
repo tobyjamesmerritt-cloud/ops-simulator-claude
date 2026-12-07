@@ -1,0 +1,244 @@
+/**
+ * Run a network model many times and report results as ranges, plus the overload rule.
+ *
+ * PRD §3: "Replications: default 30; results are reported as ranges (P10 / P50 / P90)"
+ * and "a step is flagged overloaded when its backlog reaches N × its daily intake
+ * (default N = 10, configurable)".
+ *
+ * Definitions used here (reversible defaults, see the SIM-16 PR for open questions):
+ * - Backlog: items waiting in the step's queue at the end of a day (not those in service,
+ *   not those in an external wait).
+ * - Daily intake: the step's average arrivals per day from the start of the run up to and
+ *   including that day (first pass and rework), so one quiet or busy day does not flip it.
+ *
+ * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
+ */
+import { runNetwork, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult } from './network'
+import { type Summary } from './replications'
+
+const DAY = 1440
+
+export const DEFAULT_REPLICATIONS = 30
+export const DEFAULT_OVERLOAD_MULTIPLE = 10
+
+// ---------------------------------------------------------------------------
+// Overload rule (one run)
+// ---------------------------------------------------------------------------
+
+export interface StepOverload {
+  overloaded: boolean
+  /** First day (0 = first day of the run) the backlog reached the limit; null if never. */
+  firstDay: number | null
+  /** Highest backlog / daily intake seen on any day (0 if the step never had work). */
+  peakRatio: number
+  /** Backlog at the end of each day. */
+  backlogByDay: number[]
+  /** Daily intake (running average) at the end of each day. */
+  intakeByDay: number[]
+}
+
+/** Index of the last period of each day (the final day may be a part day). */
+export function dayEndPeriods(periodEnd: number[]): number[] {
+  const out: number[] = []
+  for (let i = 0; i < periodEnd.length; i++) {
+    if (i === periodEnd.length - 1 || Math.ceil(periodEnd[i + 1] / DAY) > Math.ceil(periodEnd[i] / DAY)) out.push(i)
+  }
+  return out
+}
+
+function assertMultiple(multiple: number): void {
+  if (!(Number.isFinite(multiple) && multiple > 0)) throw new Error(`overload multiple must be > 0 (got ${multiple})`)
+}
+
+/**
+ * Applies the overload rule to one run's timeline. The timeline's periods must fit
+ * whole into a day (bucketMinutes divides 1440: e.g. 60, 360, 1440).
+ */
+export function detectOverload(
+  timeline: NetworkTimeline,
+  multiple = DEFAULT_OVERLOAD_MULTIPLE,
+): Record<string, StepOverload> {
+  assertMultiple(multiple)
+  const b = timeline.bucketMinutes
+  const perDay = DAY / b
+  if (!(Number.isInteger(perDay) && perDay >= 1)) {
+    throw new Error(`overload rule needs periods that fit whole into a day (got bucketMinutes ${b})`)
+  }
+  const dayEnds = dayEndPeriods(timeline.periodEnd)
+
+  const out: Record<string, StepOverload> = {}
+  for (const [id, st] of Object.entries(timeline.steps)) {
+    const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, backlogByDay: [], intakeByDay: [] }
+    let cumArrived = 0
+    let p = 0
+    dayEnds.forEach((end, day) => {
+      for (; p <= end; p++) cumArrived += st.arrived[p]
+      const daysElapsed = timeline.periodEnd[end] / DAY
+      const intake = daysElapsed > 0 ? cumArrived / daysElapsed : 0
+      const backlog = st.waitingAtEnd[end]
+      res.backlogByDay.push(backlog)
+      res.intakeByDay.push(intake)
+      if (intake > 0) {
+        const ratio = backlog / intake
+        if (ratio > res.peakRatio) res.peakRatio = ratio
+        if (ratio >= multiple && res.firstDay === null) {
+          res.overloaded = true
+          res.firstDay = day
+        }
+      }
+    })
+    out[id] = res
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Replications
+// ---------------------------------------------------------------------------
+
+export interface ReplicationConfig extends Omit<NetworkRunConfig, 'seed' | 'bucketMinutes'> {
+  /** Number of runs. Default 30. */
+  replications?: number
+  /** Run i uses seed baseSeed + i. Default 1. */
+  baseSeed?: number
+  /** Overload rule: backlog >= multiple × daily intake. Default 10. */
+  overloadMultiple?: number
+}
+
+/** A Summary over the runs where the value exists; n = 0 (and NaN figures) if none. */
+export type Range = Summary
+
+export interface StepOverloadSummary {
+  /** Runs in which the step was overloaded at some point. */
+  runsOverloaded: number
+  /** runsOverloaded / replications. */
+  shareOverloaded: number
+  /** First overload day, over the runs where it happened (n = runsOverloaded). */
+  firstDay: Range
+  peakRatio: Range
+}
+
+export type StepSummary = { [K in keyof StepResult]: Range } & {
+  overload: StepOverloadSummary
+  /** Backlog at the end of each day, as a range across runs. */
+  backlogByDay: Range[]
+}
+
+export interface NetworkSummary {
+  replications: number
+  baseSeed: number
+  overloadMultiple: number
+  arrived: Range
+  exited: Record<string, Range>
+  workInProgressAtEnd: Range
+  waitingExternallyAtEnd: Range
+  meanTimeInNetwork: Range
+  meanReworkPerItem: Range
+  /** Items open at the end of each day, as a range across runs. */
+  openByDay: Range[]
+  steps: Record<string, StepSummary>
+  /** Steps overloaded in at least one run, in model order. */
+  stepsOverloadedInAnyRun: string[]
+}
+
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 1) return sorted[0]
+  const pos = (sorted.length - 1) * q
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo)
+}
+
+/**
+ * Like `summarise`, but skips NaN (a figure that does not exist in that run, such as the
+ * mean rework wait when there was no rework) instead of failing.
+ */
+export function rangeOf(values: number[]): Range {
+  const xs = values.filter((v) => !Number.isNaN(v))
+  const n = xs.length
+  if (n === 0) return { n: 0, mean: NaN, sd: NaN, ci95: NaN, p10: NaN, p50: NaN, p90: NaN }
+  const mean = xs.reduce((s, v) => s + v, 0) / n
+  const sd = n > 1 ? Math.sqrt(xs.reduce((s, v) => s + (v - mean) ** 2, 0) / (n - 1)) : 0
+  const sorted = [...xs].sort((a, b) => a - b)
+  return {
+    n,
+    mean,
+    sd,
+    ci95: n > 1 ? (1.96 * sd) / Math.sqrt(n) : 0,
+    p10: quantile(sorted, 0.1),
+    p50: quantile(sorted, 0.5),
+    p90: quantile(sorted, 0.9),
+  }
+}
+
+function rangesByIndex(series: number[][]): Range[] {
+  const len = Math.max(0, ...series.map((s) => s.length))
+  const out: Range[] = []
+  for (let i = 0; i < len; i++) out.push(rangeOf(series.map((s) => (i < s.length ? s[i] : NaN))))
+  return out
+}
+
+/**
+ * Runs the model `replications` times (seeds baseSeed, baseSeed + 1, …) and reports every
+ * result as a range, with the overload rule applied to each run. Each run records a
+ * daily timeline for the overload rule; this draws no random numbers, so the runs match
+ * `runNetwork` with the same seed (time-weighted figures may differ in the last decimals).
+ */
+export function runReplications(model: NetworkModel, cfg: ReplicationConfig): NetworkSummary {
+  const replications = cfg.replications ?? DEFAULT_REPLICATIONS
+  const baseSeed = cfg.baseSeed ?? 1
+  const multiple = cfg.overloadMultiple ?? DEFAULT_OVERLOAD_MULTIPLE
+  if (!(Number.isInteger(replications) && replications >= 1)) throw new Error('replications must be a whole number >= 1')
+  if (!Number.isInteger(baseSeed)) throw new Error('baseSeed must be a whole number')
+  assertMultiple(multiple)
+
+  const { replications: _r, baseSeed: _b, overloadMultiple: _m, ...runCfg } = cfg
+  const runs: { result: NetworkResult; overload: Record<string, StepOverload> }[] = []
+  for (let i = 0; i < replications; i++) {
+    const r = runNetwork(model, { ...runCfg, seed: baseSeed + i, bucketMinutes: DAY })
+    runs.push({ result: r, overload: detectOverload(r.timeline as NetworkTimeline, multiple) })
+  }
+
+  const steps: Record<string, StepSummary> = {}
+  const stepsOverloadedInAnyRun: string[] = []
+  for (const s of model.steps) {
+    const results = runs.map((r) => r.result.steps[s.id])
+    const ov = runs.map((r) => r.overload[s.id])
+    const fields = {} as { [K in keyof StepResult]: Range }
+    for (const k of Object.keys(results[0]) as (keyof StepResult)[]) fields[k] = rangeOf(results.map((x) => x[k]))
+    const runsOverloaded = ov.filter((o) => o.overloaded).length
+    if (runsOverloaded > 0) stepsOverloadedInAnyRun.push(s.id)
+    steps[s.id] = {
+      ...fields,
+      overload: {
+        runsOverloaded,
+        shareOverloaded: runsOverloaded / replications,
+        firstDay: rangeOf(ov.map((o) => (o.firstDay === null ? NaN : o.firstDay))),
+        peakRatio: rangeOf(ov.map((o) => o.peakRatio)),
+      },
+      backlogByDay: rangesByIndex(ov.map((o) => o.backlogByDay)),
+    }
+  }
+
+  // Items open at the end of each day: the last period of each day.
+  const openByDayPerRun = runs.map(({ result }) => {
+    const tl = result.timeline as NetworkTimeline
+    return dayEndPeriods(tl.periodEnd).map((i) => tl.openAtEnd[i])
+  })
+
+  const pick = (f: (r: NetworkResult) => number): Range => rangeOf(runs.map((r) => f(r.result)))
+  return {
+    replications,
+    baseSeed,
+    overloadMultiple: multiple,
+    arrived: pick((r) => r.arrived),
+    exited: Object.fromEntries(model.exits.map((e) => [e, pick((r) => r.exited[e])])),
+    workInProgressAtEnd: pick((r) => r.workInProgressAtEnd),
+    waitingExternallyAtEnd: pick((r) => r.waitingExternallyAtEnd),
+    meanTimeInNetwork: pick((r) => r.meanTimeInNetwork),
+    meanReworkPerItem: pick((r) => r.meanReworkPerItem),
+    openByDay: rangesByIndex(openByDayPerRun),
+    steps,
+    stepsOverloadedInAnyRun,
+  }
+}
