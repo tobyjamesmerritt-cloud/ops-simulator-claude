@@ -19,6 +19,7 @@
  *
  * Pure TypeScript; no UI or browser imports.
  */
+import { MINUTES_PER_DAY } from './calendar'
 import { createRng } from './rng'
 import type { Sampler } from './distributions'
 import { runNetwork, trafficRates, validateNetwork, type NetworkModel, type NetworkResult, type NetworkRunConfig } from './network'
@@ -97,7 +98,11 @@ export function estimateMean(sampler: Sampler, draws = LOAD_ESTIMATE_DRAWS, seed
 /** Offered load per step (average number of people busy), from mean arrival and handle times. */
 export function offeredLoads(model: NetworkModel): Record<string, number> {
   const meanInterarrival: Record<string, number> = {}
-  for (const s of model.sources) meanInterarrival[s.id] = estimateMean(s.interarrival)
+  for (const s of model.sources) {
+    // A patterned source's long-run average gap is a day over its average daily volume;
+    // the weekly, monthly and hourly shapes move arrivals around but keep that average.
+    meanInterarrival[s.id] = s.pattern !== undefined ? MINUTES_PER_DAY / s.pattern.perDay : estimateMean(s.interarrival as Sampler)
+  }
   const rates = trafficRates(model, meanInterarrival)
   const out: Record<string, number> = {}
   for (const s of model.steps) out[s.id] = rates[s.id] * estimateMean(s.service)

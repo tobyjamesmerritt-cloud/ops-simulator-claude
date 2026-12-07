@@ -6,6 +6,7 @@ import { replicate } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import type { Rng } from '../src/simulation/des/rng'
 import { AUTO_PD_ARRIVALS, AUTO_PD_PER_WEEK } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 const DAY = 1440
 const HOUR = 60
@@ -22,6 +23,7 @@ function shop(pattern: ArrivalPattern): NetworkModel {
     sources: [{ id: 'in', pattern, routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', servers: 10_000, service: constant(1), routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 }
 
@@ -206,6 +208,7 @@ describe('arrival pattern: queueing validation', () => {
       sources: [{ id: 'in', pattern: { perDay: lambda * DAY }, routes: [{ to: 's', share: 100 }] }],
       steps: [{ id: 's', servers: 2, service: exponential(1 / mu), routes: [{ to: 'done', share: 100 }] }],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     const theory = mmc(2, lambda, mu)
     const sim = replicate((seed) => {

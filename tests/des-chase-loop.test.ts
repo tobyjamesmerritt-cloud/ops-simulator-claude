@@ -6,6 +6,7 @@ import {
 } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { MON_TO_FRI } from '../src/simulation/des/calendar'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 import {
   AUTO_CLAIMS_PER_MINUTE, CHASE_CONTACT_MEAN, DAY, FNOL_CHASE, MEAN_TOUCH, referenceAutoPd,
 } from './fixtures/reference-auto-pd'
@@ -43,6 +44,7 @@ function model(chase: Partial<ChaseLoop> = {}, intakeServers = 4): NetworkModel 
       { id: 'manual', servers: 4, service: exponential(1), routes: [{ to: 'done', share: 100 }] },
     ],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 }
 

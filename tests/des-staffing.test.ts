@@ -7,12 +7,14 @@ import {
   estimateMean, offeredLoads, searchStaffing, validateStaffingSearch,
   type StaffingSearchConfig, type StaffingTarget,
 } from '../src/simulation/des/staffing'
-import { AUTO_CLAIMS_PER_MINUTE, DAY, MEAN_TOUCH, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { AUTO_CLAIMS_PER_MINUTE, AUTO_PD_ARRIVALS, DAY, MEAN_TOUCH, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 const single = (lambda: number, meanHandle: number, servers = 1): NetworkModel => ({
   sources: [{ id: 'in', interarrival: exponential(1 / lambda), routes: [{ to: 'work', share: 100 }] }],
   steps: [{ id: 'work', servers, service: exponential(meanHandle), routes: [{ to: 'done', share: 100 }] }],
   exits: ['done'],
+  defaultShrinkage: NO_SHRINKAGE,
 })
 
 /** Smallest c whose M/M/c mean wait is within the target (Erlang C). */
@@ -56,6 +58,22 @@ describe('staffing search: offered load', () => {
     const loads = offeredLoads(model)
     const rates = trafficRates(model, { channels: 1 / AUTO_CLAIMS_PER_MINUTE })
     for (const id of Object.keys(MEAN_TOUCH)) {
+      expect(loads[id] / (rates[id] * MEAN_TOUCH[id])).toBeGreaterThan(0.98)
+      expect(loads[id] / (rates[id] * MEAN_TOUCH[id])).toBeLessThan(1.02)
+    }
+  })
+
+  it('works for a source with an arrival pattern (average volume, shape ignored)', () => {
+    // Integration of SIM-43 (patterned sources have no interarrival sampler) with the search.
+    const base = referenceAutoPd()
+    const patterned: NetworkModel = {
+      ...base,
+      sources: [{ id: 'channels', pattern: AUTO_PD_ARRIVALS, routes: base.sources[0].routes }],
+    }
+    const loads = offeredLoads(patterned)
+    const rates = trafficRates(patterned, { channels: DAY / AUTO_PD_ARRIVALS.perDay })
+    for (const id of Object.keys(MEAN_TOUCH)) {
+      expect(Number.isFinite(loads[id])).toBe(true)
       expect(loads[id] / (rates[id] * MEAN_TOUCH[id])).toBeGreaterThan(0.98)
       expect(loads[id] / (rates[id] * MEAN_TOUCH[id])).toBeLessThan(1.02)
     }
@@ -117,6 +135,7 @@ describe('staffing search: networks', () => {
       { id: 'review', servers: 1, service: triangular(5, 10, 30), routes: [{ to: 'done', share: 100 }] },
     ],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
   const targets: Record<string, StaffingTarget> = { intake: { maxMeanWait: 2 }, review: { maxMeanWait: 5 } }
   const cfg: StaffingSearchConfig = { run: { duration: 20_000, warmup: 2_000 }, replications: 8, targets }

@@ -13,6 +13,7 @@ import { runStation } from '../src/simulation/des/station'
 import { runNetwork, type NetworkModel } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { mg1, mmc } from '../src/simulation/des/queueing-theory'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 /** Simulated mean must be within 3 confidence half-widths, or 5% relative, of theory. */
 function expectClose(sim: { mean: number; ci95: number }, theory: number): void {
@@ -113,6 +114,7 @@ describe('network engine: non-exponential handle times match M/G/1 theory', () =
     sources: [{ id: 'in', interarrival: exponential(1 / lambda), routes: [{ to: 'step', share: 100 }] }],
     steps: [{ id: 'step', servers: 1, service, routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
 
   const simulate = (model: NetworkModel, meanService: number) =>

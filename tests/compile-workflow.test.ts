@@ -10,6 +10,7 @@ import { replicate } from '../src/simulation/des/replications'
 import { createRng } from '../src/simulation/des/rng'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import { AUTO_CLAIMS_PER_MINUTE, DAY, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 function expectClose(sim: { mean: number; ci95: number }, theory: number): void {
   const tolerance = Math.max(3 * sim.ci95, 0.05 * Math.abs(theory))
@@ -192,10 +193,10 @@ describe('compile workflow: the compiled model gives the right answers', () => {
 
   it('a canvas M/M/3 step matches Erlang C', () => {
     // 50 per hour, 3 staff, 3 minutes each: utilisation 83%.
-    const model = compileWorkflow(wf(
+    const model = { ...compileWorkflow(wf(
       [input('in', 50), step('a', { staffCount: 3, meanHandleTime: 3 }), end('done')],
       [conn('in', 'claims', 'a'), conn('a', 'igo', 'done')],
-    )).model!
+    )).model!, defaultShrinkage: NO_SHRINKAGE }
     const theory = mmc(3, 50 / 60, 1 / 3)
     const sim = replicate((seed) => {
       const r = runNetwork(model, { duration: 50_000, warmup: 5_000, seed })
@@ -207,10 +208,10 @@ describe('compile workflow: the compiled model gives the right answers', () => {
 
   it('a canvas NIGO loop matches Jackson theory for rework', () => {
     // 18 per hour, 40% NIGO back to the same step: effective 30 per hour, 1 minute each.
-    const model = compileWorkflow(wf(
+    const model = { ...compileWorkflow(wf(
       [input('in', 18), step('a', { igoRate: 0.6, nigoRate: 0.4 }), end('done')],
       [conn('in', 'claims', 'a'), conn('a', 'igo', 'done'), conn('a', 'nigo', 'a')],
-    )).model!
+    )).model!, defaultShrinkage: NO_SHRINKAGE }
     const eff = mmc(1, 0.5, 1)
     const sim = replicate((seed) => {
       const r = runNetwork(model, { duration: 50_000, warmup: 5_000, seed })
@@ -261,7 +262,8 @@ describe('compile workflow: reference claims scenario on the canvas (Auto PD, sy
   })
 
   it('utilisation, SIU share and rework match the assumptions', () => {
-    const model = compileWorkflow(canvas).model!
+    // Theory check: the canvas has no shrinkage setting yet, so opt out explicitly.
+    const model = { ...compileWorkflow(canvas).model!, defaultShrinkage: NO_SHRINKAGE }
     const rates = trafficRates(model, { channels: 1 / AUTO_CLAIMS_PER_MINUTE })
     const mean: Record<string, number> = { fnol: 25, triage: 35 / 3, handling: 300, payment: 15 }
     const staff: Record<string, number> = { fnol: 6, triage: 3, handling: 50, payment: 3 }

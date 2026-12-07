@@ -5,6 +5,7 @@ import { revisitExpectations, revisitRoutes, revisitShare } from '../src/simulat
 import { replicate } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import { AUTO_CLAIMS_PER_MINUTE, DAY } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 import {
   DIARY_INTERVAL_DAYS, DIARY_TOUCH_MEAN, DIARY_TOUCHES, referenceAutoPdLifecycle,
 } from './fixtures/reference-auto-pd-lifecycle'
@@ -60,6 +61,7 @@ describe('revisitRoutes: building the loop', () => {
         routes: revisitRoutes({ stepId: 'case', meanVisits: 5, revisitWait: wait, onward: [{ to: 'done', share: 100 }] }),
       }],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     expect(validateNetwork(model)).toEqual([])
   })
@@ -91,6 +93,7 @@ describe('revisit loop: queueing benchmarks', () => {
       routes: revisitRoutes({ stepId: 'case', meanVisits: N, revisitWait: waitSampler, onward: [{ to: 'done', share: 100 }] }),
     }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
 
   it('traffic equations give N touches per item', () => {

@@ -6,6 +6,7 @@ import {
 } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { AUTO_CLAIMS_PER_MINUTE, DAY, EXPOSURE_SHARE, MEAN_EXPOSURE_TOUCH, REPAIR_WAIT_MEAN, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 function expectClose(sim: { mean: number; ci95: number }, theory: number, rel = 0.05): void {
   const tolerance = Math.max(3 * sim.ci95, rel * Math.abs(theory))
@@ -51,6 +52,7 @@ function exactModel(spawn: Partial<SpawnConfig> = {}, parentWait?: Sampler): Net
       { id: 'c', servers: 1, service: constant(30), routes: [{ to: 'child-done', share: 100 }] },
     ],
     exits: ['done', 'child-done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 }
 
@@ -167,6 +169,7 @@ describe('spawn and join: exact timing', () => {
         { id: 'c', servers: 1, service: constant(18), routes: [{ to: 'child-done', share: 100 }] },
       ],
       exits: ['done', 'child-done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     const r = run(m)
     expect(r.meanTimeInNetwork).toBe(30)
@@ -191,6 +194,7 @@ describe('spawn and join: random runs', () => {
       { id: 'b', servers: 3, service: exponential(2), routes: [{ to: 'child-done', share: 100 }] },
     ],
     exits: ['done', 'child-done'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
   const DURATION = 50_000
   const WARMUP = 5_000
@@ -222,6 +226,7 @@ describe('spawn and join: random runs', () => {
       sources: [{ id: 'in', interarrival: exponential(10), routes: [{ to: 'a', share: 100 }] }],
       steps: [{ id: 'a', servers: 50, service: constant(1), routes: [{ to: 'done', share: 100, spawn: { children: [{ to: 'vendor', count: 3, wait: exponential(60) }], join } }] }],
       exits: ['done', 'vendor'],
+      defaultShrinkage: NO_SHRINKAGE,
     })
     for (const [join, theory] of [['all', 110], ['any', 20], [{ atLeast: 2 }, 60 * (1 / 3 + 1 / 2)]] as const) {
       const sim = replicate((seed) => ({ w: runNetwork(m(join), { duration: 100_000, warmup: 1_000, seed }).spawn!.meanJoinWait }), 10)

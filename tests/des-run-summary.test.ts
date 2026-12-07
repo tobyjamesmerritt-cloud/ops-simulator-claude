@@ -6,6 +6,7 @@ import {
   DEFAULT_OVERLOAD_MULTIPLE, DEFAULT_REPLICATIONS, dayEndPeriods, detectOverload, rangeOf, runReplications,
 } from '../src/simulation/des/run-summary'
 import { referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 const DAY = 1440
 
@@ -15,6 +16,7 @@ const overloaded: NetworkModel = {
   sources: [{ id: 'in', interarrival: constant(10), routes: [{ to: 'a', share: 100 }] }],
   steps: [{ id: 'a', servers: 1, service: constant(20), routes: [{ to: 'out', share: 100 }] }],
   exits: ['out'],
+  defaultShrinkage: NO_SHRINKAGE,
 }
 
 // Random, comfortably staffed (M/M/2 at 60% busy) with some rework.
@@ -25,6 +27,7 @@ const healthy: NetworkModel = {
     { id: 'b', servers: 1, service: exponential(4), routes: [{ to: 'out', share: 100 }] },
   ],
   exits: ['out'],
+  defaultShrinkage: NO_SHRINKAGE,
 }
 
 describe('overload rule (one run)', () => {
