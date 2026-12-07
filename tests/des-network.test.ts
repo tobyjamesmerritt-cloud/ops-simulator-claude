@@ -4,6 +4,7 @@ import { runNetwork, trafficRates, validateNetwork, type NetworkModel, type Queu
 import { replicate } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import { AUTO_CLAIMS_PER_MINUTE, DAY, MEAN_TOUCH, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 /** Simulated mean must be within 3 confidence half-widths, or 5% relative, of theory. */
 function expectClose(sim: { mean: number; ci95: number }, theory: number): void {
@@ -22,6 +23,7 @@ describe('network: validation', () => {
       { id: 'fnol', servers: 1, service: exponential(1), routes: [{ to: 'closed', share: 85 }, { to: 'fnol', share: 15, rework: true }] },
     ],
     exits: ['closed'],
+    defaultShrinkage: NO_SHRINKAGE,
   })
 
   it('accepts a valid model', () => {
@@ -73,6 +75,7 @@ describe('network: queueing benchmarks (Jackson networks)', () => {
         { id: 'b', servers: 2, service: exponential(3), routes: [{ to: 'done', share: 100 }] },
       ],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     const ta = mmc(1, lambda, 1 / 1.6)
     const tb = mmc(2, lambda, 1 / 3)
@@ -100,6 +103,7 @@ describe('network: queueing benchmarks (Jackson networks)', () => {
         { id: 'b', servers: 1, service: exponential(4), routes: [{ to: 'done', share: 100 }] },
       ],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     const ta = mmc(1, 0.35, 0.5) // rho 0.7
     const tb = mmc(1, 0.15, 0.25) // rho 0.6
@@ -121,6 +125,7 @@ describe('network: queueing benchmarks (Jackson networks)', () => {
         { id: 's', servers: 1, service: exponential(1 / mu), routes: [{ to: 'done', share: 60 }, { to: 's', share: 40, rework: true }] },
       ],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     }
     const eff = mmc(1, lambda / (1 - p), mu)
     const sim = replicate((seed) => {
@@ -146,6 +151,7 @@ describe('network: invariants and queue order', () => {
       { id: 'b', servers: 1, service: exponential(0.8), routes: [{ to: 'done', share: 80 }, { to: 'a', share: 15, rework: true }, { to: 'esc', share: 5 }] },
     ],
     exits: ['done', 'esc'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 
   it('conserves work: arrived = exited + work in progress', () => {
@@ -167,6 +173,7 @@ describe('network: invariants and queue order', () => {
       sources: [{ id: 'in', interarrival: exponential(1 / 0.6), routes: [{ to: 's', share: 100 }] }],
       steps: [{ id: 's', servers: 1, service: exponential(1), queueOrder, routes: [{ to: 'done', share: 70 }, { to: 's', share: 30, rework: true }] }],
       exits: ['done'],
+      defaultShrinkage: NO_SHRINKAGE,
     })
     const r1 = runNetwork(build('rework-first'), { duration: DURATION, warmup: WARMUP, seed: 3 })
     expect(r1.steps.s.meanWaitRework).toBeLessThan(0.5 * r1.steps.s.meanWaitFirstPass)

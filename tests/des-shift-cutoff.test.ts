@@ -5,6 +5,7 @@ import {
   DEFAULT_SHIFT_END_CUTOFF_MINUTES, runNetwork, validateNetwork, type NetworkModel, type StepConfig,
 } from '../src/simulation/des/network'
 import type { Sampler } from '../src/simulation/des/distributions'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 // Generic one-step shop. Work arrives every 10 minutes so a queue is always waiting,
 // and each item takes 50 minutes. One worker, 09:00-17:00 Monday to Friday.
@@ -15,6 +16,7 @@ function shop(step: Partial<StepConfig>, service: Sampler = constant(50), intera
     sources: [{ id: 'in', interarrival, routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', shifts: DAY_SHIFT, service, routes: [{ to: 'done', share: 100 }], ...step }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 }
 

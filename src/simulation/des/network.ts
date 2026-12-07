@@ -11,6 +11,10 @@ import { createRng, type Rng } from './rng'
 import type { Sampler } from './distributions'
 import { compileArrivalPattern, validateArrivalPattern, type ArrivalPattern } from './arrival-pattern'
 import { compileRoster, validateShifts, weekOffsetOfDate, type Roster, type ShiftTemplate } from './calendar'
+import {
+  DEFAULT_SHRINKAGE, LOW_SHRINKAGE_WARNING_PERCENT, PresenceTracker, binomial, shrinkageTotals, validateShrinkage,
+  type Shrinkage,
+} from './shrinkage'
 
 /** Shares are percentages and must total exactly 100 for every source and step. */
 export interface Route {
@@ -76,6 +80,8 @@ export interface StepConfig {
   service: Sampler
   routes: Route[]
   queueOrder?: QueueOrder
+  /** Paid time not available for work. Default: the model's `defaultShrinkage`. */
+  shrinkage?: Shrinkage
 }
 
 export interface NetworkModel {
@@ -83,6 +89,16 @@ export interface NetworkModel {
   steps: StepConfig[]
   /** Named end points, e.g. "closed", "siu-referral". */
   exits: string[]
+  /**
+   * Shrinkage for steps without their own. Default: `DEFAULT_SHRINKAGE` (about 21%).
+   * Shrinkage is never zero unless set to `NO_SHRINKAGE` on purpose.
+   */
+  defaultShrinkage?: Shrinkage
+}
+
+/** The shrinkage that applies to a step. */
+export function effectiveShrinkage(model: NetworkModel, step: StepConfig): Shrinkage {
+  return step.shrinkage ?? model.defaultShrinkage ?? DEFAULT_SHRINKAGE
 }
 
 export interface NetworkRunConfig {
@@ -115,6 +131,8 @@ export interface StepTimeline {
   busyMinutes: number[]
   /** Worker-minutes rostered in the period. */
   rosteredMinutes: number[]
+  /** Worker-minutes available for work in the period: rostered minus shrinkage. */
+  availableMinutes: number[]
   /** Total queue wait (minutes) of items whose service started in the period. */
   waitMinutes: number[]
   /** Number of items whose service started in the period. */
@@ -158,10 +176,22 @@ export interface StepResult {
   meanWaitRework: number
   /** Mean wait for first-pass items only; NaN if none. */
   meanWaitFirstPass: number
-  /** Busy rostered worker-minutes / rostered worker-minutes after warm-up (0 if never rostered). */
+  /**
+   * Busy rostered worker-minutes / available worker-minutes after warm-up (0 if none
+   * available). Available time is rostered time minus shrinkage. A worker due a break
+   * finishes the item in hand first, so this can slightly exceed 1 in overload.
+   */
   utilisation: number
-  /** Rostered worker-minutes after warm-up. */
+  /** Busy rostered worker-minutes / rostered (paid) worker-minutes after warm-up. */
+  utilisationOfRostered: number
+  /** Rostered (paid) worker-minutes after warm-up. */
   rosteredMinutes: number
+  /** Worker-minutes available for work after warm-up: rostered minus shrinkage. */
+  availableMinutes: number
+  /** Rostered worker-minutes lost to whole-day absence after warm-up. */
+  absenceMinutes: number
+  /** Rostered worker-minutes of present workers spent off work (breaks, meetings...) after warm-up. */
+  offWorkMinutes: number
   /** Worker-minutes spent finishing items after a shift ended, after warm-up. */
   overrunMinutes: number
   /** Times work was stopped at the shift-end cut-off and handed on, whole run. */
@@ -251,6 +281,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }
     checkRoutes(s.routes, p, true)
   })
+  if (model.defaultShrinkage !== undefined) issues.push(...validateShrinkage(model.defaultShrinkage, 'defaultShrinkage'))
   model.steps.forEach((s, i) => {
     const p = `steps[${i}]`
     if (s.servers !== undefined && s.shifts !== undefined) {
@@ -268,6 +299,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
       }
     }
+    if (s.shrinkage !== undefined) issues.push(...validateShrinkage(s.shrinkage, `${p}.shrinkage`))
     if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
     }
@@ -293,6 +325,26 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     })
   }
   return issues
+}
+
+/**
+ * Non-blocking warnings: steps whose shrinkage is below
+ * `LOW_SHRINKAGE_WARNING_PERCENT` (including none at all). The model still runs.
+ */
+export function shrinkageWarnings(model: NetworkModel): ValidationIssue[] {
+  const warnings: ValidationIssue[] = []
+  model.steps.forEach((s, i) => {
+    const total = shrinkageTotals(effectiveShrinkage(model, s)).totalPercent
+    if (total < LOW_SHRINKAGE_WARNING_PERCENT) {
+      warnings.push({
+        path: `steps[${i}].shrinkage`,
+        message: total === 0
+          ? `no shrinkage at "${s.id}": every rostered minute is assumed available for work`
+          : `shrinkage at "${s.id}" is only ${total}% (below ${LOW_SHRINKAGE_WARNING_PERCENT}%)`,
+      })
+    }
+  })
+  return warnings
 }
 
 function assertValid(model: NetworkModel): void {
@@ -441,8 +493,17 @@ interface StepState {
   cfg: StepConfig
   /** Undefined for fixed 24/7 staffing. */
   roster: Roster | undefined
-  /** Workers currently on shift. */
+  /** Workers on the roster right now (paid). */
+  rostered: number
+  /** Of which not absent. */
+  present: number
+  /** Present workers currently off work (breaks, meetings...). */
+  offWork: number
+  /** Workers available for work right now: present minus off work. */
   capacity: number
+  /** Undefined when the step has no shrinkage. */
+  presence: PresenceTracker | undefined
+  offWorkProbability: number
   busy: number
   /** All waiting work, or first-pass work only under `rework-first`. */
   firstPass: WorkItemQueue
@@ -463,12 +524,16 @@ interface StepState {
   waitCountRework: number
   busyArea: number
   capacityArea: number
+  availableArea: number
+  absenceArea: number
+  offWorkArea: number
   overrunArea: number
   numberArea: number
   completedAfterWarmup: number
   /** Whole-run totals (not cut by warm-up), used for the timeline. */
   busyAll: number
   capacityAll: number
+  availableAll: number
   waitAll: number
   startedAll: number
 }
@@ -478,6 +543,7 @@ type Ev =
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; step: number }
+  | { kind: 'shrinkage'; step: number }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'period' }
 
@@ -518,15 +584,28 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   const weekOffsetAtStart = cfg.startDate === undefined ? 0 : weekOffsetOfDate(cfg.startDate)
   const rng = createRng(cfg.seed)
+  // Shrinkage draws come from their own stream and a step without shrinkage schedules no
+  // extra events, so a model with NO_SHRINKAGE runs exactly as it did before shrinkage.
+  const shrinkRng = createRng((cfg.seed ^ 0x5a17c0de) >>> 0)
   const events = new EventQueue<Ev>()
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
   const steps: StepState[] = model.steps.map((s) => {
     const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
     const newQueue = (): WorkItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<WorkItem>() : new OldestWorkItemHeap())
+    const totals = shrinkageTotals(effectiveShrinkage(model, s))
+    const presence = totals.totalPercent > 0
+      ? new PresenceTracker(s, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
+      : undefined
+    const rostered = roster ? roster.capacityAt(0) : (s.servers as number)
     return {
       cfg: s,
       roster,
-      capacity: roster ? roster.capacityAt(0) : (s.servers as number),
+      rostered,
+      present: rostered,
+      offWork: 0,
+      capacity: rostered,
+      presence,
+      offWorkProbability: totals.offWorkProbability,
       busy: 0,
       firstPass: newQueue(),
       rework: newQueue(),
@@ -543,11 +622,15 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       waitCountRework: 0,
       busyArea: 0,
       capacityArea: 0,
+      availableArea: 0,
+      absenceArea: 0,
+      offWorkArea: 0,
       overrunArea: 0,
       numberArea: 0,
       completedAfterWarmup: 0,
       busyAll: 0,
       capacityAll: 0,
+      availableAll: 0,
       waitAll: 0,
       startedAll: 0,
     }
@@ -575,12 +658,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: [],
     steps: Object.fromEntries(model.steps.map((s) => [s.id, {
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
-      busyMinutes: [], rosteredMinutes: [], waitMinutes: [], started: [],
+      busyMinutes: [], rosteredMinutes: [], availableMinutes: [], waitMinutes: [], started: [],
     }])),
   }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
-  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, wait: 0, started: 0 }))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, wait: 0, started: 0 }))
   const closePeriod = (t: number): void => {
     const tl = timeline as NetworkTimeline
     tl.periodEnd.push(t)
@@ -604,9 +687,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       out.inServiceAtEnd.push(s.busy)
       out.busyMinutes.push(s.busyAll - prev.busy)
       out.rosteredMinutes.push(s.capacityAll - prev.capacity)
+      out.availableMinutes.push(s.availableAll - prev.available)
       out.waitMinutes.push(s.waitAll - prev.wait)
       out.started.push(s.startedAll - prev.started)
-      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, wait: s.waitAll, started: s.startedAll }
+      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, wait: s.waitAll, started: s.startedAll }
     })
     tl.openAtEnd.push(open)
     tl.waitingExternallyAtEnd.push(waitingExternally)
@@ -617,7 +701,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const dtAll = t - lastT
       for (const s of steps) {
         s.busyAll += s.busy * dtAll
-        s.capacityAll += s.capacity * dtAll
+        s.capacityAll += s.rostered * dtAll
+        s.availableAll += s.capacity * dtAll
       }
     }
     const from = Math.max(lastT, warmup)
@@ -625,10 +710,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (to > from) {
       const dt = to - from
       for (const s of steps) {
-        const onRoster = Math.min(s.busy, s.capacity)
+        const onRoster = Math.min(s.busy, s.rostered)
         s.busyArea += onRoster * dt
         s.overrunArea += (s.busy - onRoster) * dt
-        s.capacityArea += s.capacity * dt
+        s.capacityArea += s.rostered * dt
+        s.availableArea += s.capacity * dt
+        s.absenceArea += (s.rostered - s.present) * dt
+        s.offWorkArea += s.offWork * dt
         s.numberArea += (s.busy + s.firstPass.length + s.rework.length + s.resume.length) * dt
       }
     }
@@ -668,6 +756,31 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
     // oldest-first / oldest-at-step: a single queue is kept in `firstPass`.
     return s.firstPass.shift()
+  }
+
+  /**
+   * Recomputes who is available at a step. Absence is drawn per shift; off-work time is
+   * redrawn only when `redrawOffWork` (at block and shift boundaries).
+   */
+  const refreshCapacity = (s: StepState, redrawOffWork: boolean): void => {
+    s.rostered = s.roster ? s.roster.capacityAt(now) : (s.cfg.servers as number)
+    if (!s.presence) {
+      s.present = s.rostered
+      s.offWork = 0
+    } else {
+      s.present = s.presence.presentAt(now, shrinkRng)
+      s.offWork = redrawOffWork ? binomial(s.present, s.offWorkProbability, shrinkRng) : Math.min(s.offWork, s.present)
+    }
+    s.capacity = s.present - s.offWork
+  }
+
+  const startWaitingWork = (si: number): void => {
+    const s = steps[si]
+    while (s.busy < s.capacity) {
+      const next = nextInQueue(s)
+      if (!next) break
+      startService(si, next)
+    }
   }
 
   const send = (item: WorkItem, route: Route): void => {
@@ -727,6 +840,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   // Period boundaries draw no random numbers either, so asking for a timeline never
   // changes what happens in the run.
   if (bucket !== undefined) events.schedule(bucket, { kind: 'period' })
+  // Shrinkage: initial absences and off-work, then a change event at every shift and
+  // off-work block boundary.
+  steps.forEach((s, i) => {
+    if (!s.presence) return
+    refreshCapacity(s, true)
+    events.schedule(s.presence.nextChangeAfter(0), { kind: 'shrinkage', step: i })
+  })
 
   while (events.size > 0) {
     if ((events.peekTime() as number) > cfg.duration) break
@@ -769,6 +889,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else if (p.kind === 'return') {
       waitingExternally--
       enter(p.item, p.route, true)
+    } else if (p.kind === 'shrinkage') {
+      const s = steps[p.step]
+      // Workers going on a break or absent finish the item in hand; no cut-off applies.
+      refreshCapacity(s, true)
+      startWaitingWork(p.step)
+      events.schedule((s.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', step: p.step })
     } else if (p.kind === 'period') {
       closePeriod(now)
       // Multiply rather than add, so boundaries never drift with rounding.
@@ -776,7 +902,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else {
       const s = steps[p.step]
       const roster = s.roster as Roster
-      s.capacity = roster.capacityAt(now)
+      refreshCapacity(s, false)
       // Workers going off shift: any item that cannot finish within the cut-off is
       // stopped at the cut-off. Which items the leavers hold is not modelled, so the
       // longest-held items (oldest start, then lowest id) are taken as theirs.
@@ -794,11 +920,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
       // Workers coming on shift pick up waiting work. Workers going off shift finish
       // their current item; no new work starts while busy >= capacity.
-      while (s.busy < s.capacity) {
-        const next = nextInQueue(s)
-        if (!next) break
-        startService(p.step, next)
-      }
+      startWaitingWork(p.step)
       events.schedule(roster.nextChangeAfter(now), { kind: 'shift', step: p.step })
     }
   }
@@ -824,8 +946,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
-      utilisation: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
+      utilisation: s.availableArea > 0 ? s.busyArea / s.availableArea : 0,
+      utilisationOfRostered: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
       rosteredMinutes: s.capacityArea,
+      availableMinutes: s.availableArea,
+      absenceMinutes: s.absenceArea,
+      offWorkMinutes: s.offWorkArea,
       overrunMinutes: s.overrunArea,
       cutOffs: s.cutOffs,
       meanNumberInSystem: s.numberArea / observed,
