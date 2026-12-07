@@ -39,6 +39,7 @@ Focus: SIM-14 docs refresh → SIM-16 discrete-event engine → SIM-17 validatio
 11. Jira issue types: Epic and Task only (no Story).
 12. Cross-platform paths only.
 13. The engine is generic. src/simulation/ holds no logic, defaults or identifiers specific to claims (or any one industry). Claims is the example: its steps, percentages and times live in scenario data and templates (tests/fixtures, later the workflow JSON), never in engine code. New behaviour goes in as a configurable building block.
+14. Model behaviour as distribution curves. Anywhere the engine takes a time or a rate, the user can pick a ready-made curve or define their own (curve library, SIM-41). Curves are scenario data, validated on load, and sampled from the seeded RNG.
 
 ## DO NOT
 - Add product features not in the Product Brief, Roadmap or a Jira task without asking the PO.
