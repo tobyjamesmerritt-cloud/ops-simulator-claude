@@ -9,6 +9,7 @@ import { summarise } from '../src/simulation/des/replications'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import { runNetwork, validateNetwork, type NetworkModel, type NetworkResult, type QueueOrder, type StartingInventory } from '../src/simulation/des/network'
 import { DAY, MEAN_TOUCH, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 /** No new work during the run: one arrival far beyond any run length used here. */
 const NEVER = constant(1e12)
@@ -24,6 +25,7 @@ function single(opts: {
     sources: [{ id: 'in', interarrival: opts.interarrival ?? NEVER, routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', servers: opts.servers ?? 1, service: constant(opts.service ?? 10), queueOrder: opts.queueOrder, routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
     ...(opts.inventory ? { startingInventory: opts.inventory } : {}),
   }
 }
@@ -143,6 +145,7 @@ describe('starting inventory: random models', () => {
       { id: 'b', servers: 2, service: exponential(3), routes: [{ to: 'done', share: 100 }] },
     ],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
     ...(inventory ? { startingInventory: inventory } : {}),
   })
   const inventory: StartingInventory[] = [
@@ -193,6 +196,7 @@ describe('starting inventory: removes start-up bias (queueing theory)', () => {
     sources: [{ id: 'in', interarrival: exponential(1 / lambda), routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', servers: 1, service: exponential(1), routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
     startingInventory: [{ at: 's', count }],
   })
   const REPS = 2_000
