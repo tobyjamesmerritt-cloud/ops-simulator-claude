@@ -10,7 +10,7 @@
 import { exponential, triangular } from '../../src/simulation/des/distributions'
 import type { ArrivalPattern } from '../../src/simulation/des/arrival-pattern'
 import { NO_SHRINKAGE, type Shrinkage } from '../../src/simulation/des/shrinkage'
-import { nigoRoutes, type ChaseLoop, type NetworkModel, type QueueOrder } from '../../src/simulation/des/network'
+import { nigoRoutes, optionalChild, type ChaseLoop, type NetworkModel, type QueueOrder, type Route } from '../../src/simulation/des/network'
 
 export const DAY = 1440
 export const AUTO_CLAIMS_PER_YEAR = 80_000
@@ -57,6 +57,13 @@ export interface ReferenceAutoPdOptions {
    * are unchanged. Unanswered claims move on to an adjuster (handling).
    */
   nigoChase?: boolean
+  /**
+   * Split each claim into parallel exposures (Reference Scenario v0.2, "Exposures per
+   * claim"): vehicle PD 100% (handling), rental 40% (vendor, lasts the repair), AB 12%
+   * and BI 4% (own handling steps). The claim goes to payment once all are closed.
+   * Default false, so earlier results do not change.
+   */
+  exposures?: boolean
 }
 
 /** Status contact: usually 8 minutes, 4 easy, 20 hard (mean 32/3). */
@@ -68,9 +75,39 @@ export const FNOL_CHASE: ChaseLoop = {
   by: 'fnol', contact: chaseContact, responsePercent: 70, attempts: 3, giveUpTo: 'handling',
 }
 
+/** Exposure shares per Auto claim (Reference Scenario v0.2). */
+export const EXPOSURE_SHARE = { pd: 100, rental: 40, ab: 12, bi: 4 }
+/** Repair shop: 14 days (7 to 30). A rental lasts the repair. */
+export const repairWait = triangular(7 * DAY, 14 * DAY, 30 * DAY)
+export const REPAIR_WAIT_MEAN = ((7 + 14 + 30) / 3) * DAY
+/** AB and BI touch time over the life of the exposure (usual 720 / 1,200, easy half, hard 2.5x). */
+export const MEAN_EXPOSURE_TOUCH = { ab: (360 + 720 + 1800) / 3, bi: (600 + 1200 + 3000) / 3 }
+
 export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel {
   const auto = opts.autoAssignShare ?? 60
   const toHandlingAfterTriage = 95
+  // Without exposures, claims go to handling. With them, the claim waits at a join for
+  // its exposures and then goes to payment.
+  const toHandling = (share: number): Route => opts.exposures
+    ? {
+        to: 'payment', share,
+        spawn: {
+          children: [
+            { to: 'handling', count: 1 },
+            optionalChild({ to: 'exposure-closed', wait: repairWait }, EXPOSURE_SHARE.rental),
+            optionalChild({ to: 'ab-handling' }, EXPOSURE_SHARE.ab),
+            optionalChild({ to: 'bi-handling' }, EXPOSURE_SHARE.bi),
+          ],
+          join: 'all',
+        },
+      }
+    : { to: 'handling', share }
+  const exposureSteps = opts.exposures
+    ? [
+        { id: 'ab-handling', servers: 22, service: triangular(360, 720, 1800), routes: [{ to: 'exposure-closed', share: 100 }] },
+        { id: 'bi-handling', servers: 12, service: triangular(600, 1200, 3000), routes: [{ to: 'exposure-closed', share: 100 }] },
+      ]
+    : []
   return {
     sources: [{ id: 'channels', interarrival: exponential(1 / AUTO_CLAIMS_PER_MINUTE), routes: [{ to: 'fnol', share: 100 }] }],
     steps: [
@@ -87,16 +124,20 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
       {
         id: 'triage', servers: 3, service: triangular(5, 10, 20),
         routes: [
-          { to: 'handling', share: (toHandlingAfterTriage * auto) / 100 },
+          toHandling((toHandlingAfterTriage * auto) / 100),
           { to: 'assignment', share: (toHandlingAfterTriage * (100 - auto)) / 100 },
           { to: 'siu-referral', share: 5 },
         ].filter((r) => r.share > 0),
       },
-      { id: 'assignment', servers: 2, service: triangular(1, 5, 15), routes: [{ to: 'handling', share: 100 }] },
-      { id: 'handling', servers: 50, service: triangular(90, 210, 600), routes: [{ to: 'payment', share: 100 }] },
+      { id: 'assignment', servers: 2, service: triangular(1, 5, 15), routes: [toHandling(100)] },
+      {
+        id: 'handling', servers: 50, service: triangular(90, 210, 600),
+        routes: [{ to: opts.exposures ? 'exposure-closed' : 'payment', share: 100 }],
+      },
+      ...exposureSteps,
       { id: 'payment', servers: 3, service: triangular(5, 10, 30), routes: [{ to: 'closed', share: 100 }] },
     ],
-    exits: ['closed', 'siu-referral'],
+    exits: opts.exposures ? ['closed', 'siu-referral', 'exposure-closed'] : ['closed', 'siu-referral'],
     defaultShrinkage: opts.shrinkage ?? NO_SHRINKAGE,
   }
 }

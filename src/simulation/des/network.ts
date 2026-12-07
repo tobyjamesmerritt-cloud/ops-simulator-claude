@@ -4,6 +4,7 @@
  * a named exit. Each step has c identical workers and an implicit queue. A route may
  * carry an external wait (e.g. waiting for customer documents) that uses no staff,
  * and that wait may be a chase loop: wait, chase, wait again, then give up and move on.
+ * and may spawn child work items that the item waits for before carrying on (join).
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
@@ -35,6 +36,60 @@ export interface Route {
    * is reused for every round. `to` is where the item goes once the outside party responds.
    */
   chase?: ChaseLoop
+  /**
+   * Spawn and join: an item taking this route first starts child work items, waits
+   * (using no staff) until the join rule is met, then carries on along the route.
+   * Only on step routes.
+   */
+  spawn?: SpawnConfig
+}
+
+/** "Make `count` children" with probability `share` percent. */
+export interface CountShare {
+  count: number
+  share: number
+}
+
+/** One kind of child work item started by a spawn. */
+export interface ChildSpec {
+  /**
+   * Step the child starts at, or an exit. An exit with a `wait` models work done
+   * entirely by others (e.g. a vendor) that uses no staff.
+   */
+  to: string
+  /**
+   * How many children of this kind: a whole number (default 1), or a list of
+   * counts with percentage shares totalling 100 (e.g. 40% one, 60% none).
+   */
+  count?: number | CountShare[]
+  /** External wait before the child reaches `to`. Uses no staff. */
+  wait?: Sampler
+}
+
+/**
+ * When the parent carries on: once `all` children are done (default), the first
+ * one (`any`), or at least N of them. A child is done when it reaches any exit.
+ * Children still open after the parent moves on carry on to their own exits.
+ */
+export type JoinRule = 'all' | 'any' | { atLeast: number }
+
+export interface SpawnConfig {
+  children: ChildSpec[]
+  join?: JoinRule
+}
+
+/** Builds a child spec created with the given percentage chance (one child or none). */
+export function optionalChild(spec: Omit<ChildSpec, 'count'>, chancePercent: number): ChildSpec {
+  if (!(Number.isFinite(chancePercent) && chancePercent >= 0 && chancePercent <= 100)) {
+    throw new Error(`optionalChild: chance must be in [0, 100] (got ${chancePercent})`)
+  }
+  return { ...spec, count: [{ count: 1, share: chancePercent }, { count: 0, share: 100 - chancePercent }] }
+}
+
+/** Expected number of children of one kind. */
+export function meanChildCount(spec: ChildSpec): number {
+  const c = spec.count ?? 1
+  return typeof c === 'number' ? c : c.reduce((s, x) => s + (x.count * x.share) / 100, 0)
 }
 
 /**
@@ -190,6 +245,38 @@ export interface NetworkTimeline {
   /** Of which in an external wait. */
   waitingExternallyAtEnd: number[]
   steps: Record<string, StepTimeline>
+  /** Present only when the model spawns children. */
+  children?: {
+    /** Children started in the period. */
+    spawned: number[]
+    /** Children that reached an exit in the period (not in `exited`). */
+    exited: number[]
+    /** Parents waiting for their children at the end of the period (in `openAtEnd`). */
+    waitingForChildrenAtEnd: number[]
+  }
+}
+
+/**
+ * Spawn and join results (whole run unless stated). Children are counted apart from
+ * source arrivals, so: arrived + spawned = Σ exited + Σ childrenExited + workInProgressAtEnd.
+ */
+export interface SpawnResult {
+  /** Children started (including children of children). */
+  spawned: number
+  /** Children that reached each exit. */
+  childrenExited: Record<string, number>
+  /** Children not yet at an exit (included in workInProgressAtEnd). */
+  childrenOpenAtEnd: number
+  /** Parents released by their join rule. */
+  joined: number
+  /** Parents still waiting for children (included in workInProgressAtEnd). */
+  parentsWaitingAtEnd: number
+  /** Mean minutes a parent waited for its children, joins after warm-up; NaN if none. */
+  meanJoinWait: number
+  /** Children that reached an exit after their parent had already moved on. */
+  finishedAfterJoin: number
+  /** Mean minutes from a child's start to its exit, exits after warm-up; NaN if none. */
+  meanChildTime: number
 }
 
 export interface StepResult {
@@ -245,11 +332,14 @@ export interface NetworkResult {
   arrived: number
   /** Items that left through each exit, whole run. */
   exited: Record<string, number>
-  /** Items still open at the end: waiting, in service or in an external wait. */
+  /**
+   * Items still open at the end: waiting, in service, in an external wait or waiting
+   * for children; open children included.
+   */
   workInProgressAtEnd: number
   /** Of which in an external wait (e.g. waiting for customer documents). */
   waitingExternallyAtEnd: number
-  /** Mean end-to-end time (minutes) for items exiting after warm-up. */
+  /** Mean end-to-end time (minutes) for items exiting after warm-up. Children are not included. */
   meanTimeInNetwork: number
   /** Mean number of rework loops per item exiting after warm-up. */
   meanReworkPerItem: number
@@ -258,6 +348,8 @@ export interface NetworkResult {
   steps: Record<string, StepResult>
   /** Present only when `bucketMinutes` was given. */
   timeline?: NetworkTimeline
+  /** Present only when the model has a spawn route. */
+  spawn?: SpawnResult
 }
 
 export interface ChaseSummary {
@@ -295,6 +387,37 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   if (model.sources.length === 0) issues.push({ path: 'sources', message: 'at least one source is required' })
   if (model.exits.length === 0) issues.push({ path: 'exits', message: 'at least one exit is required' })
 
+  const checkSpawn = (sp: SpawnConfig, path: string): void => {
+    if (!Array.isArray(sp.children) || sp.children.length === 0) {
+      issues.push({ path: `${path}.children`, message: 'at least one child is required' })
+      return
+    }
+    sp.children.forEach((c, i) => {
+      const cp = `${path}.children[${i}]`
+      if (!stepIds.has(c.to) && !exitIds.has(c.to)) issues.push({ path: cp, message: `unknown target "${c.to}"` })
+      if (c.wait !== undefined && typeof c.wait !== 'function') issues.push({ path: cp, message: 'wait must be a sampler' })
+      const count = c.count ?? 1
+      const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0
+      if (typeof count === 'number') {
+        if (!isCount(count)) issues.push({ path: `${cp}.count`, message: `count must be a whole number >= 0 (got ${count})` })
+      } else if (!Array.isArray(count) || count.length === 0) {
+        issues.push({ path: `${cp}.count`, message: 'count must be a number or a non-empty list of shares' })
+      } else {
+        let t = 0
+        count.forEach((x, j) => {
+          if (!isCount(x.count)) issues.push({ path: `${cp}.count[${j}]`, message: `count must be a whole number >= 0 (got ${x.count})` })
+          if (!(Number.isFinite(x.share) && x.share >= 0)) issues.push({ path: `${cp}.count[${j}]`, message: `share must be >= 0 (got ${x.share})` })
+          else t += x.share
+        })
+        if (Math.abs(t - 100) > SHARE_TOLERANCE) issues.push({ path: `${cp}.count`, message: `count shares must total 100% (got ${t}%)` })
+      }
+    })
+    const j = sp.join ?? 'all'
+    const okJoin = j === 'all' || j === 'any' ||
+      (typeof j === 'object' && j !== null && Number.isInteger(j.atLeast) && j.atLeast >= 1)
+    if (!okJoin) issues.push({ path: `${path}.join`, message: 'join must be "all", "any" or { atLeast: N } with N >= 1' })
+  }
+
   const checkRoutes = (routes: Route[], path: string, isSource: boolean): void => {
     if (routes.length === 0) {
       issues.push({ path: `${path}.routes`, message: 'at least one route is required' })
@@ -312,6 +435,10 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         if (typeof r.wait !== 'function') issues.push({ path: rp, message: 'wait must be a sampler' })
       }
       if (r.chase !== undefined) checkChase(r, rp, isSource)
+      if (r.spawn !== undefined) {
+        if (isSource) issues.push({ path: rp, message: 'a source route cannot spawn children' })
+        else checkSpawn(r.spawn, `${rp}.spawn`)
+      }
       if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
       else total += r.share
     })
@@ -583,6 +710,21 @@ interface WorkItem {
   chaseContact?: boolean
   /** Full handle time drawn for the current visit. */
   visitHandle?: number
+  /** Set on children: the item that spawned this one. */
+  parent?: WorkItem
+  /** Set while this item waits for its children. */
+  join?: JoinWait
+  /** Set on children: the parent's join this child counts towards (none if it need not wait). */
+  parentJoin?: JoinWait
+}
+
+interface JoinWait {
+  /** Route to carry on along once the join rule is met. */
+  route: Route
+  /** Children needed before carrying on. */
+  needed: number
+  done: number
+  startedAt: number
 }
 
 interface StepState {
@@ -652,6 +794,7 @@ type Ev =
  * External waits on routes delay work but do not change these long-run rates. Chase
  * loops add their expected chase contacts to the chasing step's visits (a chase
  * contact is a visit, but it does not follow that step's routes).
+ * A spawn adds its expected children to their start steps; the parent carries on too.
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   assertValid(model)
@@ -679,12 +822,13 @@ export function trafficRates(model: NetworkModel, meanInterarrival: Record<strin
     for (const s of model.steps) {
       for (const r of s.routes) {
         const flow = rates[s.id] * (r.share / 100)
+        for (const c of r.spawn?.children ?? []) if (c.to in next) next[c.to] += flow * meanChildCount(c)
         if (r.chase === undefined) {
           if (r.to in next) next[r.to] += flow
           continue
         }
         const { unanswered } = chaseLoopOdds(r.chase)
-        next[r.to] += flow * (1 - unanswered)
+        if (r.to in next) next[r.to] += flow * (1 - unanswered)
         if (r.chase.giveUpTo in next) next[r.chase.giveUpTo] += flow * unanswered
       }
     }
@@ -772,6 +916,18 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let waitingExternally = 0
   const chase: ChaseSummary = { started: 0, responded: 0, movedOnUnanswered: 0 }
   const arrivedBySource = model.sources.map(() => 0)
+  // Spawn and join.
+  const hasSpawn = model.steps.some((s) => s.routes.some((r) => r.spawn !== undefined))
+  let spawned = 0
+  let childrenExitedTotal = 0
+  const childrenExited: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
+  let joined = 0
+  let waitingForChildren = 0
+  let joinWaitSum = 0
+  let joinWaitCount = 0
+  let finishedAfterJoin = 0
+  let childTimeSum = 0
+  let childTimeCount = 0
 
   // Timeline: at each period boundary, record the change in the running totals.
   const timeline: NetworkTimeline | undefined = bucket === undefined ? undefined : {
@@ -785,7 +941,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
       busyMinutes: [], rosteredMinutes: [], availableMinutes: [], waitMinutes: [], started: [],
     }])),
+    ...(hasSpawn ? { children: { spawned: [], exited: [], waitingForChildrenAtEnd: [] } } : {}),
   }
+  const prevChildren = { spawned: 0, exited: 0 }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
   const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, wait: 0, started: 0 }))
@@ -800,7 +958,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       tl.exited[e].push(exited[e] - prevExit[e])
       prevExit[e] = exited[e]
     }
-    let open = waitingExternally
+    let open = waitingExternally + waitingForChildren
+    if (tl.children) {
+      tl.children.spawned.push(spawned - prevChildren.spawned)
+      tl.children.exited.push(childrenExitedTotal - prevChildren.exited)
+      tl.children.waitingForChildrenAtEnd.push(waitingForChildren)
+      prevChildren.spawned = spawned
+      prevChildren.exited = childrenExitedTotal
+    }
     steps.forEach((s, i) => {
       const out = tl.steps[s.cfg.id]
       const prev = prevStep[i]
@@ -914,6 +1079,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   }
 
   const send = (item: WorkItem, route: Route): void => {
+    if (route.spawn !== undefined) spawnChildren(item, route, route.spawn)
+    else proceed(item, route)
+  }
+
+  /** Moves an item along a route: through its external wait, if any, then on. */
+  const proceed = (item: WorkItem, route: Route): void => {
     if (route.wait !== undefined) {
       if (route.chase !== undefined) {
         chase.started++
@@ -951,15 +1122,100 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
 
-  const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
-    const si = stepIndex.get(route.to)
-    if (si === undefined) {
-      exited[route.to]++
+  // Each child spec is sent along a route of its own (start step or exit, optional wait).
+  const childRoutes = new Map<ChildSpec, Route>()
+  const childRoute = (c: ChildSpec): Route => {
+    let r = childRoutes.get(c)
+    if (r === undefined) {
+      r = { to: c.to, share: 100, ...(c.wait !== undefined ? { wait: c.wait } : {}) }
+      childRoutes.set(c, r)
+    }
+    return r
+  }
+
+  const drawCount = (c: ChildSpec): number => {
+    const count = c.count ?? 1
+    if (typeof count === 'number') return count
+    // One uniform draw, like route picking.
+    const u = rng.next() * 100
+    let acc = 0
+    for (const x of count) {
+      acc += x.share
+      if (u < acc) return x.count
+    }
+    for (let i = count.length - 1; i >= 0; i--) if (count[i].share > 0) return count[i].count
+    return count[count.length - 1].count
+  }
+
+  const spawnChildren = (parent: WorkItem, route: Route, sp: SpawnConfig): void => {
+    // Draw every count first, so the join is set up before any child can finish.
+    const counts = sp.children.map(drawCount)
+    const total = counts.reduce((a, b) => a + b, 0)
+    const rule = sp.join ?? 'all'
+    const needed = rule === 'all' ? total : rule === 'any' ? Math.min(1, total) : Math.min(rule.atLeast, total)
+    if (needed === 0) {
+      // No children this time (every count drew 0): carry on straight away.
+      proceed(parent, route)
+      return
+    }
+    const join: JoinWait = { route, needed, done: 0, startedAt: now }
+    parent.join = join
+    waitingForChildren++
+    startChildren(parent, join, sp, counts)
+  }
+
+  const startChildren = (parent: WorkItem, join: JoinWait, sp: SpawnConfig, counts: number[]): void => {
+    sp.children.forEach((c, i) => {
+      for (let k = 0; k < counts[i]; k++) {
+        spawned++
+        const child: WorkItem = {
+          id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0,
+          serviceToken: 0, serviceEnd: 0, serviceStart: 0, parent, parentJoin: join,
+        }
+        proceed(child, childRoute(c))
+      }
+    })
+  }
+
+  const leave = (item: WorkItem, exit: string): void => {
+    const parent = item.parent
+    if (parent === undefined) {
+      exited[exit]++
       if (now >= warmup) {
         timeInNetworkSum += now - item.createdAt
         reworkSum += item.reworkCount
         exitedAfterWarmup++
       }
+      return
+    }
+    childrenExited[exit]++
+    childrenExitedTotal++
+    if (now >= warmup) {
+      childTimeSum += now - item.createdAt
+      childTimeCount++
+    }
+    // Only the join this child was started for counts; the parent may have moved on.
+    const join = parent.join
+    if (join === undefined || join !== item.parentJoin) {
+      finishedAfterJoin++
+      return
+    }
+    if (++join.done >= join.needed) {
+      parent.join = undefined
+      waitingForChildren--
+      joined++
+      if (now >= warmup) {
+        joinWaitSum += now - join.startedAt
+        joinWaitCount++
+      }
+      proceed(parent, join.route)
+    }
+  }
+
+  const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
+    const si = stepIndex.get(route.to)
+    if (si === undefined) {
+      leave(item, route.to)
       return
     }
     const s = steps[si]
@@ -1133,15 +1389,27 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
 
+  const spawn: SpawnResult | undefined = hasSpawn ? {
+    spawned,
+    childrenExited,
+    childrenOpenAtEnd: spawned - childrenExitedTotal,
+    joined,
+    parentsWaitingAtEnd: waitingForChildren,
+    meanJoinWait: joinWaitCount ? joinWaitSum / joinWaitCount : NaN,
+    finishedAfterJoin,
+    meanChildTime: childTimeCount ? childTimeSum / childTimeCount : NaN,
+  } : undefined
+
   return {
     arrived,
     exited,
-    workInProgressAtEnd: wip + waitingExternally,
+    workInProgressAtEnd: wip + waitingExternally + waitingForChildren,
     waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
     chase,
     steps: stepResults,
     ...(timeline ? { timeline } : {}),
+    ...(spawn ? { spawn } : {}),
   }
 }
