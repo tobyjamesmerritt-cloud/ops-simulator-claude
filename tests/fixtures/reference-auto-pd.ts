@@ -6,12 +6,14 @@
  *
  * Staffed 24/7 with fixed headcounts here; rostered variants live in the calendar tests.
  * Handling is touch time only; repair and appraisal waits arrive with the case lifecycle.
+ * Reference Scenario v0.2 adds failure demand (status contacts), switched on with
+ * `failureDemandBy`.
  */
 import { exponential, triangular } from '../../src/simulation/des/distributions'
 import type { ArrivalPattern } from '../../src/simulation/des/arrival-pattern'
 import { NO_SHRINKAGE, type Shrinkage } from '../../src/simulation/des/shrinkage'
 import {
-  nigoRoutes, optionalChild, type ChaseLoop, type NetworkModel, type QueueOrder, type Route, type StartingInventory,
+  nigoRoutes, optionalChild, type ChaseLoop, type FailureDemand, type NetworkModel, type QueueOrder, type Route, type StartingInventory,
 } from '../../src/simulation/des/network'
 
 export const DAY = 1440
@@ -68,11 +70,32 @@ export interface ReferenceAutoPdOptions {
   exposures?: boolean
   /** Claims already open at time 0. Default: none (the shop starts empty). */
   startingInventory?: StartingInventory[]
+  /**
+   * Status contacts about open claims, answered by this step ('fnol' = intake,
+   * 'handling' = the adjuster). Default: off, so earlier results do not change.
+   */
+  failureDemandBy?: 'fnol' | 'handling'
 }
 
 /** Status contact: usually 8 minutes, 4 easy, 20 hard (mean 32/3). */
 export const chaseContact = triangular(4, 8, 20)
 export const CHASE_CONTACT_MEAN = (4 + 8 + 20) / 3
+
+/**
+ * Failure demand (Reference Scenario v0.2): 15% of open claims make a status contact
+ * each week, and the rate doubles after 14 days without an update. A contact takes the
+ * same time as a chase contact (usually 8 minutes).
+ */
+export const STATUS_CONTACTS_PER_OPEN_CLAIM_PER_WEEK = 0.15
+export function referenceFailureDemand(handledBy: string): FailureDemand {
+  return {
+    perItemPerMinute: STATUS_CONTACTS_PER_OPEN_CLAIM_PER_WEEK / (7 * DAY),
+    escalateAfterMinutes: 14 * DAY,
+    escalationFactor: 2,
+    handledBy,
+    contact: chaseContact,
+  }
+}
 
 /** PO defaults, Nov 13: 70% respond each round, 3 rounds; unanswered go to an adjuster. */
 export const FNOL_CHASE: ChaseLoop = {
@@ -144,5 +167,6 @@ export function referenceAutoPd(opts: ReferenceAutoPdOptions = {}): NetworkModel
     exits: opts.exposures ? ['closed', 'siu-referral', 'exposure-closed'] : ['closed', 'siu-referral'],
     defaultShrinkage: opts.shrinkage ?? NO_SHRINKAGE,
     ...(opts.startingInventory ? { startingInventory: opts.startingInventory } : {}),
+    ...(opts.failureDemandBy ? { failureDemand: referenceFailureDemand(opts.failureDemandBy) } : {}),
   }
 }

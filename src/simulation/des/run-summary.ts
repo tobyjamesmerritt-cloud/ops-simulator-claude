@@ -13,7 +13,7 @@
  *
  * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
  */
-import { runNetwork, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult } from './network'
+import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult } from './network'
 import { type Summary } from './replications'
 
 const DAY = 1440
@@ -134,6 +134,8 @@ export interface NetworkSummary {
   waitingExternallyAtEnd: Range
   meanTimeInNetwork: Range
   meanReworkPerItem: Range
+  /** Status contacts about open work (all zero without failure demand). */
+  failureDemand: { [K in keyof FailureDemandSummary]: Range }
   /** Items open at the end of each day, as a range across runs. */
   openByDay: Range[]
   steps: Record<string, StepSummary>
@@ -237,6 +239,13 @@ export function runReplications(model: NetworkModel, cfg: ReplicationConfig): Ne
     waitingExternallyAtEnd: pick((r) => r.waitingExternallyAtEnd),
     meanTimeInNetwork: pick((r) => r.meanTimeInNetwork),
     meanReworkPerItem: pick((r) => r.meanReworkPerItem),
+    failureDemand: {
+      contacts: pick((r) => r.failureDemand.contacts),
+      handled: pick((r) => r.failureDemand.handled),
+      minutes: pick((r) => r.failureDemand.minutes),
+      openAtEnd: pick((r) => r.failureDemand.openAtEnd),
+      meanContactsPerItem: pick((r) => r.failureDemand.meanContactsPerItem),
+    },
     openByDay: rangesByIndex(openByDayPerRun),
     steps,
     stepsOverloadedInAnyRun,
