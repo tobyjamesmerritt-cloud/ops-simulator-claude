@@ -103,6 +103,19 @@ export interface ReplicationConfig extends Omit<NetworkRunConfig, 'seed' | 'buck
   baseSeed?: number
   /** Overload rule: backlog >= multiple × daily intake. Default 10. */
   overloadMultiple?: number
+  /** Per-step overload multiple; overrides `overloadMultiple` for the steps listed. */
+  overloadMultipleByStep?: Record<string, number>
+}
+
+/**
+ * One replication: the run's result plus the overload rule applied to it. Plain data
+ * (structured-cloneable), so runs made elsewhere (e.g. in a Web Worker) can be summarised.
+ */
+export interface ReplicationRun {
+  /** Replication number i; the run used seed baseSeed + i. */
+  index: number
+  result: NetworkResult
+  overload: Record<string, StepOverload>
 }
 
 /** A Summary over the runs where the value exists; n = 0 (and NaN figures) if none. */
@@ -180,25 +193,48 @@ function rangesByIndex(series: number[][]): Range[] {
   return out
 }
 
-/**
- * Runs the model `replications` times (seeds baseSeed, baseSeed + 1, …) and reports every
- * result as a range, with the overload rule applied to each run. Each run records a
- * daily timeline for the overload rule; this draws no random numbers, so the runs match
- * `runNetwork` with the same seed (time-weighted figures may differ in the last decimals).
- */
-export function runReplications(model: NetworkModel, cfg: ReplicationConfig): NetworkSummary {
+function resolveSettings(cfg: ReplicationConfig) {
   const replications = cfg.replications ?? DEFAULT_REPLICATIONS
   const baseSeed = cfg.baseSeed ?? 1
   const multiple = cfg.overloadMultiple ?? DEFAULT_OVERLOAD_MULTIPLE
   if (!(Number.isInteger(replications) && replications >= 1)) throw new Error('replications must be a whole number >= 1')
   if (!Number.isInteger(baseSeed)) throw new Error('baseSeed must be a whole number')
   assertMultiple(multiple)
+  for (const m of Object.values(cfg.overloadMultipleByStep ?? {})) assertMultiple(m)
+  return { replications, baseSeed, multiple }
+}
 
-  const { replications: _r, baseSeed: _b, overloadMultiple: _m, ...runCfg } = cfg
-  const runs: { result: NetworkResult; overload: Record<string, StepOverload> }[] = []
-  for (let i = 0; i < replications; i++) {
-    const r = runNetwork(model, { ...runCfg, seed: baseSeed + i, bucketMinutes: DAY })
-    runs.push({ result: r, overload: detectOverload(r.timeline as NetworkTimeline, multiple) })
+/**
+ * Runs replication `index` (seed baseSeed + index) and applies the overload rule.
+ * `runReplications` is the same as running every index and calling `summariseReplications`.
+ */
+export function runReplication(model: NetworkModel, cfg: ReplicationConfig, index: number): ReplicationRun {
+  const { replications, baseSeed, multiple } = resolveSettings(cfg)
+  if (!(Number.isInteger(index) && index >= 0 && index < replications)) {
+    throw new Error(`replication index must be a whole number from 0 to ${replications - 1} (got ${index})`)
+  }
+  const { replications: _r, baseSeed: _b, overloadMultiple: _m, overloadMultipleByStep: byStep, ...runCfg } = cfg
+  const result = runNetwork(model, { ...runCfg, seed: baseSeed + index, bucketMinutes: DAY })
+  const timeline = result.timeline as NetworkTimeline
+  const overload = detectOverload(timeline, multiple)
+  // Steps with their own multiple: re-apply the rule to just that step.
+  for (const [id, m] of Object.entries(byStep ?? {})) {
+    if (!timeline.steps[id] || m === multiple) continue
+    overload[id] = detectOverload({ ...timeline, steps: { [id]: timeline.steps[id] } }, m)[id]
+  }
+  return { index, result, overload }
+}
+
+/**
+ * Summarises replications 0 … replications-1 (each exactly once, in any order) into ranges.
+ * Throws if a replication is missing or repeated, so a lost worker chunk cannot shrink
+ * the sample silently.
+ */
+export function summariseReplications(model: NetworkModel, cfg: ReplicationConfig, runsIn: ReplicationRun[]): NetworkSummary {
+  const { replications, baseSeed, multiple } = resolveSettings(cfg)
+  const runs = [...runsIn].sort((a, b) => a.index - b.index)
+  if (runs.length !== replications || runs.some((r, i) => r.index !== i)) {
+    throw new Error(`expected replications 0 to ${replications - 1} exactly once (got ${runsIn.length} runs)`)
   }
 
   const steps: Record<string, StepSummary> = {}
@@ -250,4 +286,17 @@ export function runReplications(model: NetworkModel, cfg: ReplicationConfig): Ne
     steps,
     stepsOverloadedInAnyRun,
   }
+}
+
+/**
+ * Runs the model `replications` times (seeds baseSeed, baseSeed + 1, …) and reports every
+ * result as a range, with the overload rule applied to each run. Each run records a
+ * daily timeline for the overload rule; this draws no random numbers, so the runs match
+ * `runNetwork` with the same seed (time-weighted figures may differ in the last decimals).
+ */
+export function runReplications(model: NetworkModel, cfg: ReplicationConfig): NetworkSummary {
+  const { replications } = resolveSettings(cfg)
+  const runs: ReplicationRun[] = []
+  for (let i = 0; i < replications; i++) runs.push(runReplication(model, cfg, i))
+  return summariseReplications(model, cfg, runs)
 }

@@ -1,0 +1,144 @@
+/**
+ * Run service: compiles the canvas workflow and runs its replications, split into chunks
+ * that can run in parallel (one Web Worker per chunk in the browser, see worker-executor.ts).
+ *
+ * Determinism: replication i always uses seed baseSeed + i, whichever chunk runs it, and
+ * the chunks are merged by replication number. So the answer is identical however many
+ * workers ran it, and identical to `runReplications` on the compiled model.
+ *
+ * Workers receive the workflow (plain JSON), not the compiled model: the model holds
+ * sampling functions, which cannot be sent to a worker. Each chunk compiles it again;
+ * compiling is deterministic and cheap.
+ *
+ * This lives outside src/simulation because it uses the canvas compiler.
+ */
+import type { Workflow } from '../types'
+import { compileWorkflow, runLengthMinutes, type CompileIssue } from '../utils/compile-workflow'
+import {
+  DEFAULT_REPLICATIONS,
+  runReplication,
+  summariseReplications,
+  type NetworkSummary,
+  type ReplicationConfig,
+  type ReplicationRun,
+} from '../simulation/des/run-summary'
+
+export interface RunOptions {
+  /** Number of replications. Default 30 (PRD §3). */
+  replications?: number
+  /** Replication i uses seed baseSeed + i. Default 1. */
+  baseSeed?: number
+}
+
+/** One chunk of work for a worker. Plain data (structured-cloneable). */
+export interface ChunkRequest {
+  workflow: Workflow
+  options: RunOptions
+  /** Replication numbers to run. */
+  indices: number[]
+}
+
+export type ChunkResponse =
+  | { ok: true; runs: ReplicationRun[] }
+  | { ok: false; message: string }
+
+/** Runs one chunk somewhere (this thread, a worker) and resolves with its runs. */
+export type ChunkExecutor = (request: ChunkRequest, signal?: AbortSignal) => Promise<ReplicationRun[]>
+
+export type RunOutcome =
+  | { status: 'invalid'; errors: CompileIssue[]; warnings: CompileIssue[] }
+  | {
+      status: 'done'
+      summary: NetworkSummary
+      warnings: CompileIssue[]
+      /** Display label per source, step and exit id. */
+      labels: Record<string, string>
+      /** Number of chunks the replications were split into. */
+      chunks: number
+    }
+
+/** Engine settings for a compiled workflow: run length from the canvas, overload rule per step. */
+function replicationConfig(workflow: Workflow, options: RunOptions, overloadMultipleByStep: Record<string, number>): ReplicationConfig {
+  return {
+    duration: runLengthMinutes(workflow.settings),
+    replications: options.replications ?? DEFAULT_REPLICATIONS,
+    baseSeed: options.baseSeed ?? 1,
+    overloadMultipleByStep,
+  }
+}
+
+/**
+ * Splits replications 0 … n-1 into at most `parts` contiguous chunks of near-equal size
+ * (sizes differ by at most one). Never returns an empty chunk.
+ */
+export function planChunks(replications: number, parts: number): number[][] {
+  if (!(Number.isInteger(replications) && replications >= 1)) throw new Error('replications must be a whole number >= 1')
+  if (!(Number.isInteger(parts) && parts >= 1)) throw new Error('parts must be a whole number >= 1')
+  const k = Math.min(parts, replications)
+  const out: number[][] = []
+  let next = 0
+  for (let c = 0; c < k; c++) {
+    const size = Math.floor(replications / k) + (c < replications % k ? 1 : 0)
+    out.push(Array.from({ length: size }, (_, j) => next + j))
+    next += size
+  }
+  return out
+}
+
+/** Runs one chunk in this thread. Used by the worker and by the in-thread executor. */
+export function runChunk(request: ChunkRequest): ChunkResponse {
+  try {
+    const compiled = compileWorkflow(request.workflow)
+    if (!compiled.model) {
+      return { ok: false, message: `workflow has errors: ${compiled.errors.map((e) => e.message).join('; ')}` }
+    }
+    const cfg = replicationConfig(request.workflow, request.options, compiled.overloadMultiple)
+    return { ok: true, runs: request.indices.map((i) => runReplication(compiled.model!, cfg, i)) }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/** Executor that runs chunks in this thread, one after another. For tests and as a fallback. */
+export const inThreadExecutor: ChunkExecutor = async (request, signal) => {
+  if (signal?.aborted) throw new DOMException('run cancelled', 'AbortError')
+  const res = runChunk(request)
+  if (!res.ok) throw new Error(res.message)
+  return res.runs
+}
+
+/**
+ * Compiles the workflow and, if it has no errors, runs its replications in `parts`
+ * chunks through `execute`, then merges them into ranges. A workflow with errors is not
+ * run. `onProgress` reports replications finished so far.
+ */
+export async function runWorkflow(
+  workflow: Workflow,
+  options: RunOptions,
+  execute: ChunkExecutor,
+  parts = 1,
+  hooks: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
+): Promise<RunOutcome> {
+  const compiled = compileWorkflow(workflow)
+  if (!compiled.model) return { status: 'invalid', errors: compiled.errors, warnings: compiled.warnings }
+
+  const cfg = replicationConfig(workflow, options, compiled.overloadMultiple)
+  const chunks = planChunks(cfg.replications!, parts)
+  let done = 0
+  hooks.onProgress?.(0, cfg.replications!)
+  const results = await Promise.all(
+    chunks.map(async (indices) => {
+      const runs = await execute({ workflow, options, indices }, hooks.signal)
+      done += runs.length
+      hooks.onProgress?.(done, cfg.replications!)
+      return runs
+    }),
+  )
+  return {
+    status: 'done',
+    summary: summariseReplications(compiled.model, cfg, results.flat()),
+    warnings: compiled.warnings,
+    labels: compiled.labels,
+    chunks: chunks.length,
+  }
+}
