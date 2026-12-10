@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react'
+import React, { useCallback, useEffect } from 'react'
 import {
   ReactFlow,
   Background,
@@ -10,6 +10,7 @@ import {
   BackgroundVariant,
   type OnConnect,
   type Node,
+  type Edge,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import InputNode from '../nodes/InputNode'
@@ -18,6 +19,7 @@ import JunctionNode from '../nodes/JunctionNode'
 import EndpointNode from '../nodes/EndpointNode'
 import { useWorkflowStore } from '../store/workflowStore'
 import type { Connection } from '../types'
+import { toFlowElements } from './flow-elements'
 
 const NODE_TYPES = {
   input: InputNode,
@@ -40,11 +42,19 @@ interface CanvasProps {
 }
 
 export default function Canvas({ mode }: CanvasProps) {
-  const [nodes, , onNodesChange] = useNodesState([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState([])
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const selectNode = useWorkflowStore((s) => s.selectNode)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
   const workflow = useWorkflowStore((s) => s.workflow)
+  const loadRevision = useWorkflowStore((s) => s.loadRevision)
+
+  // Redraw only when a whole workflow is opened, not on every edit (edits already live here).
+  useEffect(() => {
+    const { nodes: n, edges: e } = toFlowElements(useWorkflowStore.getState().workflow)
+    setNodes(n)
+    setEdges(e)
+  }, [loadRevision, setNodes, setEdges])
 
   const onConnect = useCallback<OnConnect>(
     (params) => {
@@ -73,7 +83,7 @@ export default function Canvas({ mode }: CanvasProps) {
   const onPaneClick = useCallback(() => selectNode(null), [selectNode])
 
   return (
-    <div className="flex-1 h-full">
+    <div className="flex-1 min-h-0">
       <ReactFlow
         nodes={nodes}
         edges={edges}

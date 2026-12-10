@@ -1,0 +1,174 @@
+{
+  "version": "1.0",
+  "nodes": [
+    {
+      "id": "channels",
+      "type": "input",
+      "position": {
+        "x": 0,
+        "y": 120
+      },
+      "label": "New claims (all channels)",
+      "params": {
+        "demandRate": 219,
+        "demandUnit": "day",
+        "demandProfile": "flat",
+        "startTime": 0
+      }
+    },
+    {
+      "id": "fnol",
+      "type": "processor",
+      "position": {
+        "x": 260,
+        "y": 120
+      },
+      "label": "First notice of loss",
+      "params": {
+        "staffCount": 6,
+        "ratePerStaff": 0,
+        "meanHandleTime": 25,
+        "handleTimeDist": "bell",
+        "igoRate": 0.85,
+        "nigoRate": 0.15,
+        "escalationRate": 0,
+        "reworkMultiplier": 1,
+        "failThreshold": 10
+      }
+    },
+    {
+      "id": "triage",
+      "type": "processor",
+      "position": {
+        "x": 520,
+        "y": 120
+      },
+      "label": "Triage",
+      "params": {
+        "staffCount": 3,
+        "ratePerStaff": 0,
+        "meanHandleTime": 11.6667,
+        "handleTimeDist": "bell",
+        "igoRate": 0.95,
+        "nigoRate": 0,
+        "escalationRate": 0.05,
+        "reworkMultiplier": 1,
+        "failThreshold": 10
+      }
+    },
+    {
+      "id": "handling",
+      "type": "processor",
+      "position": {
+        "x": 780,
+        "y": 120
+      },
+      "label": "Claim handling",
+      "params": {
+        "staffCount": 50,
+        "ratePerStaff": 0,
+        "meanHandleTime": 300,
+        "handleTimeDist": "bell",
+        "igoRate": 1,
+        "nigoRate": 0,
+        "escalationRate": 0,
+        "reworkMultiplier": 1,
+        "failThreshold": 10
+      }
+    },
+    {
+      "id": "payment",
+      "type": "processor",
+      "position": {
+        "x": 1040,
+        "y": 120
+      },
+      "label": "Payment",
+      "params": {
+        "staffCount": 3,
+        "ratePerStaff": 0,
+        "meanHandleTime": 15,
+        "handleTimeDist": "bell",
+        "igoRate": 1,
+        "nigoRate": 0,
+        "escalationRate": 0,
+        "reworkMultiplier": 1,
+        "failThreshold": 10
+      }
+    },
+    {
+      "id": "closed",
+      "type": "endpoint",
+      "position": {
+        "x": 1300,
+        "y": 120
+      },
+      "label": "Closed"
+    },
+    {
+      "id": "siu-referral",
+      "type": "endpoint",
+      "position": {
+        "x": 780,
+        "y": 320
+      },
+      "label": "Referred to SIU"
+    }
+  ],
+  "connections": [
+    {
+      "id": "channels.claims->fnol",
+      "fromNode": "channels",
+      "fromPort": "claims",
+      "toNode": "fnol",
+      "toPort": "claims"
+    },
+    {
+      "id": "fnol.igo->triage",
+      "fromNode": "fnol",
+      "fromPort": "igo",
+      "toNode": "triage",
+      "toPort": "claims"
+    },
+    {
+      "id": "fnol.nigo->fnol",
+      "fromNode": "fnol",
+      "fromPort": "nigo",
+      "toNode": "fnol",
+      "toPort": "claims"
+    },
+    {
+      "id": "triage.igo->handling",
+      "fromNode": "triage",
+      "fromPort": "igo",
+      "toNode": "handling",
+      "toPort": "claims"
+    },
+    {
+      "id": "triage.escalate->siu-referral",
+      "fromNode": "triage",
+      "fromPort": "escalate",
+      "toNode": "siu-referral",
+      "toPort": "claims"
+    },
+    {
+      "id": "handling.igo->payment",
+      "fromNode": "handling",
+      "fromPort": "igo",
+      "toNode": "payment",
+      "toPort": "claims"
+    },
+    {
+      "id": "payment.igo->closed",
+      "fromNode": "payment",
+      "fromPort": "igo",
+      "toNode": "closed",
+      "toPort": "claims"
+    }
+  ],
+  "settings": {
+    "granularity": "day",
+    "speed": 1,
+    "runDuration": 14
+  }
+}
