@@ -2,14 +2,21 @@
  * Multi-step work network: sources feed steps, steps route finished work onward by
  * percentage (e.g. IGO / NIGO / escalate), back to an earlier step as rework, or to
  * a named exit. Each step has c identical workers and an implicit queue. A route may
- * carry an external wait (e.g. waiting for customer documents) that uses no staff.
+ * carry an external wait (e.g. waiting for customer documents) that uses no staff,
+ * and that wait may be a chase loop: wait, chase, wait again, then give up and move on.
+ * and may spawn child work items that the item waits for before carrying on (join).
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
 import { EventQueue } from './event-queue'
 import { createRng, type Rng } from './rng'
 import type { Sampler } from './distributions'
+import { compileArrivalPattern, validateArrivalPattern, type ArrivalPattern } from './arrival-pattern'
 import { compileRoster, validateShifts, weekOffsetOfDate, type Roster, type ShiftTemplate } from './calendar'
+import {
+  DEFAULT_SHRINKAGE, LOW_SHRINKAGE_WARNING_PERCENT, PresenceTracker, binomial, shrinkageTotals, validateShrinkage,
+  type Shrinkage,
+} from './shrinkage'
 
 /** Shares are percentages and must total exactly 100 for every source and step. */
 export interface Route {
@@ -24,12 +31,103 @@ export interface Route {
    * customer to send documents. Uses no staff. Only on step routes that go to a step.
    */
   wait?: Sampler
+  /**
+   * Turns the external wait into a chase loop (see `ChaseLoop`). Needs `wait`, which
+   * is reused for every round. `to` is where the item goes once the outside party responds.
+   */
+  chase?: ChaseLoop
+  /**
+   * Spawn and join: an item taking this route first starts child work items, waits
+   * (using no staff) until the join rule is met, then carries on along the route.
+   * Only on step routes.
+   */
+  spawn?: SpawnConfig
 }
 
+/** "Make `count` children" with probability `share` percent. */
+export interface CountShare {
+  count: number
+  share: number
+}
+
+/** One kind of child work item started by a spawn. */
+export interface ChildSpec {
+  /**
+   * Step the child starts at, or an exit. An exit with a `wait` models work done
+   * entirely by others (e.g. a vendor) that uses no staff.
+   */
+  to: string
+  /**
+   * How many children of this kind: a whole number (default 1), or a list of
+   * counts with percentage shares totalling 100 (e.g. 40% one, 60% none).
+   */
+  count?: number | CountShare[]
+  /** External wait before the child reaches `to`. Uses no staff. */
+  wait?: Sampler
+}
+
+/**
+ * When the parent carries on: once `all` children are done (default), the first
+ * one (`any`), or at least N of them. A child is done when it reaches any exit.
+ * Children still open after the parent moves on carry on to their own exits.
+ */
+export type JoinRule = 'all' | 'any' | { atLeast: number }
+
+export interface SpawnConfig {
+  children: ChildSpec[]
+  join?: JoinRule
+}
+
+/** Builds a child spec created with the given percentage chance (one child or none). */
+export function optionalChild(spec: Omit<ChildSpec, 'count'>, chancePercent: number): ChildSpec {
+  if (!(Number.isFinite(chancePercent) && chancePercent >= 0 && chancePercent <= 100)) {
+    throw new Error(`optionalChild: chance must be in [0, 100] (got ${chancePercent})`)
+  }
+  return { ...spec, count: [{ count: 1, share: chancePercent }, { count: 0, share: 100 - chancePercent }] }
+}
+
+/** Expected number of children of one kind. */
+export function meanChildCount(spec: ChildSpec): number {
+  const c = spec.count ?? 1
+  return typeof c === 'number' ? c : c.reduce((s, x) => s + (x.count * x.share) / 100, 0)
+}
+
+/**
+ * A chase loop: the item waits on an outside party (e.g. a customer sending documents).
+ * Each round is one external wait (the route's `wait`). At the end of a round the
+ * party has responded with probability `responsePercent`; if so the item goes to the
+ * route's `to` step. If not, and rounds remain, a worker at step `by` makes a chase
+ * contact (`contact` handle time, shared with that step's other work and reported as
+ * failure demand) and the next round starts. After the last round without a response
+ * the item moves on to `giveUpTo` (a step or an exit) without what it was waiting for.
+ *
+ * `attempts` counts the rounds, including the original request, so chase contacts per
+ * item are at most `attempts - 1`, and the share moved on unanswered is
+ * (1 - responsePercent/100) ^ attempts.
+ */
+export interface ChaseLoop {
+  /** Step whose workers make the chase contacts (the current owner of the work). */
+  by: string
+  /** Handle time of one chase contact (minutes). */
+  contact: Sampler
+  /** Chance (%) that the outside party responds in each round, 0 to 100. */
+  responsePercent: number
+  /** Rounds of waiting, including the original request. Whole number, 1 or more. */
+  attempts: number
+  /** Step or exit an item goes to when every round ends without a response. */
+  giveUpTo: string
+}
+
+/**
+ * A source creates work items. Give exactly one of:
+ * - `interarrival`: samples the time between arrivals (minutes), the same all the time;
+ * - `pattern`: an average per day shaped by weekly, monthly and hourly weights
+ *   (see arrival-pattern.ts). Random (Poisson) arrivals within each hour.
+ */
 export interface SourceConfig {
   id: string
-  /** Samples time between arrivals (minutes). */
-  interarrival: Sampler
+  interarrival?: Sampler
+  pattern?: ArrivalPattern
   routes: Route[]
 }
 
@@ -69,6 +167,33 @@ export interface StepConfig {
   service: Sampler
   routes: Route[]
   queueOrder?: QueueOrder
+  /** Paid time not available for work. Default: the model's `defaultShrinkage`. */
+  shrinkage?: Shrinkage
+}
+
+/**
+ * Work already open when the run starts (PRD §3 "starting state"), by step and age.
+ * Without it every run starts with an empty shop, which understates backlog and waits
+ * for as long as the shop takes to fill up.
+ *
+ * - Without `waitRemaining`, the items are waiting in the step's queue at time 0 (free
+ *   workers start on them straight away). They are counted in the step's
+ *   `startingQueue`, not in `arrived`.
+ * - With `waitRemaining`, the items are in an external wait at time 0 (e.g. waiting for
+ *   a vendor). When the wait ends they arrive at the step like any work coming back
+ *   from a wait (counted in `arrived` and `arrivedAfterWait`).
+ *
+ * Each item then follows the step's routes as normal and draws a full handle time.
+ */
+export interface StartingInventory {
+  /** Step the items are open at. */
+  at: string
+  /** Number of open items at time 0 (whole number, 0 or more). */
+  count: number
+  /** Minutes since each item was created, as at time 0. Default: 0. Sets queue order. */
+  age?: Sampler
+  /** Minutes left of an external wait at time 0, after which the item joins `at`. */
+  waitRemaining?: Sampler
 }
 
 export interface NetworkModel {
@@ -76,6 +201,18 @@ export interface NetworkModel {
   steps: StepConfig[]
   /** Named end points, e.g. "closed", "siu-referral". */
   exits: string[]
+  /**
+   * Shrinkage for steps without their own. Default: `DEFAULT_SHRINKAGE` (about 21%).
+   * Shrinkage is never zero unless set to `NO_SHRINKAGE` on purpose.
+   */
+  defaultShrinkage?: Shrinkage
+  /** Work already open at time 0. Default: none (the run starts empty). */
+  startingInventory?: StartingInventory[]
+}
+
+/** The shrinkage that applies to a step. */
+export function effectiveShrinkage(model: NetworkModel, step: StepConfig): Shrinkage {
+  return step.shrinkage ?? model.defaultShrinkage ?? DEFAULT_SHRINKAGE
 }
 
 export interface NetworkRunConfig {
@@ -108,6 +245,8 @@ export interface StepTimeline {
   busyMinutes: number[]
   /** Worker-minutes rostered in the period. */
   rosteredMinutes: number[]
+  /** Worker-minutes available for work in the period: rostered minus shrinkage. */
+  availableMinutes: number[]
   /** Total queue wait (minutes) of items whose service started in the period. */
   waitMinutes: number[]
   /** Number of items whose service started in the period. */
@@ -133,6 +272,38 @@ export interface NetworkTimeline {
   /** Of which in an external wait. */
   waitingExternallyAtEnd: number[]
   steps: Record<string, StepTimeline>
+  /** Present only when the model spawns children. */
+  children?: {
+    /** Children started in the period. */
+    spawned: number[]
+    /** Children that reached an exit in the period (not in `exited`). */
+    exited: number[]
+    /** Parents waiting for their children at the end of the period (in `openAtEnd`). */
+    waitingForChildrenAtEnd: number[]
+  }
+}
+
+/**
+ * Spawn and join results (whole run unless stated). Children are counted apart from
+ * source arrivals, so: arrived + spawned = Σ exited + Σ childrenExited + workInProgressAtEnd.
+ */
+export interface SpawnResult {
+  /** Children started (including children of children). */
+  spawned: number
+  /** Children that reached each exit. */
+  childrenExited: Record<string, number>
+  /** Children not yet at an exit (included in workInProgressAtEnd). */
+  childrenOpenAtEnd: number
+  /** Parents released by their join rule. */
+  joined: number
+  /** Parents still waiting for children (included in workInProgressAtEnd). */
+  parentsWaitingAtEnd: number
+  /** Mean minutes a parent waited for its children, joins after warm-up; NaN if none. */
+  meanJoinWait: number
+  /** Children that reached an exit after their parent had already moved on. */
+  finishedAfterJoin: number
+  /** Mean minutes from a child's start to its exit, exits after warm-up; NaN if none. */
+  meanChildTime: number
 }
 
 export interface StepResult {
@@ -151,18 +322,52 @@ export interface StepResult {
   meanWaitRework: number
   /** Mean wait for first-pass items only; NaN if none. */
   meanWaitFirstPass: number
-  /** Busy rostered worker-minutes / rostered worker-minutes after warm-up (0 if never rostered). */
+  /**
+   * Busy rostered worker-minutes / available worker-minutes after warm-up (0 if none
+   * available). Available time is rostered time minus shrinkage. A worker due a break
+   * finishes the item in hand first, so this can slightly exceed 1 in overload.
+   */
   utilisation: number
-  /** Rostered worker-minutes after warm-up. */
+  /** Busy rostered worker-minutes / rostered (paid) worker-minutes after warm-up. */
+  utilisationOfRostered: number
+  /** Rostered (paid) worker-minutes after warm-up. */
   rosteredMinutes: number
+  /** Worker-minutes available for work after warm-up: rostered minus shrinkage. */
+  availableMinutes: number
+  /** Rostered worker-minutes lost to whole-day absence after warm-up. */
+  absenceMinutes: number
+  /** Rostered worker-minutes of present workers spent off work (breaks, meetings...) after warm-up. */
+  offWorkMinutes: number
   /** Worker-minutes spent finishing items after a shift ended, after warm-up. */
   overrunMinutes: number
   /** Times work was stopped at the shift-end cut-off and handed on, whole run. */
   cutOffs: number
+  /** Chase contacts that reached the step (included in `arrived`), whole run. */
+  chaseArrived: number
+  /** Chase contacts finished at the step (included in `completed`), whole run. */
+  chaseContacts: number
+  /** Handle time of the finished chase contacts (minutes): failure demand, whole run. */
+  chaseMinutes: number
   /** Time-average number waiting + in service after warm-up. */
   meanNumberInSystem: number
   /** Completions per minute after warm-up. */
   throughput: number
+  /** Starting-inventory items placed in this step's queue at time 0 (not in `arrived`). */
+  startingQueue: number
+}
+
+/** How the work open at time 0 fared. Present only when the model has starting inventory. */
+export interface StartingInventoryResult {
+  /** Items open at time 0. */
+  placed: number
+  /** Of which have left through an exit (whole run). */
+  exited: number
+  /** Of which are still open at the end. */
+  openAtEnd: number
+  /** Mean minutes from time 0 to exit, for items exiting after warm-up (0 if none). */
+  meanTimeToExit: number
+  /** Mean end-to-end minutes including the age at time 0, items exiting after warm-up (0 if none). */
+  meanTimeInNetwork: number
 }
 
 export interface NetworkResult {
@@ -170,17 +375,38 @@ export interface NetworkResult {
   arrived: number
   /** Items that left through each exit, whole run. */
   exited: Record<string, number>
-  /** Items still open at the end: waiting, in service or in an external wait. */
+  /**
+   * Items still open at the end: waiting, in service, in an external wait or waiting
+   * for children; open children included.
+   */
   workInProgressAtEnd: number
   /** Of which in an external wait (e.g. waiting for customer documents). */
   waitingExternallyAtEnd: number
-  /** Mean end-to-end time (minutes) for items exiting after warm-up. */
+  /**
+   * Mean end-to-end time (minutes) for items exiting after warm-up. Items created by
+   * sources only: starting inventory is reported in `startingInventory`. Children are not included.
+   */
   meanTimeInNetwork: number
-  /** Mean number of rework loops per item exiting after warm-up. */
+  /** Mean number of rework loops per item exiting after warm-up (items created by sources). */
   meanReworkPerItem: number
+  /** Chase loops, whole run. All zero when the model has none. */
+  chase: ChaseSummary
   steps: Record<string, StepResult>
+  /** Present only when the model has starting inventory. */
+  startingInventory?: StartingInventoryResult
   /** Present only when `bucketMinutes` was given. */
   timeline?: NetworkTimeline
+  /** Present only when the model has a spawn route. */
+  spawn?: SpawnResult
+}
+
+export interface ChaseSummary {
+  /** Items that entered a chase loop. */
+  started: number
+  /** Loops that ended with a response. */
+  responded: number
+  /** Loops that ran out of rounds; the item moved on without a response. */
+  movedOnUnanswered: number
 }
 
 export interface ValidationIssue {
@@ -209,6 +435,37 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   if (model.sources.length === 0) issues.push({ path: 'sources', message: 'at least one source is required' })
   if (model.exits.length === 0) issues.push({ path: 'exits', message: 'at least one exit is required' })
 
+  const checkSpawn = (sp: SpawnConfig, path: string): void => {
+    if (!Array.isArray(sp.children) || sp.children.length === 0) {
+      issues.push({ path: `${path}.children`, message: 'at least one child is required' })
+      return
+    }
+    sp.children.forEach((c, i) => {
+      const cp = `${path}.children[${i}]`
+      if (!stepIds.has(c.to) && !exitIds.has(c.to)) issues.push({ path: cp, message: `unknown target "${c.to}"` })
+      if (c.wait !== undefined && typeof c.wait !== 'function') issues.push({ path: cp, message: 'wait must be a sampler' })
+      const count = c.count ?? 1
+      const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0
+      if (typeof count === 'number') {
+        if (!isCount(count)) issues.push({ path: `${cp}.count`, message: `count must be a whole number >= 0 (got ${count})` })
+      } else if (!Array.isArray(count) || count.length === 0) {
+        issues.push({ path: `${cp}.count`, message: 'count must be a number or a non-empty list of shares' })
+      } else {
+        let t = 0
+        count.forEach((x, j) => {
+          if (!isCount(x.count)) issues.push({ path: `${cp}.count[${j}]`, message: `count must be a whole number >= 0 (got ${x.count})` })
+          if (!(Number.isFinite(x.share) && x.share >= 0)) issues.push({ path: `${cp}.count[${j}]`, message: `share must be >= 0 (got ${x.share})` })
+          else t += x.share
+        })
+        if (Math.abs(t - 100) > SHARE_TOLERANCE) issues.push({ path: `${cp}.count`, message: `count shares must total 100% (got ${t}%)` })
+      }
+    })
+    const j = sp.join ?? 'all'
+    const okJoin = j === 'all' || j === 'any' ||
+      (typeof j === 'object' && j !== null && Number.isInteger(j.atLeast) && j.atLeast >= 1)
+    if (!okJoin) issues.push({ path: `${path}.join`, message: 'join must be "all", "any" or { atLeast: N } with N >= 1' })
+  }
+
   const checkRoutes = (routes: Route[], path: string, isSource: boolean): void => {
     if (routes.length === 0) {
       issues.push({ path: `${path}.routes`, message: 'at least one route is required' })
@@ -225,6 +482,11 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         else if (!stepIds.has(r.to)) issues.push({ path: rp, message: 'a route with an external wait must go to a step' })
         if (typeof r.wait !== 'function') issues.push({ path: rp, message: 'wait must be a sampler' })
       }
+      if (r.chase !== undefined) checkChase(r, rp, isSource)
+      if (r.spawn !== undefined) {
+        if (isSource) issues.push({ path: rp, message: 'a source route cannot spawn children' })
+        else checkSpawn(r.spawn, `${rp}.spawn`)
+      }
       if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
       else total += r.share
     })
@@ -233,7 +495,36 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }
   }
 
-  model.sources.forEach((s, i) => checkRoutes(s.routes, `sources[${i}]`, true))
+  const checkChase = (r: Route, rp: string, isSource: boolean): void => {
+    const c = r.chase as ChaseLoop
+    const cp = `${rp}.chase`
+    if (isSource) issues.push({ path: cp, message: 'a source route cannot have a chase loop' })
+    if (r.wait === undefined) issues.push({ path: cp, message: 'a chase loop needs the route\'s wait (one wait per round)' })
+    if (!stepIds.has(c.by)) issues.push({ path: `${cp}.by`, message: `chase contacts must be made by a step (got "${c.by}")` })
+    if (!stepIds.has(c.giveUpTo) && !exitIds.has(c.giveUpTo)) {
+      issues.push({ path: `${cp}.giveUpTo`, message: `unknown target "${c.giveUpTo}"` })
+    }
+    if (typeof c.contact !== 'function') issues.push({ path: `${cp}.contact`, message: 'contact must be a sampler' })
+    if (!(Number.isFinite(c.responsePercent) && c.responsePercent >= 0 && c.responsePercent <= 100)) {
+      issues.push({ path: `${cp}.responsePercent`, message: `must be in [0, 100] (got ${c.responsePercent})` })
+    }
+    if (!(Number.isInteger(c.attempts) && c.attempts >= 1)) {
+      issues.push({ path: `${cp}.attempts`, message: `must be a whole number, 1 or more (got ${c.attempts})` })
+    }
+  }
+
+  model.sources.forEach((s, i) => {
+    const p = `sources[${i}]`
+    if ((s.interarrival === undefined) === (s.pattern === undefined)) {
+      issues.push({ path: p, message: 'give either interarrival or pattern, not both or neither' })
+    } else if (s.interarrival !== undefined && typeof s.interarrival !== 'function') {
+      issues.push({ path: `${p}.interarrival`, message: 'interarrival must be a sampler' })
+    } else if (s.pattern !== undefined) {
+      issues.push(...validateArrivalPattern(s.pattern, `${p}.pattern`))
+    }
+    checkRoutes(s.routes, p, true)
+  })
+  if (model.defaultShrinkage !== undefined) issues.push(...validateShrinkage(model.defaultShrinkage, 'defaultShrinkage'))
   model.steps.forEach((s, i) => {
     const p = `steps[${i}]`
     if (s.servers !== undefined && s.shifts !== undefined) {
@@ -251,10 +542,23 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
       }
     }
+    if (s.shrinkage !== undefined) issues.push(...validateShrinkage(s.shrinkage, `${p}.shrinkage`))
     if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
     }
     checkRoutes(s.routes, p, false)
+  })
+
+  model.startingInventory?.forEach((inv, i) => {
+    const p = `startingInventory[${i}]`
+    if (!stepIds.has(inv.at)) issues.push({ path: `${p}.at`, message: `unknown step "${inv.at}"` })
+    if (!(Number.isInteger(inv.count) && inv.count >= 0)) {
+      issues.push({ path: `${p}.count`, message: `count must be a whole number, 0 or more (got ${inv.count})` })
+    }
+    if (inv.age !== undefined && typeof inv.age !== 'function') issues.push({ path: `${p}.age`, message: 'age must be a sampler' })
+    if (inv.waitRemaining !== undefined && typeof inv.waitRemaining !== 'function') {
+      issues.push({ path: `${p}.waitRemaining`, message: 'waitRemaining must be a sampler' })
+    }
   })
 
   // Every step must be able to reach an exit; otherwise work is trapped forever.
@@ -265,7 +569,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       changed = false
       for (const s of model.steps) {
         if (canExit.has(s.id)) continue
-        if (s.routes.some((r) => r.share > 0 && (exitIds.has(r.to) || canExit.has(r.to)))) {
+        if (s.routes.some((r) => r.share > 0 && routeTargets(r).some((t) => exitIds.has(t) || canExit.has(t)))) {
           canExit.add(s.id)
           changed = true
         }
@@ -276,6 +580,44 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     })
   }
   return issues
+}
+
+/**
+ * Non-blocking warnings: steps whose shrinkage is below
+ * `LOW_SHRINKAGE_WARNING_PERCENT` (including none at all). The model still runs.
+ */
+export function shrinkageWarnings(model: NetworkModel): ValidationIssue[] {
+  const warnings: ValidationIssue[] = []
+  model.steps.forEach((s, i) => {
+    const total = shrinkageTotals(effectiveShrinkage(model, s)).totalPercent
+    if (total < LOW_SHRINKAGE_WARNING_PERCENT) {
+      warnings.push({
+        path: `steps[${i}].shrinkage`,
+        message: total === 0
+          ? `no shrinkage at "${s.id}": every rostered minute is assumed available for work`
+          : `shrinkage at "${s.id}" is only ${total}% (below ${LOW_SHRINKAGE_WARNING_PERCENT}%)`,
+      })
+    }
+  })
+  return warnings
+}
+
+/** Where work taking a route can end up next (a chase loop has two outcomes). */
+function routeTargets(r: Route): string[] {
+  const c = r.chase
+  if (c === undefined) return [r.to]
+  const out: string[] = []
+  if (c.responsePercent > 0) out.push(r.to)
+  if (c.responsePercent < 100) out.push(c.giveUpTo)
+  return out
+}
+
+/** Chance a chase loop ends unanswered, and its expected chase contacts per item. */
+export function chaseLoopOdds(c: Pick<ChaseLoop, 'responsePercent' | 'attempts'>): { unanswered: number; contacts: number } {
+  const q = 1 - c.responsePercent / 100
+  let contacts = 0
+  for (let k = 1; k < c.attempts; k++) contacts += q ** k
+  return { unanswered: q ** c.attempts, contacts }
 }
 
 function assertValid(model: NetworkModel): void {
@@ -295,6 +637,8 @@ export interface NigoOptions {
   waitShare?: number
   /** External wait for the customer (minutes). Required when waitShare > 0. */
   wait?: Sampler
+  /** Chase the customer while waiting (applies to the waiting share only). */
+  chase?: ChaseLoop
 }
 
 /**
@@ -314,7 +658,9 @@ export function nigoRoutes(opts: NigoOptions): Route[] {
   const waiting = (opts.share * waitShare) / 100
   const callback = opts.share - waiting
   const routes: Route[] = []
-  if (waiting > 0) routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait })
+  if (waiting > 0) {
+    routes.push({ to: opts.to, share: waiting, rework: true, wait: opts.wait, ...(opts.chase ? { chase: opts.chase } : {}) })
+  }
   if (callback > 0) routes.push({ to: opts.to, share: callback, rework: true })
   return routes
 }
@@ -410,6 +756,8 @@ interface WorkItem {
   /** Whether the current visit came via a rework route. */
   isRework: boolean
   reworkCount: number
+  /** Open at time 0 (starting inventory) rather than created by a source. */
+  starting?: boolean
   /** Handle time still to do after being stopped at a shift-end cut-off. */
   remaining?: number
   /** Changes whenever service starts or stops, so stale events can be ignored. */
@@ -418,14 +766,44 @@ interface WorkItem {
   serviceEnd: number
   /** When the current service started. */
   serviceStart: number
+  /** Set while the item is in a chase loop: the route that started it and the round. */
+  chase?: { route: Route; round: number }
+  /** The current visit is a chase contact, not normal work at the step. */
+  chaseContact?: boolean
+  /** Full handle time drawn for the current visit. */
+  visitHandle?: number
+  /** Set on children: the item that spawned this one. */
+  parent?: WorkItem
+  /** Set while this item waits for its children. */
+  join?: JoinWait
+  /** Set on children: the parent's join this child counts towards (none if it need not wait). */
+  parentJoin?: JoinWait
+}
+
+interface JoinWait {
+  /** Route to carry on along once the join rule is met. */
+  route: Route
+  /** Children needed before carrying on. */
+  needed: number
+  done: number
+  startedAt: number
 }
 
 interface StepState {
   cfg: StepConfig
   /** Undefined for fixed 24/7 staffing. */
   roster: Roster | undefined
-  /** Workers currently on shift. */
+  /** Workers on the roster right now (paid). */
+  rostered: number
+  /** Of which not absent. */
+  present: number
+  /** Present workers currently off work (breaks, meetings...). */
+  offWork: number
+  /** Workers available for work right now: present minus off work. */
   capacity: number
+  /** Undefined when the step has no shrinkage. */
+  presence: PresenceTracker | undefined
+  offWorkProbability: number
   busy: number
   /** All waiting work, or first-pass work only under `rework-first`. */
   firstPass: WorkItemQueue
@@ -436,6 +814,10 @@ interface StepState {
   /** Items being worked on right now, by id. */
   inService: Map<number, WorkItem>
   cutOffs: number
+  chaseArrived: number
+  chaseContacts: number
+  chaseMinutes: number
+  startingQueue: number
   arrived: number
   reworkArrived: number
   arrivedAfterWait: number
@@ -446,12 +828,16 @@ interface StepState {
   waitCountRework: number
   busyArea: number
   capacityArea: number
+  availableArea: number
+  absenceArea: number
+  offWorkArea: number
   overrunArea: number
   numberArea: number
   completedAfterWarmup: number
   /** Whole-run totals (not cut by warm-up), used for the timeline. */
   busyAll: number
   capacityAll: number
+  availableAll: number
   waitAll: number
   startedAll: number
 }
@@ -461,13 +847,17 @@ type Ev =
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; step: number }
+  | { kind: 'shrinkage'; step: number }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'period' }
 
 /**
  * Expected visits per minute to each step (traffic equations), from mean source
  * rates and routing shares. Used to validate the engine and for quick estimates.
- * External waits on routes delay work but do not change these long-run rates.
+ * External waits on routes delay work but do not change these long-run rates. Chase
+ * loops add their expected chase contacts to the chasing step's visits (a chase
+ * contact is a visit, but it does not follow that step's routes).
+ * A spawn adds its expected children to their start steps; the parent carries on too.
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   assertValid(model)
@@ -478,15 +868,36 @@ export function trafficRates(model: NetworkModel, meanInterarrival: Record<strin
     if (!(m > 0)) throw new Error(`trafficRates: mean interarrival for "${src.id}" must be > 0`)
     for (const r of src.routes) external[r.to] += (r.share / 100) / m
   }
+  // `rates` holds normal visits only. Chase contacts are added at the end: they do not
+  // follow the chasing step's routes, the item goes back to waiting instead.
+  const withChaseContacts = (normal: Record<string, number>): Record<string, number> => {
+    const out = { ...normal }
+    for (const s of model.steps) {
+      for (const r of s.routes) {
+        if (r.chase) out[r.chase.by] += normal[s.id] * (r.share / 100) * chaseLoopOdds(r.chase).contacts
+      }
+    }
+    return out
+  }
   let rates = { ...external }
   for (let iter = 0; iter < 100_000; iter++) {
     const next: Record<string, number> = { ...external }
     for (const s of model.steps) {
-      for (const r of s.routes) if (r.to in next) next[r.to] += rates[s.id] * (r.share / 100)
+      for (const r of s.routes) {
+        const flow = rates[s.id] * (r.share / 100)
+        for (const c of r.spawn?.children ?? []) if (c.to in next) next[c.to] += flow * meanChildCount(c)
+        if (r.chase === undefined) {
+          if (r.to in next) next[r.to] += flow
+          continue
+        }
+        const { unanswered } = chaseLoopOdds(r.chase)
+        if (r.to in next) next[r.to] += flow * (1 - unanswered)
+        if (r.chase.giveUpTo in next) next[r.chase.giveUpTo] += flow * unanswered
+      }
     }
     const delta = Math.max(...model.steps.map((s) => Math.abs(next[s.id] - rates[s.id])))
     rates = next
-    if (delta < 1e-14) return rates
+    if (delta < 1e-14) return withChaseContacts(rates)
   }
   throw new Error('trafficRates: did not converge')
 }
@@ -501,21 +912,38 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   const weekOffsetAtStart = cfg.startDate === undefined ? 0 : weekOffsetOfDate(cfg.startDate)
   const rng = createRng(cfg.seed)
+  // Shrinkage draws come from their own stream and a step without shrinkage schedules no
+  // extra events, so a model with NO_SHRINKAGE runs exactly as it did before shrinkage.
+  const shrinkRng = createRng((cfg.seed ^ 0x5a17c0de) >>> 0)
   const events = new EventQueue<Ev>()
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
   const steps: StepState[] = model.steps.map((s) => {
     const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
     const newQueue = (): WorkItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<WorkItem>() : new OldestWorkItemHeap())
+    const totals = shrinkageTotals(effectiveShrinkage(model, s))
+    const presence = totals.totalPercent > 0
+      ? new PresenceTracker(s, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
+      : undefined
+    const rostered = roster ? roster.capacityAt(0) : (s.servers as number)
     return {
       cfg: s,
       roster,
-      capacity: roster ? roster.capacityAt(0) : (s.servers as number),
+      rostered,
+      present: rostered,
+      offWork: 0,
+      capacity: rostered,
+      presence,
+      offWorkProbability: totals.offWorkProbability,
       busy: 0,
       firstPass: newQueue(),
       rework: newQueue(),
       resume: [],
       inService: new Map<number, WorkItem>(),
       cutOffs: 0,
+      chaseArrived: 0,
+      chaseContacts: 0,
+      chaseMinutes: 0,
+      startingQueue: 0,
       arrived: 0,
       reworkArrived: 0,
       arrivedAfterWait: 0,
@@ -526,11 +954,15 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       waitCountRework: 0,
       busyArea: 0,
       capacityArea: 0,
+      availableArea: 0,
+      absenceArea: 0,
+      offWorkArea: 0,
       overrunArea: 0,
       numberArea: 0,
       completedAfterWarmup: 0,
       busyAll: 0,
       capacityAll: 0,
+      availableAll: 0,
       waitAll: 0,
       startedAll: 0,
     }
@@ -546,7 +978,21 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let reworkSum = 0
   let exitedAfterWarmup = 0
   let waitingExternally = 0
+  const chase: ChaseSummary = { started: 0, responded: 0, movedOnUnanswered: 0 }
+  const start = { placed: 0, exited: 0, exitedAfterWarmup: 0, timeToExitSum: 0, timeInNetworkSum: 0 }
   const arrivedBySource = model.sources.map(() => 0)
+  // Spawn and join.
+  const hasSpawn = model.steps.some((s) => s.routes.some((r) => r.spawn !== undefined))
+  let spawned = 0
+  let childrenExitedTotal = 0
+  const childrenExited: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
+  let joined = 0
+  let waitingForChildren = 0
+  let joinWaitSum = 0
+  let joinWaitCount = 0
+  let finishedAfterJoin = 0
+  let childTimeSum = 0
+  let childTimeCount = 0
 
   // Timeline: at each period boundary, record the change in the running totals.
   const timeline: NetworkTimeline | undefined = bucket === undefined ? undefined : {
@@ -558,12 +1004,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: [],
     steps: Object.fromEntries(model.steps.map((s) => [s.id, {
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
-      busyMinutes: [], rosteredMinutes: [], waitMinutes: [], started: [],
+      busyMinutes: [], rosteredMinutes: [], availableMinutes: [], waitMinutes: [], started: [],
     }])),
+    ...(hasSpawn ? { children: { spawned: [], exited: [], waitingForChildrenAtEnd: [] } } : {}),
   }
+  const prevChildren = { spawned: 0, exited: 0 }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
-  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, wait: 0, started: 0 }))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, wait: 0, started: 0 }))
   const closePeriod = (t: number): void => {
     const tl = timeline as NetworkTimeline
     tl.periodEnd.push(t)
@@ -575,7 +1023,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       tl.exited[e].push(exited[e] - prevExit[e])
       prevExit[e] = exited[e]
     }
-    let open = waitingExternally
+    let open = waitingExternally + waitingForChildren
+    if (tl.children) {
+      tl.children.spawned.push(spawned - prevChildren.spawned)
+      tl.children.exited.push(childrenExitedTotal - prevChildren.exited)
+      tl.children.waitingForChildrenAtEnd.push(waitingForChildren)
+      prevChildren.spawned = spawned
+      prevChildren.exited = childrenExitedTotal
+    }
     steps.forEach((s, i) => {
       const out = tl.steps[s.cfg.id]
       const prev = prevStep[i]
@@ -587,9 +1042,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       out.inServiceAtEnd.push(s.busy)
       out.busyMinutes.push(s.busyAll - prev.busy)
       out.rosteredMinutes.push(s.capacityAll - prev.capacity)
+      out.availableMinutes.push(s.availableAll - prev.available)
       out.waitMinutes.push(s.waitAll - prev.wait)
       out.started.push(s.startedAll - prev.started)
-      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, wait: s.waitAll, started: s.startedAll }
+      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, wait: s.waitAll, started: s.startedAll }
     })
     tl.openAtEnd.push(open)
     tl.waitingExternallyAtEnd.push(waitingExternally)
@@ -600,7 +1056,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const dtAll = t - lastT
       for (const s of steps) {
         s.busyAll += s.busy * dtAll
-        s.capacityAll += s.capacity * dtAll
+        s.capacityAll += s.rostered * dtAll
+        s.availableAll += s.capacity * dtAll
       }
     }
     const from = Math.max(lastT, warmup)
@@ -608,10 +1065,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (to > from) {
       const dt = to - from
       for (const s of steps) {
-        const onRoster = Math.min(s.busy, s.capacity)
+        const onRoster = Math.min(s.busy, s.rostered)
         s.busyArea += onRoster * dt
         s.overrunArea += (s.busy - onRoster) * dt
-        s.capacityArea += s.capacity * dt
+        s.capacityArea += s.rostered * dt
+        s.availableArea += s.capacity * dt
+        s.absenceArea += (s.rostered - s.present) * dt
+        s.offWorkArea += s.offWork * dt
         s.numberArea += (s.busy + s.firstPass.length + s.rework.length + s.resume.length) * dt
       }
     }
@@ -637,7 +1097,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
     }
     // A resumed item uses its remaining time and draws no random number.
-    const duration = item.remaining ?? s.cfg.service(rng)
+    let duration: number
+    if (resumed) duration = item.remaining as number
+    else {
+      duration = item.chaseContact ? (item.chase as { route: Route }).route.chase!.contact(rng) : s.cfg.service(rng)
+      item.visitHandle = duration
+    }
     item.remaining = undefined
     item.serviceToken++
     item.serviceStart = now
@@ -653,8 +1118,43 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     return s.firstPass.shift()
   }
 
+  /**
+   * Recomputes who is available at a step. Absence is drawn per shift; off-work time is
+   * redrawn only when `redrawOffWork` (at block and shift boundaries).
+   */
+  const refreshCapacity = (s: StepState, redrawOffWork: boolean): void => {
+    s.rostered = s.roster ? s.roster.capacityAt(now) : (s.cfg.servers as number)
+    if (!s.presence) {
+      s.present = s.rostered
+      s.offWork = 0
+    } else {
+      s.present = s.presence.presentAt(now, shrinkRng)
+      s.offWork = redrawOffWork ? binomial(s.present, s.offWorkProbability, shrinkRng) : Math.min(s.offWork, s.present)
+    }
+    s.capacity = s.present - s.offWork
+  }
+
+  const startWaitingWork = (si: number): void => {
+    const s = steps[si]
+    while (s.busy < s.capacity) {
+      const next = nextInQueue(s)
+      if (!next) break
+      startService(si, next)
+    }
+  }
+
   const send = (item: WorkItem, route: Route): void => {
+    if (route.spawn !== undefined) spawnChildren(item, route, route.spawn)
+    else proceed(item, route)
+  }
+
+  /** Moves an item along a route: through its external wait, if any, then on. */
+  const proceed = (item: WorkItem, route: Route): void => {
     if (route.wait !== undefined) {
+      if (route.chase !== undefined) {
+        chase.started++
+        item.chase = { route, round: 1 }
+      }
       waitingExternally++
       events.schedule(now + route.wait(rng), { kind: 'return', item, route })
       return
@@ -662,15 +1162,132 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     enter(item, route, false)
   }
 
-  const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
-    const si = stepIndex.get(route.to)
-    if (si === undefined) {
-      exited[route.to]++
-      if (now >= warmup) {
+  /** End of a chase round: responded, chase again, or move on unanswered. */
+  const endChaseRound = (item: WorkItem, route: Route): void => {
+    const c = route.chase as ChaseLoop
+    const state = item.chase as { route: Route; round: number }
+    if (rng.next() * 100 < c.responsePercent) {
+      chase.responded++
+      item.chase = undefined
+      enter(item, route, true)
+    } else if (state.round < c.attempts) {
+      const si = stepIndex.get(c.by) as number
+      const s = steps[si]
+      item.chaseContact = true
+      item.enteredStepAt = now
+      item.isRework = false
+      s.arrived++
+      s.chaseArrived++
+      if (s.busy < s.capacity) startService(si, item)
+      else s.firstPass.push(item)
+    } else {
+      chase.movedOnUnanswered++
+      item.chase = undefined
+      enter(item, { to: c.giveUpTo, share: 0 }, true)
+    }
+  }
+
+  // Each child spec is sent along a route of its own (start step or exit, optional wait).
+  const childRoutes = new Map<ChildSpec, Route>()
+  const childRoute = (c: ChildSpec): Route => {
+    let r = childRoutes.get(c)
+    if (r === undefined) {
+      r = { to: c.to, share: 100, ...(c.wait !== undefined ? { wait: c.wait } : {}) }
+      childRoutes.set(c, r)
+    }
+    return r
+  }
+
+  const drawCount = (c: ChildSpec): number => {
+    const count = c.count ?? 1
+    if (typeof count === 'number') return count
+    // One uniform draw, like route picking.
+    const u = rng.next() * 100
+    let acc = 0
+    for (const x of count) {
+      acc += x.share
+      if (u < acc) return x.count
+    }
+    for (let i = count.length - 1; i >= 0; i--) if (count[i].share > 0) return count[i].count
+    return count[count.length - 1].count
+  }
+
+  const spawnChildren = (parent: WorkItem, route: Route, sp: SpawnConfig): void => {
+    // Draw every count first, so the join is set up before any child can finish.
+    const counts = sp.children.map(drawCount)
+    const total = counts.reduce((a, b) => a + b, 0)
+    const rule = sp.join ?? 'all'
+    const needed = rule === 'all' ? total : rule === 'any' ? Math.min(1, total) : Math.min(rule.atLeast, total)
+    if (needed === 0) {
+      // No children this time (every count drew 0): carry on straight away.
+      proceed(parent, route)
+      return
+    }
+    const join: JoinWait = { route, needed, done: 0, startedAt: now }
+    parent.join = join
+    waitingForChildren++
+    startChildren(parent, join, sp, counts)
+  }
+
+  const startChildren = (parent: WorkItem, join: JoinWait, sp: SpawnConfig, counts: number[]): void => {
+    sp.children.forEach((c, i) => {
+      for (let k = 0; k < counts[i]; k++) {
+        spawned++
+        const child: WorkItem = {
+          id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0,
+          serviceToken: 0, serviceEnd: 0, serviceStart: 0, parent, parentJoin: join,
+        }
+        proceed(child, childRoute(c))
+      }
+    })
+  }
+
+  const leave = (item: WorkItem, exit: string): void => {
+    const parent = item.parent
+    if (parent === undefined) {
+      exited[exit]++
+      if (item.starting) {
+        start.exited++
+        if (now >= warmup) {
+          start.exitedAfterWarmup++
+          start.timeToExitSum += now
+          start.timeInNetworkSum += now - item.createdAt
+        }
+      } else if (now >= warmup) {
         timeInNetworkSum += now - item.createdAt
         reworkSum += item.reworkCount
         exitedAfterWarmup++
       }
+      return
+    }
+    childrenExited[exit]++
+    childrenExitedTotal++
+    if (now >= warmup) {
+      childTimeSum += now - item.createdAt
+      childTimeCount++
+    }
+    // Only the join this child was started for counts; the parent may have moved on.
+    const join = parent.join
+    if (join === undefined || join !== item.parentJoin) {
+      finishedAfterJoin++
+      return
+    }
+    if (++join.done >= join.needed) {
+      parent.join = undefined
+      waitingForChildren--
+      joined++
+      if (now >= warmup) {
+        joinWaitSum += now - join.startedAt
+        joinWaitCount++
+      }
+      proceed(parent, join.route)
+    }
+  }
+
+  const enter = (item: WorkItem, route: Route, afterWait: boolean): void => {
+    const si = stepIndex.get(route.to)
+    if (si === undefined) {
+      leave(item, route.to)
       return
     }
     const s = steps[si]
@@ -687,7 +1304,20 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     else s.firstPass.push(item)
   }
 
-  model.sources.forEach((src, i) => events.schedule(src.interarrival(rng), { kind: 'arrival', source: i }))
+  // Time of the next arrival from each source. Sources without a pattern draw exactly
+  // as before, so existing models give identical results.
+  const nextArrival: ((t: number) => number)[] = model.sources.map((src) => {
+    if (src.pattern === undefined) {
+      const gap = src.interarrival as Sampler
+      return (t) => t + gap(rng)
+    }
+    const process = compileArrivalPattern(src.pattern, cfg.startDate)
+    return (t) => process.next(t, rng)
+  })
+  model.sources.forEach((_src, i) => {
+    const t = nextArrival[i](0)
+    if (t < Infinity) events.schedule(t, { kind: 'arrival', source: i })
+  })
   // Shift changes draw no random numbers, so adding a roster never disturbs the arrival
   // and handle-time streams of an otherwise identical model.
   steps.forEach((s, i) => {
@@ -697,6 +1327,44 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   // Period boundaries draw no random numbers either, so asking for a timeline never
   // changes what happens in the run.
   if (bucket !== undefined) events.schedule(bucket, { kind: 'period' })
+  // Shrinkage: initial absences and off-work, then a change event at every shift and
+  // off-work block boundary.
+  steps.forEach((s, i) => {
+    if (!s.presence) return
+    refreshCapacity(s, true)
+    events.schedule(s.presence.nextChangeAfter(0), { kind: 'shrinkage', step: i })
+  })
+
+  // Starting inventory. Ages and remaining waits come from their own random stream, so
+  // they never shift the arrival and handle-time draws. Models without it are unchanged.
+  if (model.startingInventory?.some((inv) => inv.count > 0)) {
+    const startRng = createRng((cfg.seed ^ 0x1a7e57a7) >>> 0)
+    const draw = (sampler: Sampler, what: string): number => {
+      const v = sampler(startRng)
+      if (!(v >= 0 && Number.isFinite(v))) throw new Error(`startingInventory: ${what} must be a finite number >= 0 (got ${v})`)
+      return v
+    }
+    for (const inv of model.startingInventory) {
+      const si = stepIndex.get(inv.at) as number
+      for (let k = 0; k < inv.count; k++) {
+        const age = inv.age ? draw(inv.age, 'age') : 0
+        const item: WorkItem = {
+          id: nextId++, createdAt: -age, enteredStepAt: 0, isRework: false, reworkCount: 0,
+          starting: true, serviceToken: 0, serviceEnd: 0, serviceStart: 0,
+        }
+        start.placed++
+        if (inv.waitRemaining) {
+          waitingExternally++
+          events.schedule(draw(inv.waitRemaining, 'waitRemaining'), { kind: 'return', item, route: { to: inv.at, share: 100 } })
+        } else {
+          const s = steps[si]
+          s.startingQueue++
+          if (s.busy < s.capacity) startService(si, item)
+          else s.firstPass.push(item)
+        }
+      }
+    }
+  }
 
   while (events.size > 0) {
     if ((events.peekTime() as number) > cfg.duration) break
@@ -710,7 +1378,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       arrivedBySource[p.source]++
       const item: WorkItem = { id: nextId++, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0, serviceStart: 0 }
       send(item, pickRoute(src.routes, rng))
-      events.schedule(now + src.interarrival(rng), { kind: 'arrival', source: p.source })
+      const t = nextArrival[p.source](now)
+      if (t < Infinity) events.schedule(t, { kind: 'arrival', source: p.source })
     } else if (p.kind === 'departure') {
       if (p.token !== p.item.serviceToken) continue // stopped at a cut-off earlier
       const s = steps[p.step]
@@ -721,6 +1390,17 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       if (s.busy < s.capacity) {
         const next = nextInQueue(s)
         if (next) startService(p.step, next)
+      }
+      if (p.item.chaseContact) {
+        // Chase contact made: the item goes back to waiting for the next round.
+        const state = p.item.chase as { route: Route; round: number }
+        p.item.chaseContact = false
+        s.chaseContacts++
+        s.chaseMinutes += p.item.visitHandle as number
+        state.round++
+        waitingExternally++
+        events.schedule(now + (state.route.wait as Sampler)(rng), { kind: 'return', item: p.item, route: state.route })
+        continue
       }
       send(p.item, pickRoute(s.cfg.routes, rng))
     } else if (p.kind === 'cutoff') {
@@ -737,7 +1417,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
     } else if (p.kind === 'return') {
       waitingExternally--
-      enter(p.item, p.route, true)
+      if (p.route.chase !== undefined) endChaseRound(p.item, p.route)
+      else enter(p.item, p.route, true)
+    } else if (p.kind === 'shrinkage') {
+      const s = steps[p.step]
+      // Workers going on a break or absent finish the item in hand; no cut-off applies.
+      refreshCapacity(s, true)
+      startWaitingWork(p.step)
+      events.schedule((s.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', step: p.step })
     } else if (p.kind === 'period') {
       closePeriod(now)
       // Multiply rather than add, so boundaries never drift with rounding.
@@ -745,7 +1432,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else {
       const s = steps[p.step]
       const roster = s.roster as Roster
-      s.capacity = roster.capacityAt(now)
+      refreshCapacity(s, false)
       // Workers going off shift: any item that cannot finish within the cut-off is
       // stopped at the cut-off. Which items the leavers hold is not modelled, so the
       // longest-held items (oldest start, then lowest id) are taken as theirs.
@@ -763,11 +1450,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
       // Workers coming on shift pick up waiting work. Workers going off shift finish
       // their current item; no new work starts while busy >= capacity.
-      while (s.busy < s.capacity) {
-        const next = nextInQueue(s)
-        if (!next) break
-        startService(p.step, next)
-      }
+      startWaitingWork(p.step)
       events.schedule(roster.nextChangeAfter(now), { kind: 'shift', step: p.step })
     }
   }
@@ -793,23 +1476,53 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
-      utilisation: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
+      utilisation: s.availableArea > 0 ? s.busyArea / s.availableArea : 0,
+      utilisationOfRostered: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
       rosteredMinutes: s.capacityArea,
+      availableMinutes: s.availableArea,
+      absenceMinutes: s.absenceArea,
+      offWorkMinutes: s.offWorkArea,
       overrunMinutes: s.overrunArea,
       cutOffs: s.cutOffs,
+      chaseArrived: s.chaseArrived,
+      chaseContacts: s.chaseContacts,
+      chaseMinutes: s.chaseMinutes,
       meanNumberInSystem: s.numberArea / observed,
       throughput: s.completedAfterWarmup / observed,
+      startingQueue: s.startingQueue,
     }
   }
+
+  const spawn: SpawnResult | undefined = hasSpawn ? {
+    spawned,
+    childrenExited,
+    childrenOpenAtEnd: spawned - childrenExitedTotal,
+    joined,
+    parentsWaitingAtEnd: waitingForChildren,
+    meanJoinWait: joinWaitCount ? joinWaitSum / joinWaitCount : NaN,
+    finishedAfterJoin,
+    meanChildTime: childTimeCount ? childTimeSum / childTimeCount : NaN,
+  } : undefined
 
   return {
     arrived,
     exited,
-    workInProgressAtEnd: wip + waitingExternally,
+    workInProgressAtEnd: wip + waitingExternally + waitingForChildren,
     waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
+    chase,
     steps: stepResults,
+    ...(model.startingInventory !== undefined ? {
+      startingInventory: {
+        placed: start.placed,
+        exited: start.exited,
+        openAtEnd: start.placed - start.exited,
+        meanTimeToExit: start.exitedAfterWarmup ? start.timeToExitSum / start.exitedAfterWarmup : 0,
+        meanTimeInNetwork: start.exitedAfterWarmup ? start.timeInNetworkSum / start.exitedAfterWarmup : 0,
+      },
+    } : {}),
     ...(timeline ? { timeline } : {}),
+    ...(spawn ? { spawn } : {}),
   }
 }

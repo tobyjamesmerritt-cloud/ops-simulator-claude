@@ -36,3 +36,32 @@ export function mmc(servers: number, lambda: number, mu: number): MmcMetrics {
     meanNumberInSystem: lambda * meanTimeInSystem,
   }
 }
+
+/**
+ * M/G/1: random (Poisson) arrivals, any handle-time distribution, one worker.
+ * Exact mean results from the Pollaczek–Khinchine formula. Only the mean and the
+ * squared coefficient of variation (variance / mean²) of the handle time matter.
+ *
+ * Used to validate the engine with the skewed handle times real work has
+ * (log-normal, triangular) and with fixed handle times (M/D/1, scv = 0).
+ *
+ * @param lambda arrivals per minute
+ * @param meanService mean handle time (minutes)
+ * @param scv squared coefficient of variation of the handle time (1 = exponential)
+ */
+export function mg1(lambda: number, meanService: number, scv: number): MmcMetrics {
+  if (!(lambda > 0)) throw new Error(`mg1: lambda must be > 0 (got ${lambda})`)
+  if (!(meanService > 0)) throw new Error(`mg1: meanService must be > 0 (got ${meanService})`)
+  if (!(scv >= 0)) throw new Error(`mg1: scv must be >= 0 (got ${scv})`)
+  const rho = lambda * meanService
+  if (rho >= 1) throw new Error(`mg1: unstable system (utilisation ${rho.toFixed(3)} >= 1)`)
+  const meanWait = (rho * meanService * (1 + scv)) / (2 * (1 - rho))
+  const meanTimeInSystem = meanWait + meanService
+  return {
+    utilisation: rho,
+    probWait: rho,
+    meanWait,
+    meanTimeInSystem,
+    meanNumberInSystem: lambda * meanTimeInSystem,
+  }
+}

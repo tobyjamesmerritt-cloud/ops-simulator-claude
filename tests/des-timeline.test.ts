@@ -3,6 +3,7 @@ import { constant, exponential } from '../src/simulation/des/distributions'
 import { MON_TO_FRI } from '../src/simulation/des/calendar'
 import { nigoRoutes, runNetwork, type NetworkModel } from '../src/simulation/des/network'
 import { calendarGroups, lastByGroup, sumByGroup } from '../src/simulation/des/timeline'
+import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 const DAY = 1440
 const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
@@ -17,6 +18,7 @@ const model: NetworkModel = {
     { id: 'b', servers: 2, service: exponential(10), routes: [{ to: 'done', share: 95 }, { to: 'referred', share: 5 }] },
   ],
   exits: ['done', 'referred'],
+  defaultShrinkage: NO_SHRINKAGE,
 }
 
 describe('timeline: daily results', () => {
@@ -113,6 +115,7 @@ describe('timeline: period edge cases', () => {
     sources: [{ id: 'in', interarrival: constant(10), routes: [{ to: 's', share: 100 }] }],
     steps: [{ id: 's', servers: 1, service: constant(4), routes: [{ to: 'done', share: 100 }] }],
     exits: ['done'],
+    defaultShrinkage: NO_SHRINKAGE,
   }
 
   it('gives exact counts for a fixed-time model, with a short last period', () => {

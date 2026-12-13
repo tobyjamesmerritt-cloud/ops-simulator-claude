@@ -12,4 +12,5 @@ A browser-based digital twin of an operations shop: build it, run it, and get an
 npm install
 npm run dev
 npm run test
+npm run check   # typecheck + lint + test + build, as CI runs on every PR
 ```

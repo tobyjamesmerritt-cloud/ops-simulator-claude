@@ -1,0 +1,45 @@
+# SIM-15: typecheck, lint, test and build on every pull request to main
+# (and on pushes to main). Target: under about 2 minutes.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, lint, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint (includes the engine boundary rule, hard constraint 1)
+        run: npm run lint
+
+      - name: Test (includes the queueing validation suite)
+        run: npm run test
+
+      - name: Build
+        run: npm run build
