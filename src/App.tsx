@@ -1,10 +1,13 @@
 import { useState } from 'react'
+import { ReactFlowProvider } from '@xyflow/react'
 import Canvas from './canvas/Canvas'
+import NodePalette from './palette/NodePalette'
+import { emptyWorkflow } from './canvas/workflow-edit'
 import Inspector from './inspector/Inspector'
 import ResultsPanel from './results/ResultsPanel'
 import { useWorkflowStore } from './store/workflowStore'
 import { useRunStore } from './store/runStore'
-import { uploadWorkflow } from './utils/workflowIO'
+import { downloadWorkflow, uploadWorkflow } from './utils/workflowIO'
 
 type AppMode = 'build' | 'run'
 
@@ -20,6 +23,16 @@ export default function App() {
     setMode('run')
     void startRun(useWorkflowStore.getState().workflow)
   }
+
+  const newWorkflow = (): void => {
+    const current = useWorkflowStore.getState().workflow
+    if (current.nodes.length > 0 && !window.confirm('Start a new workflow? Anything not saved is lost.')) return
+    resetRun()
+    loadWorkflow(emptyWorkflow(current.settings))
+    setMode('build')
+  }
+
+  const save = (): void => downloadWorkflow(useWorkflowStore.getState().workflow)
 
   const open = async (): Promise<void> => {
     try {
@@ -38,11 +51,17 @@ export default function App() {
     <div className="flex flex-col h-full bg-gray-900 text-white">
       <header className="flex items-center gap-4 px-4 py-2 bg-gray-800 border-b border-gray-700 shrink-0">
         <span className="font-semibold text-lg tracking-tight">OPS Simulator</span>
+        <button onClick={newWorkflow} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
+          New
+        </button>
         <button
           onClick={() => void open()}
           className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600"
         >
           Open…
+        </button>
+        <button onClick={save} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
+          Save…
         </button>
         {openError && <span className="text-xs text-red-400">Couldn’t open that file: {openError}</span>}
         <div className="flex gap-2 ml-auto">
@@ -65,13 +84,16 @@ export default function App() {
           </button>
         </div>
       </header>
-      <div className="flex flex-1 overflow-hidden">
-        <div className="flex flex-col flex-1 min-w-0">
-          <Canvas mode={mode} />
-          <ResultsPanel />
+      <ReactFlowProvider>
+        <div className="flex flex-1 overflow-hidden">
+          {mode === 'build' && <NodePalette />}
+          <div className="flex flex-col flex-1 min-w-0">
+            <Canvas mode={mode} />
+            <ResultsPanel />
+          </div>
+          <Inspector mode={mode} />
         </div>
-        <Inspector mode={mode} />
-      </div>
+      </ReactFlowProvider>
     </div>
   )
 }

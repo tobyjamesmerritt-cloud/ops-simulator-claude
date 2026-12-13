@@ -1,0 +1,162 @@
+/**
+ * Pure edits on a saved workflow: add, change, move and remove nodes, and add or remove
+ * connections. The canvas, palette and inspector all go through these, so the workflow in
+ * the store is always the one that is saved and run.
+ *
+ * Every function returns a new workflow and leaves its input untouched.
+ */
+import type { Connection, InputParams, ProcessorParams, Workflow, WorkflowNode } from '../types'
+
+/** Drag-and-drop data type for palette items, so the canvas ignores other drops. */
+export const PALETTE_DRAG_TYPE = 'application/x-ops-sim-node'
+
+/** Node types the palette can add. Junctions still load from files but are not offered. */
+export type PaletteNodeType = 'input' | 'processor' | 'endpoint'
+
+export const PALETTE_ITEMS: readonly { type: PaletteNodeType; label: string; hint: string }[] = [
+  { type: 'input', label: 'Input', hint: 'Where work arrives' },
+  { type: 'processor', label: 'Step', hint: 'People doing the work' },
+  { type: 'endpoint', label: 'End point', hint: 'Where work leaves' },
+]
+
+/** Starting settings for a new input. Every value is visible and editable in the inspector. */
+export const NEW_INPUT_PARAMS: InputParams = {
+  demandRate: 100,
+  demandUnit: 'day',
+  demandProfile: 'flat',
+  startTime: 0,
+}
+
+/** Starting settings for a new step: everything in good order, goes on to the next node. */
+export const NEW_STEP_PARAMS: ProcessorParams = {
+  staffCount: 1,
+  ratePerStaff: 0,
+  meanHandleTime: 10,
+  handleTimeDist: 'bell',
+  igoRate: 1,
+  nigoRate: 0,
+  escalationRate: 0,
+  reworkMultiplier: 1,
+  failThreshold: 10,
+}
+
+const DEFAULT_LABELS: Record<PaletteNodeType, string> = {
+  input: 'New input',
+  processor: 'New step',
+  endpoint: 'End point',
+}
+
+/** Which source ports may feed which target ports (typed connections, hard constraint 6). */
+const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
+  input: ['claims'],
+  processor: ['igo', 'nigo', 'escalate'],
+  junction: ['merged'],
+  endpoint: [],
+}
+const IN_PORTS: Record<WorkflowNode['type'], readonly Connection['toPort'][]> = {
+  input: [],
+  processor: ['claims'],
+  junction: ['flowA', 'flowB'],
+  endpoint: ['claims'],
+}
+
+/** A node id not used in the workflow yet, e.g. "step-3". */
+export function nextNodeId(workflow: Workflow, type: WorkflowNode['type']): string {
+  const prefix = type === 'processor' ? 'step' : type === 'endpoint' ? 'end' : type
+  const used = new Set(workflow.nodes.map((n) => n.id))
+  for (let i = 1; ; i++) {
+    const id = `${prefix}-${i}`
+    if (!used.has(id)) return id
+  }
+}
+
+export function addNode(workflow: Workflow, type: PaletteNodeType, position: { x: number; y: number }): { workflow: Workflow; id: string } {
+  const id = nextNodeId(workflow, type)
+  const node: WorkflowNode = { id, type, position: { ...position }, label: DEFAULT_LABELS[type] }
+  if (type === 'input') node.params = { ...NEW_INPUT_PARAMS }
+  if (type === 'processor') node.params = { ...NEW_STEP_PARAMS }
+  return { workflow: { ...workflow, nodes: [...workflow.nodes, node] }, id }
+}
+
+export function updateNode(workflow: Workflow, id: string, change: { label?: string; params?: Record<string, unknown> }): Workflow {
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map((n) => {
+      if (n.id !== id) return n
+      const next: WorkflowNode = { ...n }
+      if (change.label !== undefined) next.label = change.label
+      if (change.params !== undefined) next.params = { ...(n.params ?? {}), ...change.params }
+      return next
+    }),
+  }
+}
+
+export function moveNode(workflow: Workflow, id: string, position: { x: number; y: number }): Workflow {
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map((n) => (n.id === id ? { ...n, position: { x: position.x, y: position.y } } : n)),
+  }
+}
+
+/** Removes the nodes and every connection to or from them. */
+export function removeNodes(workflow: Workflow, ids: readonly string[]): Workflow {
+  const gone = new Set(ids)
+  return {
+    ...workflow,
+    nodes: workflow.nodes.filter((n) => !gone.has(n.id)),
+    connections: workflow.connections.filter((c) => !gone.has(c.fromNode) && !gone.has(c.toNode)),
+  }
+}
+
+export function removeConnections(workflow: Workflow, ids: readonly string[]): Workflow {
+  const gone = new Set(ids)
+  return { ...workflow, connections: workflow.connections.filter((c) => !gone.has(c.id)) }
+}
+
+export type ConnectResult = { ok: true; workflow: Workflow; connection: Connection } | { ok: false; reason: string }
+
+/**
+ * Adds a connection only if it is valid: both nodes exist, the ports belong to their node
+ * types, and the source port is not already used (one connection per port; splits are
+ * percentages on the step).
+ */
+export function connect(workflow: Workflow, fromNode: string, fromPort: string, toNode: string, toPort: string): ConnectResult {
+  const from = workflow.nodes.find((n) => n.id === fromNode)
+  const to = workflow.nodes.find((n) => n.id === toNode)
+  if (!from || !to) return { ok: false, reason: 'both ends must be nodes on the canvas' }
+  if (fromNode === toNode) return { ok: false, reason: 'a node cannot connect to itself' }
+  if (!(OUT_PORTS[from.type] as readonly string[]).includes(fromPort)) {
+    return { ok: false, reason: `a ${from.type} cannot send work from "${fromPort}"` }
+  }
+  if (!(IN_PORTS[to.type] as readonly string[]).includes(toPort)) {
+    return { ok: false, reason: `a ${to.type} cannot receive work on "${toPort}"` }
+  }
+  if (workflow.connections.some((c) => c.fromNode === fromNode && c.fromPort === fromPort)) {
+    return { ok: false, reason: `"${fromPort}" of "${from.label || from.id}" is already connected` }
+  }
+  const connection: Connection = {
+    id: `${fromNode}.${fromPort}->${toNode}.${toPort}`,
+    fromNode,
+    fromPort: fromPort as Connection['fromPort'],
+    toNode,
+    toPort: toPort as Connection['toPort'],
+  }
+  return { ok: true, connection, workflow: { ...workflow, connections: [...workflow.connections, connection] } }
+}
+
+/** An empty workflow for "New". */
+export function emptyWorkflow(settings: Workflow['settings']): Workflow {
+  return { version: '1.0', nodes: [], connections: [], settings: { ...settings } }
+}
+
+/**
+ * Converts a percentage typed in the inspector into the stored 0–1 rate, rounded so
+ * that shares typed as whole or decimal percentages still total exactly 1.
+ */
+export function percentToRate(percent: number): number {
+  return Math.round(percent * 1e4) / 1e6
+}
+
+export function rateToPercent(rate: number): number {
+  return Math.round(rate * 1e6) / 1e4
+}
