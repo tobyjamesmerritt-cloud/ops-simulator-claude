@@ -8,10 +8,18 @@
 import { inThreadExecutor, type ChunkExecutor, type ChunkResponse } from './run-workflow'
 import type { ReplicationRun } from '../simulation/des/run-summary'
 
-/** Most workers to start at once. Leaves a core for the UI; at least 1. */
+/** Most Web Workers a run starts (PO decision 2026-12-13: cores minus one, capped at 8). */
+export const MAX_WORKERS = 8
+
+/** Workers for a machine with this many cores: leaves one for the UI, at least 1, at most MAX_WORKERS. */
+export function parallelismForCores(cores: number): number {
+  const n = Number.isFinite(cores) && cores > 0 ? Math.floor(cores) : 2
+  return Math.min(MAX_WORKERS, Math.max(1, n - 1))
+}
+
+/** Most workers to start at once on this machine. */
 export function defaultParallelism(): number {
-  const cores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2
-  return Math.max(1, cores - 1)
+  return parallelismForCores(typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2)
 }
 
 export const workerExecutor: ChunkExecutor = (request, signal) => {
