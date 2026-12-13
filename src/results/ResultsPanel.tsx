@@ -54,6 +54,7 @@ export default function ResultsPanel() {
       {view?.kind === 'done' && (
         <div className="space-y-3">
           <p className="text-white">{view.headline}</p>
+          <p className="text-xs text-gray-400">{view.assumptions}</p>
           <div className="flex gap-6 flex-wrap text-xs">
             {view.totals.map((t) => (
               <div key={t.label}>
@@ -92,7 +93,7 @@ export default function ResultsPanel() {
 
       {view && view.warnings.length > 0 && (
         <details className="mt-2 text-xs text-yellow-300">
-          <summary className="cursor-pointer">{view.warnings.length} setting(s) not used by the engine yet</summary>
+          <summary className="cursor-pointer">{view.warnings.length} note(s) about the settings</summary>
           <ul className="list-disc ml-5 mt-1 space-y-0.5">
             {view.warnings.map((w, i) => <li key={i}>{w}</li>)}
           </ul>

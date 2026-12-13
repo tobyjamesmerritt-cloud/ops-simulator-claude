@@ -17,7 +17,8 @@
  */
 import type { Connection, Workflow, WorkflowNode } from '../types'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
-import { validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
+import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
+import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
 /** A "per day" demand rate is spread over the 24-hour world clock. */
@@ -59,6 +60,8 @@ export interface CompileResult {
   overloadMultiple: Record<string, number>
   /** Display label per source, step and exit id. */
   labels: Record<string, string>
+  /** Shrinkage percentage applied to every step (SIM-45). */
+  shrinkagePercent: number
 }
 
 type Params = Record<string, unknown>
@@ -221,7 +224,13 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'add at least one input')
   if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'add at least one end point')
 
-  const model: NetworkModel = { sources, steps, exits }
+  const shrinkagePercent = shrinkagePercentOf(workflow.settings ?? ({} as Workflow['settings']))
+  const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
+  if (shrinkageIssue) err('', shrinkageIssue)
+
+  const model: NetworkModel = shrinkageIssue
+    ? { sources, steps, exits }
+    : { sources, steps, exits, defaultShrinkage: shrinkageFromPercent(shrinkagePercent) }
   if (errors.length === 0) {
     // Final check by the engine itself (e.g. work that can never reach an end point).
     for (const issue of validateNetwork(model)) {
@@ -231,5 +240,17 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       err(id, text)
     }
   }
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels }
+  if (errors.length === 0 && steps.length > 0) {
+    // One setting covers every step, so report a low or zero value once, not per step.
+    const [first] = shrinkageWarnings(model)
+    if (first) {
+      warnings.push({
+        id: '',
+        message: shrinkagePercent === 0
+          ? 'Shrinkage is 0%: every paid minute is assumed available for work, so staffing will look better than it is'
+          : `Shrinkage is only ${shrinkagePercent}%, which is low for most offices; staffing may look better than it is`,
+      })
+    }
+  }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent }
 }

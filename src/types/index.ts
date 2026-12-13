@@ -28,6 +28,11 @@ export interface Workflow {
     granularity: 'minute' | 'hour' | 'day'
     speed: 1 | 2 | 5 | 10 | 50
     runDuration: number
+    /**
+     * Paid time not available for work, as a percentage (SIM-45). Optional so files saved
+     * before it still open; missing means DEFAULT_SHRINKAGE_PERCENT.
+     */
+    shrinkagePercent?: number
   }
 }
 
