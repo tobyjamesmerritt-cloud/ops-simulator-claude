@@ -9,3 +9,15 @@ html, body, #root {
   margin: 0;
   padding: 0;
 }
+
+/* "input" is also a React Flow built-in node type with its own white box; our node draws its own card. */
+.react-flow__node-input {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  width: auto;
+  box-shadow: none;
+  color: inherit;
+  text-align: left;
+}

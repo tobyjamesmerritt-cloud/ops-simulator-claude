@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ReactFlow,
   Background,
@@ -6,11 +6,14 @@ import {
   MiniMap,
   useNodesState,
   useEdgesState,
-  addEdge,
   BackgroundVariant,
+  useReactFlow,
   type OnConnect,
   type Node,
   type Edge,
+  type NodeChange,
+  type EdgeChange,
+  type IsValidConnection,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import InputNode from '../nodes/InputNode'
@@ -18,8 +21,8 @@ import ProcessorNode from '../nodes/ProcessorNode'
 import JunctionNode from '../nodes/JunctionNode'
 import EndpointNode from '../nodes/EndpointNode'
 import { useWorkflowStore } from '../store/workflowStore'
-import type { Connection } from '../types'
 import { toFlowElements } from './flow-elements'
+import { addNode, connect, moveNode, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
 const NODE_TYPES = {
   input: InputNode,
@@ -28,79 +31,157 @@ const NODE_TYPES = {
   endpoint: EndpointNode,
 }
 
-// Which source ports are allowed to connect to which target ports
-const VALID_CONNECTIONS: Record<string, string[]> = {
-  claims: ['claims', 'flowA', 'flowB'],
-  igo: ['claims', 'flowA', 'flowB'],
-  nigo: ['claims', 'flowA', 'flowB'],
-  escalate: ['claims', 'flowA', 'flowB'],
-  merged: ['claims', 'flowA', 'flowB'],
-}
-
 interface CanvasProps {
   mode: 'build' | 'run'
 }
 
+/**
+ * The store's workflow is the source of truth. React Flow keeps its own node list for
+ * measuring and dragging; this component copies workflow changes into it and copies
+ * finished moves, deletions and new connections back to the store.
+ */
 export default function Canvas({ mode }: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+  const [connectError, setConnectError] = useState<string | null>(null)
   const selectNode = useWorkflowStore((s) => s.selectNode)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
   const workflow = useWorkflowStore((s) => s.workflow)
   const loadRevision = useWorkflowStore((s) => s.loadRevision)
+  const { screenToFlowPosition, fitView } = useReactFlow()
+  const lastLoad = useRef(loadRevision)
 
-  // Redraw only when a whole workflow is opened, not on every edit (edits already live here).
+  // Copy the workflow into React Flow, keeping what React Flow measured and selected.
   useEffect(() => {
-    const { nodes: n, edges: e } = toFlowElements(useWorkflowStore.getState().workflow)
-    setNodes(n)
-    setEdges(e)
-  }, [loadRevision, setNodes, setEdges])
+    const { nodes: fresh, edges: freshEdges } = toFlowElements(workflow)
+    setNodes((current) => {
+      const byId = new Map(current.map((n) => [n.id, n]))
+      return fresh.map((n) => {
+        const old = byId.get(n.id)
+        return old ? { ...old, type: n.type, data: n.data, position: old.dragging ? old.position : n.position } : n
+      })
+    })
+    setEdges((current) => {
+      const selected = new Set(current.filter((e) => e.selected).map((e) => e.id))
+      return freshEdges.map((e) => ({ ...e, selected: selected.has(e.id) }))
+    })
+    if (lastLoad.current !== loadRevision) {
+      lastLoad.current = loadRevision
+      // Let React Flow measure the opened workflow before fitting it in view.
+      requestAnimationFrame(() => void fitView())
+    }
+  }, [workflow, loadRevision, setNodes, setEdges, fitView])
+
+  const handleNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      onNodesChange(changes)
+      let next = useWorkflowStore.getState().workflow
+      const removed: string[] = []
+      for (const c of changes) {
+        if (c.type === 'position' && c.position && c.dragging === false) next = moveNode(next, c.id, c.position)
+        if (c.type === 'remove') removed.push(c.id)
+      }
+      if (removed.length) {
+        next = removeNodes(next, removed)
+        if (removed.includes(useWorkflowStore.getState().selectedNodeId ?? '')) selectNode(null)
+      }
+      if (next !== useWorkflowStore.getState().workflow) setWorkflow(next)
+    },
+    [onNodesChange, setWorkflow, selectNode],
+  )
+
+  const handleEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      onEdgesChange(changes)
+      const removed = changes.filter((c) => c.type === 'remove').map((c) => c.id)
+      if (removed.length) setWorkflow(removeConnections(useWorkflowStore.getState().workflow, removed))
+    },
+    [onEdgesChange, setWorkflow],
+  )
+
+  const isValidConnection = useCallback<IsValidConnection>(
+    (c) =>
+      connect(useWorkflowStore.getState().workflow, c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? '').ok,
+    [],
+  )
 
   const onConnect = useCallback<OnConnect>(
     (params) => {
-      const src = params.sourceHandle ?? ''
-      const tgt = params.targetHandle ?? ''
-      if (!(VALID_CONNECTIONS[src] ?? []).includes(tgt)) return
-
-      const conn: Connection = {
-        id: `${params.source}-${src}--${params.target}-${tgt}`,
-        fromNode: params.source ?? '',
-        fromPort: src as Connection['fromPort'],
-        toNode: params.target ?? '',
-        toPort: tgt as Connection['toPort'],
+      const result = connect(
+        useWorkflowStore.getState().workflow,
+        params.source,
+        params.sourceHandle ?? '',
+        params.target,
+        params.targetHandle ?? '',
+      )
+      if (!result.ok) {
+        setConnectError(`Can’t connect: ${result.reason}.`)
+        return
       }
-      setEdges((eds) => addEdge(params, eds))
-      setWorkflow({ ...workflow, connections: [...workflow.connections, conn] })
+      setConnectError(null)
+      setWorkflow(result.workflow)
     },
-    [setEdges, setWorkflow, workflow],
+    [setWorkflow],
   )
 
-  const onNodeClick = useCallback(
-    (_: React.MouseEvent, node: Node) => selectNode(node.id),
-    [selectNode],
-  )
-
+  const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => selectNode(node.id), [selectNode])
   const onPaneClick = useCallback(() => selectNode(null), [selectNode])
 
+  const onDragOver = useCallback((event: React.DragEvent) => {
+    if (!event.dataTransfer.types.includes(PALETTE_DRAG_TYPE)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }, [])
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      const type = event.dataTransfer.getData(PALETTE_DRAG_TYPE) as PaletteNodeType
+      if (!type) return
+      event.preventDefault()
+      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      const { workflow: next, id } = addNode(useWorkflowStore.getState().workflow, type, position)
+      setWorkflow(next)
+      selectNode(id)
+    },
+    [screenToFlowPosition, setWorkflow, selectNode],
+  )
+
+  const build = mode === 'build'
   return (
-    <div className="flex-1 min-h-0">
+    <div className="relative flex-1 min-h-0">
       <ReactFlow
         nodes={nodes}
         edges={edges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onConnect={mode === 'build' ? onConnect : undefined}
+        onNodesChange={handleNodesChange}
+        onEdgesChange={handleEdgesChange}
+        onConnect={build ? onConnect : undefined}
+        isValidConnection={isValidConnection}
         onNodeClick={onNodeClick}
         onPaneClick={onPaneClick}
+        onDragOver={build ? onDragOver : undefined}
+        onDrop={build ? onDrop : undefined}
         nodeTypes={NODE_TYPES}
-        nodesDraggable={mode === 'build'}
-        nodesConnectable={mode === 'build'}
-        fitView
+        nodesDraggable={build}
+        nodesConnectable={build}
+        elementsSelectable
+        deleteKeyCode={build ? ['Backspace', 'Delete'] : null}
+        colorMode="dark"
+        maxZoom={1.5}
       >
         <Background variant={BackgroundVariant.Dots} color="#374151" />
         <Controls />
         <MiniMap nodeColor="#4B5563" maskColor="rgba(17,24,39,0.8)" />
       </ReactFlow>
+      {connectError && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded bg-red-900/90 px-3 py-1 text-xs text-red-100">
+          {connectError}
+        </div>
+      )}
+      {build && workflow.nodes.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-gray-500">
+          Drag an Input, a Step and an End point from the left, then connect them.
+        </div>
+      )}
     </div>
   )
 }

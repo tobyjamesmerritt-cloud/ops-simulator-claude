@@ -11,9 +11,9 @@ export default function EndpointNode({ data, selected }: NodeProps<EndpointNodeT
     >
       <Handle type="target" position={Position.Left} id="claims" style={{ background: '#6B7280' }} />
 
-      <div className="text-xs font-semibold text-green-400 uppercase mb-1">Endpoint</div>
+      <div className="text-xs font-semibold text-green-400 uppercase mb-1">End point</div>
       <div className="text-sm text-white font-medium">{data.label}</div>
-      <div className="text-xs text-gray-400 mt-1">terminal</div>
+      <div className="text-xs text-gray-400 mt-1">work finishes here</div>
     </div>
   )
 }
