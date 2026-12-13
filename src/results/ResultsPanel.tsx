@@ -1,0 +1,103 @@
+import { useMemo } from 'react'
+import { useRunStore } from '../store/runStore'
+import { buildResultsView, type RangeCell } from './results-view'
+
+function Cell({ c }: { c: RangeCell }) {
+  return (
+    <span>
+      <span className="text-white font-mono">{c.mid}</span>
+      {c.spread && <span className="text-gray-500 font-mono text-[11px] ml-1">({c.spread})</span>}
+    </span>
+  )
+}
+
+/** Run progress, cancel, and the results of the last run as ranges (P50 with P10–P90). */
+export default function ResultsPanel() {
+  const phase = useRunStore((s) => s.phase)
+  const done = useRunStore((s) => s.done)
+  const total = useRunStore((s) => s.total)
+  const outcome = useRunStore((s) => s.outcome)
+  const message = useRunStore((s) => s.message)
+  const cancel = useRunStore((s) => s.cancel)
+  const view = useMemo(() => (outcome ? buildResultsView(outcome) : null), [outcome])
+
+  if (phase === 'idle') return null
+
+  return (
+    <section className="shrink-0 max-h-[45%] overflow-y-auto bg-gray-800 border-t border-gray-700 px-4 py-3 text-sm">
+      {phase === 'running' && (
+        <div className="flex items-center gap-3">
+          <span className="text-gray-300">
+            Running… {total > 0 ? `${done} of ${total} runs` : 'compiling'}
+          </span>
+          <div className="flex-1 h-1.5 bg-gray-700 rounded">
+            <div className="h-1.5 bg-green-500 rounded" style={{ width: `${total ? (100 * done) / total : 0}%` }} />
+          </div>
+          <button onClick={cancel} className="px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-xs">
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {phase === 'cancelled' && <p className="text-gray-400">Run cancelled.</p>}
+      {phase === 'failed' && <p className="text-red-400">The run failed: {message}</p>}
+
+      {view?.kind === 'invalid' && (
+        <div>
+          <p className="text-red-400 font-medium mb-1">The workflow can’t run yet. Fix these first:</p>
+          <ul className="list-disc ml-5 text-red-300 space-y-0.5">
+            {view.errors.map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {view?.kind === 'done' && (
+        <div className="space-y-3">
+          <p className="text-white">{view.headline}</p>
+          <div className="flex gap-6 flex-wrap text-xs">
+            {view.totals.map((t) => (
+              <div key={t.label}>
+                <div className="text-gray-400">{t.label}</div>
+                <Cell c={t.value} />
+              </div>
+            ))}
+          </div>
+          <table className="text-xs w-full">
+            <thead className="text-gray-400 text-left">
+              <tr>
+                <th className="font-normal pr-4">Step</th>
+                <th className="font-normal pr-4">Busy</th>
+                <th className="font-normal pr-4">Mean wait</th>
+                <th className="font-normal pr-4">Backlog at end</th>
+                <th className="font-normal">Overloaded</th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.steps.map((s) => (
+                <tr key={s.id} className="border-t border-gray-700">
+                  <td className="pr-4 py-1 text-white">{s.label}</td>
+                  <td className="pr-4"><Cell c={s.utilisation} /></td>
+                  <td className="pr-4"><Cell c={s.meanWait} /></td>
+                  <td className="pr-4"><Cell c={s.backlogAtEnd} /></td>
+                  <td className={s.overload ? 'text-red-400' : 'text-gray-500'}>{s.overload || 'no'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="text-gray-500 text-[11px]">
+            Median of {view.replications} runs, with the P10–P90 spread in brackets.
+          </p>
+        </div>
+      )}
+
+      {view && view.warnings.length > 0 && (
+        <details className="mt-2 text-xs text-yellow-300">
+          <summary className="cursor-pointer">{view.warnings.length} setting(s) not used by the engine yet</summary>
+          <ul className="list-disc ml-5 mt-1 space-y-0.5">
+            {view.warnings.map((w, i) => <li key={i}>{w}</li>)}
+          </ul>
+        </details>
+      )}
+    </section>
+  )
+}
