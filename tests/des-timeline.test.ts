@@ -132,6 +132,22 @@ describe('timeline: period edge cases', () => {
     expect(tl.steps.s.waitMinutes).toEqual([0, 0, 0, 0, 0])
   })
 
+  it('the last period sees events exactly at the end, also when the run is a whole number of periods', () => {
+    // Arrivals at 45, 90, ..., 540; the run ends at 540 (nine whole hours). The arrival at
+    // 540 starts service at once. The last period must show the same end state as the
+    // summary. It used to close before that arrival ran (the boundary event was queued
+    // first), so the timeline lost one arrival and showed nobody in service.
+    const r = runNetwork({ ...simple, sources: [{ id: 'in', interarrival: constant(45), routes: [{ to: 's', share: 100 }] }] },
+      { duration: 540, seed: 1, bucketMinutes: 60 })
+    const tl = r.timeline!
+    expect(tl.periodEnd).toHaveLength(9)
+    expect(r.arrived).toBe(12)
+    expect(sum(tl.arrivedBySource.in)).toBe(12)
+    expect(r.steps.s.inServiceAtEnd).toBe(1)
+    expect(tl.steps.s.inServiceAtEnd[8]).toBe(1)
+    expect(tl.openAtEnd[8]).toBe(r.workInProgressAtEnd)
+  })
+
   it('rejects a period length that is not positive', () => {
     expect(() => runNetwork(simple, { duration: 100, seed: 1, bucketMinutes: 0 })).toThrow(/bucketMinutes must be > 0/)
     expect(() => runNetwork(simple, { duration: 100, seed: 1, bucketMinutes: -5 })).toThrow(/bucketMinutes must be > 0/)

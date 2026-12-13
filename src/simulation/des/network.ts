@@ -1475,8 +1475,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (t < Infinity) events.schedule(t, { kind: 'shift', step: i })
   })
   // Period boundaries draw no random numbers either, so asking for a timeline never
-  // changes what happens in the run.
-  if (bucket !== undefined) events.schedule(bucket, { kind: 'period' })
+  // changes what happens in the run. Only boundaries before the end are events: the
+  // last period is closed after the loop, once every event at the end time has run
+  // (a break or shift change exactly at the end would otherwise be missed).
+  if (bucket !== undefined && bucket < cfg.duration) events.schedule(bucket, { kind: 'period' })
   // Shrinkage: initial absences and off-work, then a change event at every shift and
   // off-work block boundary.
   steps.forEach((s, i) => {
@@ -1599,7 +1601,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else if (p.kind === 'period') {
       closePeriod(now)
       // Multiply rather than add, so boundaries never drift with rounding.
-      events.schedule(((timeline as NetworkTimeline).periodEnd.length + 1) * (bucket as number), { kind: 'period' })
+      const next = ((timeline as NetworkTimeline).periodEnd.length + 1) * (bucket as number)
+      if (next < cfg.duration) events.schedule(next, { kind: 'period' })
     } else {
       const s = steps[p.step]
       const roster = s.roster as Roster
@@ -1626,9 +1629,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
   advance(cfg.duration)
-  if (timeline && (timeline.periodEnd.length === 0 || timeline.periodEnd[timeline.periodEnd.length - 1] < cfg.duration)) {
-    closePeriod(cfg.duration)
-  }
+  // The last period always closes here, after every event at the end time.
+  if (timeline) closePeriod(cfg.duration)
 
   const observed = cfg.duration - warmup
   const stepResults: Record<string, StepResult> = {}
