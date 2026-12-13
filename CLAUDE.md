@@ -23,7 +23,7 @@ No server for the prototype. Desktop wrapper (Tauri) and cloud: deferred.
 ## Current Work
 Prototype target: 2026-12-31. Jira project SIM.
 See Jira for the active task; update this line when the focus changes.
-Focus: SIM-14 docs refresh → SIM-16 discrete-event engine → SIM-17 validation.
+Focus: engine slices and Run button merged to main (Dec 13). Next: per Jira priority; SIM-17 validation ongoing.
 
 ## Hard Constraints — DO NOT VIOLATE
 1. src/simulation/ is pure TypeScript: zero UI, React, DOM or browser-storage imports.
@@ -56,10 +56,29 @@ Engine term for a unit of work: "work item" (WorkItem). Claims is only a scenari
 ## Workflow
 - Branch per Jira task: sim-<n>-short-name. PR title starts with the key (e.g. "SIM-16: ...").
 - One commit per working change; squash-merge to main.
-- The PO reviews demos at sprint end, not every PR.
-- Merging needs the PO's explicit approval in chat, for every PR. Keep PRs small so a quick
-  approval is safe; give each one a short summary.
+- The PO reviews demos at sprint end (a demo script every Friday), not every PR.
 - Keep Jira status current; record decisions in Confluence.
+
+## Merge Policy (PO decision, 2026-12-13)
+Claude may squash-merge its own PR to main without asking when ALL of these hold:
+1. `npm run check` passes locally and CI is green on the PR's current head.
+2. The PR is small, does one thing, and belongs to a Jira task in prototype scope.
+3. If it touches src/simulation/: the queueing validation tests stay green, and a separate
+   reviewer agent that has not seen the work reviews the diff first. Fix every real
+   finding before merging; note the review in the PR.
+4. It does not contain anything from the "PO decides" list below.
+
+PO decides (open the PR, ask in the PR and the Jira comment, do not merge):
+- Features or behaviour not in the Product Brief, Roadmap or a Jira task.
+- Product behaviour the PO has not settled (record the question; a clearly safe,
+  reversible default may merge if it is listed as an open question in the daily push).
+- Breaking workflow-schema changes, changes to the Hard Constraints, or to this policy.
+- Anything irreversible: deleting branches or data, repo or Jira settings, new paid services.
+
+Working rules:
+- Merge as you go. Do not stack PRs on unmerged PRs.
+- If the PO objects to a merged change, revert it the same session.
+- After each session: one push notification (what merged, what is next, questions for the PO).
 
 ## Repository
 GitHub: tobyjamesmerritt-cloud/ops-simulator-claude
