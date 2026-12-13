@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { percentToRate, rateToPercent, removeNodes, updateNode } from '../canvas/workflow-edit'
 import type { WorkflowNode } from '../types'
+import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
+import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 
 interface InspectorProps {
   mode: 'build' | 'run'
@@ -69,7 +71,12 @@ export default function Inspector({ mode }: InspectorProps) {
     <aside className="w-64 shrink-0 bg-gray-800 border-l border-gray-700 p-4 overflow-y-auto">
       <h2 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Inspector</h2>
 
-      {!node && <p className="text-xs text-gray-500">Select a node to see or change its settings.</p>}
+      {!node && (
+        <div className="space-y-3">
+          <p className="text-xs text-gray-500">Select a node to see or change its settings.</p>
+          <RunSettings editable={editable} />
+        </div>
+      )}
 
       {node && (
         <fieldset disabled={!editable} className="space-y-3">
@@ -162,5 +169,35 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
         onChange={(v) => setParam('failThreshold', v)}
       />
     </>
+  )
+}
+
+/** Settings for the whole simulation, saved in the workflow file. */
+function RunSettings({ editable }: { editable: boolean }) {
+  const settings = useWorkflowStore((s) => s.workflow.settings)
+  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
+  const percent = shrinkagePercentOf(settings)
+  const issue = shrinkagePercentIssue(percent)
+  const low = !issue && percent < LOW_SHRINKAGE_WARNING_PERCENT
+  return (
+    <fieldset disabled={!editable} className="pt-2 border-t border-gray-700 space-y-2">
+      <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Simulation settings</div>
+      <NumberField
+        label="Shrinkage (%)"
+        hint="Paid time not available for work: holidays, sickness, breaks, meetings, training. Applies to every step."
+        value={percent}
+        min={0}
+        onChange={(v) => {
+          const w = useWorkflowStore.getState().workflow
+          setWorkflow({ ...w, settings: { ...w.settings, shrinkagePercent: v } })
+        }}
+      />
+      {issue && <p className="text-xs text-red-400">{issue}</p>}
+      {low && (
+        <p className="text-xs text-yellow-400">
+          {percent === 0 ? 'No shrinkage: every paid minute counts as working time.' : `Below ${LOW_SHRINKAGE_WARNING_PERCENT}% is low for most offices.`}
+        </p>
+      )}
+    </fieldset>
   )
 }

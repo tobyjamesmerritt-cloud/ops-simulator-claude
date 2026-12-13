@@ -35,7 +35,16 @@ export interface TotalsRow {
 
 export type ResultsView =
   | { kind: 'invalid'; errors: string[]; warnings: string[] }
-  | { kind: 'done'; headline: string; totals: TotalsRow[]; steps: StepRow[]; warnings: string[]; replications: number }
+  | {
+      kind: 'done'
+      headline: string
+      /** What the run assumed, in plain language, e.g. the shrinkage used. */
+      assumptions: string
+      totals: TotalsRow[]
+      steps: StepRow[]
+      warnings: string[]
+      replications: number
+    }
 
 const whole = new Intl.NumberFormat('en', { maximumFractionDigits: 0 })
 const oneDp = new Intl.NumberFormat('en', { maximumFractionDigits: 1 })
@@ -112,6 +121,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
   return {
     kind: 'done',
     headline: buildHeadline(summary, labels),
+    assumptions: `Assumes ${outcome.shrinkagePercent}% shrinkage (paid time not available for work).`,
     totals,
     steps,
     warnings: outcome.warnings.map((w) => w.message),

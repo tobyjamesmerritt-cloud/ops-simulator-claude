@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import type { Workflow, SimulationStatus, NodeQueueDepth, NodeFailState } from '../types'
+import { DEFAULT_SHRINKAGE_PERCENT } from '../utils/shrinkage-setting'
 
 const DEFAULT_WORKFLOW: Workflow = {
   version: '1.0',
   nodes: [],
   connections: [],
-  settings: { granularity: 'hour', speed: 1, runDuration: 100 },
+  settings: { granularity: 'hour', speed: 1, runDuration: 100, shrinkagePercent: DEFAULT_SHRINKAGE_PERCENT },
 }
 
 interface WorkflowState {

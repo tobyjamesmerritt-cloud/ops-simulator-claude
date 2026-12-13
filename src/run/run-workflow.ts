@@ -55,6 +55,8 @@ export type RunOutcome =
       labels: Record<string, string>
       /** Number of chunks the replications were split into. */
       chunks: number
+      /** Shrinkage percentage the run assumed (SIM-45). */
+      shrinkagePercent: number
     }
 
 /** Engine settings for a compiled workflow: run length from the canvas, overload rule per step. */
@@ -140,5 +142,6 @@ export async function runWorkflow(
     warnings: compiled.warnings,
     labels: compiled.labels,
     chunks: chunks.length,
+    shrinkagePercent: compiled.shrinkagePercent,
   }
 }
