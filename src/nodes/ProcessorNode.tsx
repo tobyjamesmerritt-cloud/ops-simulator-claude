@@ -16,13 +16,13 @@ export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNod
     >
       <Handle type="target" position={Position.Left} id="claims" style={{ background: '#6B7280' }} />
 
-      <div className="text-xs font-semibold text-yellow-400 uppercase mb-1">Processor</div>
+      <div className="text-xs font-semibold text-yellow-400 uppercase mb-1">Step</div>
       <div className="text-sm text-white font-medium">{data.label}</div>
       <div className="text-xs text-gray-400 mt-1">
-        {p ? `${p.staffCount} staff · ${p.meanHandleTime} min each` : 'unconfigured'}
+        {p ? `${p.staffCount} people · ${p.meanHandleTime} min each` : 'unconfigured'}
       </div>
       {!rateValid && (
-        <div className="text-xs text-red-400 mt-1">IGO+NIGO+ESC ≠ 1.0</div>
+        <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>
       )}
 
       <Handle type="source" position={Position.Right} id="igo" style={{ top: '25%', background: '#22C55E' }} />
