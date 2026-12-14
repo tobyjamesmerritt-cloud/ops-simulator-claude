@@ -5,8 +5,10 @@
  *
  * Mapping:
  * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day.
- * - processor -> step: `staffCount` workers on duty 24/7, mean handle time
- *                `meanHandleTime` minutes, finished work split IGO / NIGO / escalate.
+ * - processor -> step: `staffCount` workers on duty 24/7. Handle time is the step's
+ *                `handleTimeCurve` (any curve from the library, SIM-41) or, in files
+ *                without one, `meanHandleTime` minutes with the "flat"/"bell" shape.
+ *                Finished work is split IGO / NIGO / escalate.
  *                NIGO back to a step is marked as rework.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
@@ -17,6 +19,7 @@
  */
 import type { Connection, Workflow, WorkflowNode } from '../types'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
+import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
@@ -163,12 +166,21 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       const staff = num(p, 'staffCount')
       const mean = num(p, 'meanHandleTime')
       const dist = p?.handleTimeDist
+      // A handle-time curve from the library (SIM-41) replaces the older average + shape.
+      const curve = p?.handleTimeCurve
       let ok = true
       if (!(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
         err(n.id, `"${name}": staff count must be a whole number of at least 1`); ok = false
       }
-      if (!(mean !== undefined && mean > 0)) { err(n.id, `"${name}": mean handle time must be more than 0 minutes`); ok = false }
-      if (dist !== 'flat' && dist !== 'bell') { err(n.id, `"${name}": handle time shape must be "flat" or "bell"`); ok = false }
+      if (curve !== undefined) {
+        const issues = validateCurve(curve, 'handle time')
+        for (const i of issues) err(n.id, `"${name}": ${i.path}: ${i.message}`)
+        if (issues.length) ok = false
+        else if (!(curveMean(curve as CurveSpec) > 0)) { err(n.id, `"${name}": average handle time must be more than 0 minutes`); ok = false }
+      } else {
+        if (!(mean !== undefined && mean > 0)) { err(n.id, `"${name}": mean handle time must be more than 0 minutes`); ok = false }
+        if (dist !== 'flat' && dist !== 'bell') { err(n.id, `"${name}": handle time shape must be "flat" or "bell"`); ok = false }
+      }
 
       // Routing split must total exactly 100% (CLAUDE.md constraint 5).
       const shares: Record<'igo' | 'nigo' | 'escalate', number> = {
@@ -215,7 +227,9 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         else err(n.id, `"${name}": fail threshold must be more than 0`)
       }
       if (ok) {
-        const service: Sampler = dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
+        const service: Sampler = curve !== undefined
+          ? curveFromSpec(curve as CurveSpec, `${n.id}.handleTimeCurve`)
+          : dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
         steps.push({ id: n.id, servers: staff!, service, routes })
       }
     }

@@ -19,7 +19,7 @@ export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNod
       <div className="text-xs font-semibold text-yellow-400 uppercase mb-1">Step</div>
       <div className="text-sm text-white font-medium">{data.label}</div>
       <div className="text-xs text-gray-400 mt-1">
-        {p ? `${p.staffCount} people · ${p.meanHandleTime} min each` : 'unconfigured'}
+        {p ? `${p.staffCount} people · ${Number.isFinite(p.meanHandleTime) ? `avg ${Math.round(p.meanHandleTime * 10) / 10}` : '?'} min each` : 'unconfigured'}
       </div>
       {!rateValid && (
         <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>

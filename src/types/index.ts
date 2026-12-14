@@ -1,3 +1,5 @@
+import type { CurveSpec } from '../simulation/des/curves'
+
 export interface Token {
   id: string
   createdTick: number
@@ -55,6 +57,11 @@ export interface ProcessorParams {
   escalationRate: number
   reworkMultiplier: number
   failThreshold: number
+  /**
+   * Handle-time curve in minutes (SIM-41). Optional so older files still open; when set
+   * it replaces meanHandleTime + handleTimeDist, and meanHandleTime is kept as its average.
+   */
+  handleTimeCurve?: CurveSpec
 }
 
 export interface InputParams {
