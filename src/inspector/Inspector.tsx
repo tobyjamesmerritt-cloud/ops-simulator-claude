@@ -4,6 +4,8 @@ import { percentToRate, rateToPercent, removeNodes, updateNode } from '../canvas
 import type { WorkflowNode } from '../types'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
+import CurveEditor from './CurveEditor'
+import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
 
 interface InspectorProps {
   mode: 'build' | 'run'
@@ -143,13 +145,16 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
   return (
     <>
       <NumberField label="People on the step" value={p.staffCount} step={1} min={1} onChange={(v) => setParam('staffCount', v)} />
-      <NumberField label="Average handle time (minutes)" value={p.meanHandleTime} min={0} onChange={(v) => setParam('meanHandleTime', v)} />
-      <Field label="Handle time shape">
-        <select className={inputClass} value={String(p.handleTimeDist ?? '')} onChange={(e) => setParam('handleTimeDist', e.target.value)}>
-          <option value="bell">Most items near the average (log-normal)</option>
-          <option value="flat">Very variable (exponential)</option>
-        </select>
-      </Field>
+      <CurveEditor
+        label="Handle time"
+        unit="min"
+        curve={stepHandleTimeCurve(p)}
+        onChange={(curve) => {
+          setParam('handleTimeCurve', curve)
+          // Keep the average alongside, for the node card and older readers of the file.
+          setParam('meanHandleTime', safeCurveMean(curve))
+        }}
+      />
 
       <div className="pt-2 border-t border-gray-700 space-y-2">
         <div className="text-xs text-gray-400">Where finished work goes (%)</div>
