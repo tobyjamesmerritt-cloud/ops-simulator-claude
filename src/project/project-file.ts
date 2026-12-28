@@ -187,6 +187,17 @@ function shapeProblems(file: Json): string[] {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
+      const md = node.params.missingDocuments
+      if (md !== undefined) {
+        const mdAt = `${at}.missingDocuments`
+        if (type !== 'processor' || !isObject(md)) bad(mdAt, 'must be a step setting with shares, chases and curves')
+        else {
+          for (const key of ['sharePercent', 'replyPercent', 'chases']) number(md, key, mdAt)
+          curve(md.replyTimeCurve, `${mdAt}.replyTimeCurve`)
+          curve(md.chaseTimeCurve, `${mdAt}.chaseTimeCurve`)
+          if (md.unansweredTo !== undefined && !isText(md.unansweredTo)) bad(mdAt, 'needs unansweredTo as text')
+        }
+      }
     })
     list(map.connections, 'currentState.connections', (c, at) => {
       const end = (idKey: string, portKey: string, ports: typeof OUT_PORTS | typeof IN_PORTS, verb: string): void => {

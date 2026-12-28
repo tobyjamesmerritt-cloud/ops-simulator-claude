@@ -48,6 +48,21 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 
+### Missing documents (optional, on a `processor`)
+`missingDocuments`, when present, sends part of the step's finished work to wait for the customer (SIM-32).
+Absent means off. A new optional field, so not a breaking change.
+
+| Field | Meaning |
+|---|---|
+| `sharePercent` | Percent of all finished work that is missing documents, 0 to under 100. Taken first; the rest keeps the `igoRate` / `nigoRate` / `escalationRate` split. |
+| `replyTimeCurve` | Curve, in **days**: how long the customer takes to reply to a request or a chase. |
+| `replyPercent` | Chance (%) of a reply within each wait. |
+| `chases` | Chases at most after the first request (whole number). The work waits `chases + 1` times. |
+| `chaseTimeCurve` | Curve, in minutes: hands-on time of one chase, done by the step's people. |
+| `unansweredTo` | Node id of a step or end point for work that never gets a reply. `""` means where the step's in-good-order work goes. |
+
+Work that gets a reply comes back to the same step as rework.
+
 ## Future states
 Each has an `id`, a `name` and `changes`: a list of differences from the current state, each with a
 `kind`. It is not a copy of the map, so correcting a number in the current state carries through to

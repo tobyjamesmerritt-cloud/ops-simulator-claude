@@ -13,6 +13,14 @@ export const TIPS = {
   inGoodOrder: 'Share of finished work that is complete and correct. It leaves by the green dot.',
   notInGoodOrder: 'Share that is incomplete or wrong, such as a missing document. It leaves by the amber dot, often back to an earlier step.',
   escalated: 'Share that needs someone more senior or specialised. It leaves by the red dot.',
+  missingDocuments:
+    'Some finished work cannot go on until the customer sends documents. It waits for them, using none of your people, and someone here chases. When the documents arrive the work comes back here to be done again.',
+  missingShare: 'Of all the work finishing this step, the share that is missing documents. The rest is split as set above.',
+  replyTime: 'How long the customer takes to reply after a request or a chase, in days.',
+  replyChance: 'The chance the customer replies within each wait. If not, someone here chases and the wait starts again.',
+  chases: 'How many times someone chases after the first request. After the last one, the work moves on without the documents.',
+  chaseTime: 'Hands-on time for one chase, such as a call or an email. It is done by the people on this step.',
+  unansweredTo: 'Where work goes when the customer never replies. It moves on without the documents.',
   overload:
     'When to call this step overloaded. With 10, it is flagged once the work waiting reaches 10 times what arrives in a day.',
   shrinkage: 'Of the time you pay for, the part people are not available to work. 10% means about 54 minutes of a 9-hour day.',

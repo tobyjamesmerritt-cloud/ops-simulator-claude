@@ -1,4 +1,5 @@
 import type { CurveSpec } from '../simulation/des/curves'
+import type { MissingDocuments } from '../utils/missing-documents'
 
 export interface WorkflowNode {
   id: string
@@ -47,6 +48,8 @@ export interface ProcessorParams {
    * it replaces meanHandleTime + handleTimeDist, and meanHandleTime is kept as its average.
    */
   handleTimeCurve?: CurveSpec
+  /** Some finished work waits for the customer's documents and is chased (SIM-32). Off when absent. */
+  missingDocuments?: MissingDocuments
 }
 
 export interface InputParams {

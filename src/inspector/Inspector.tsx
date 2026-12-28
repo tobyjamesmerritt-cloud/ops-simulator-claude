@@ -8,6 +8,7 @@ import CurveEditor from './CurveEditor'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
+import { defaultMissingDocuments, unansweredShare, type MissingDocuments } from '../utils/missing-documents'
 
 interface InspectorProps {
   mode: 'build' | 'run'
@@ -122,6 +123,7 @@ export default function Inspector({ mode }: InspectorProps) {
               params={p}
               setParam={setParam}
               splits={stepSplits(workflow, node.id)}
+              targets={workflow.nodes.filter((n) => n.type === 'processor' || n.type === 'endpoint')}
               onSplit={() => setWorkflow(splitStep(useWorkflowStore.getState().workflow, node.id))}
               onJoin={() => setWorkflow(joinExits(useWorkflowStore.getState().workflow, node.id))}
             />
@@ -150,10 +152,11 @@ export default function Inspector({ mode }: InspectorProps) {
   )
 }
 
-function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
+function StepFields({ params: p, setParam, splits, targets, onSplit, onJoin }: {
   params: Record<string, unknown>
   setParam: (k: string, v: unknown) => void
   splits: boolean
+  targets: WorkflowNode[]
   onSplit: () => void
   onJoin: () => void
 }) {
@@ -199,6 +202,12 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
         </div>
       )}
 
+      <MissingDocumentsFields
+        value={p.missingDocuments as MissingDocuments | undefined}
+        targets={targets}
+        onChange={(v) => setParam('missingDocuments', v)}
+      />
+
       <NumberField
         label="Overload at backlog (× daily intake)"
         tip={TIPS.overload}
@@ -207,6 +216,54 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
         onChange={(v) => setParam('failThreshold', v)}
       />
     </>
+  )
+}
+
+/** SIM-32: part of the finished work waits for the customer's documents and is chased. */
+function MissingDocumentsFields({ value, targets, onChange }: {
+  value: MissingDocuments | undefined
+  targets: WorkflowNode[]
+  onChange: (v: MissingDocuments | undefined) => void
+}) {
+  const set = (change: Partial<MissingDocuments>): void => { if (value) onChange({ ...value, ...change }) }
+  const neverReplies = value ? unansweredShare(value) : NaN
+  return (
+    <div className="pt-2 border-t border-gray-700 space-y-2">
+      <div className="relative">
+        <label className="flex items-center gap-2 pr-5 text-xs text-gray-400">
+          <input
+            type="checkbox"
+            checked={value !== undefined}
+            onChange={(e) => onChange(e.target.checked ? defaultMissingDocuments() : undefined)}
+          />
+          Missing documents
+        </label>
+        <Tip text={TIPS.missingDocuments} className="absolute right-0 top-0" />
+      </div>
+      {value && (
+        <>
+          <p className="text-[11px] text-gray-500">Starts with default values. Change them to match your work.</p>
+          <NumberField label="Share of finished work (%)" tip={TIPS.missingShare} value={value.sharePercent} min={0} onChange={(v) => set({ sharePercent: v })} />
+          <CurveEditor label="Customer reply time" tip={TIPS.replyTime} unit="days" curve={value.replyTimeCurve} onChange={(c) => set({ replyTimeCurve: c })} />
+          <NumberField label="Chance of a reply each time (%)" tip={TIPS.replyChance} value={value.replyPercent} min={0} onChange={(v) => set({ replyPercent: v })} />
+          <NumberField label="Chases at most" tip={TIPS.chases} value={value.chases} step={1} min={0} onChange={(v) => set({ chases: v })} />
+          <CurveEditor label="Time per chase" tip={TIPS.chaseTime} unit="min" curve={value.chaseTimeCurve} onChange={(c) => set({ chaseTimeCurve: c })} />
+          <Field label="If the customer never replies, send to" tip={TIPS.unansweredTo}>
+            <select className={inputClass} value={value.unansweredTo} onChange={(e) => set({ unansweredTo: e.target.value })}>
+              <option value="">Where in-good-order work goes</option>
+              {targets.map((t) => (
+                <option key={t.id} value={t.id}>{t.label || t.id}</option>
+              ))}
+            </select>
+          </Field>
+          {Number.isFinite(neverReplies) && (
+            <p className="text-[11px] text-gray-500">
+              About {+(neverReplies * 100).toFixed(1)}% of this work never gets a reply.
+            </p>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 
