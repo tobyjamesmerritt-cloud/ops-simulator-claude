@@ -9,8 +9,9 @@ import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { rangeOf } from '../src/simulation/des/run-summary'
 import { toFlowElements } from '../src/canvas/flow-elements'
 import example from '../examples/reference-auto-pd.project.json'
+import simpleExample from '../examples/simple.project.json'
 import { currentWorkflow } from '../src/project/project'
-import { parseProject } from '../src/project/project-file'
+import { parseProject, projectNotices } from '../src/project/project-file'
 import { compileWorkflow } from '../src/utils/compile-workflow'
 
 const at = { x: 10, y: 20 }
@@ -97,5 +98,14 @@ describe('opened workflows are drawn as saved', () => {
     const { nodes: n, edges } = toFlowElements(w)
     expect(n).toHaveLength(w.nodes.length)
     expect(edges).toHaveLength(w.connections.length)
+  })
+
+  it('the simple example runs first time, with nothing to fix and no overloaded step (SIM-107)', async () => {
+    const project = parseProject(JSON.stringify(simpleExample))
+    expect(projectNotices(project)).toEqual([])
+    const outcome = await runWorkflow(currentWorkflow(project), {}, inThreadExecutor)
+    expect(outcome.warnings).toEqual([])
+    const view = buildResultsView(outcome)
+    expect(view.kind === 'done' && view.headline).toMatch(/No step was overloaded/)
   })
 })

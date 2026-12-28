@@ -36,6 +36,8 @@ const NODE_TYPES = {
 
 interface CanvasProps {
   mode: 'build' | 'run'
+  /** Opens the simple example, offered while the map is empty. */
+  onOpenExample: () => void
 }
 
 /**
@@ -43,7 +45,7 @@ interface CanvasProps {
  * measuring and dragging; this component copies workflow changes into it and copies
  * finished moves, deletions and new connections back to the store.
  */
-export default function Canvas({ mode }: CanvasProps) {
+export default function Canvas({ mode, onOpenExample }: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [connectError, setConnectError] = useState<string | null>(null)
@@ -239,8 +241,14 @@ export default function Canvas({ mode }: CanvasProps) {
         </div>
       )}
       {build && workflow.nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-gray-500">
-          Drag an Input, a Step and an End point from the left, then connect them.
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-gray-500">
+          <p>Drag an Input, a Step and an End point from the left, then connect them.</p>
+          <button
+            onClick={onOpenExample}
+            className="pointer-events-auto rounded bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700"
+          >
+            Open a simple example
+          </button>
         </div>
       )}
     </div>

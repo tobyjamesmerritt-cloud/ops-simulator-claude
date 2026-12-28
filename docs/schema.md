@@ -3,6 +3,7 @@
 One file holds one project: an operation, its teams, its work types, how it runs today and any
 future states (REQ-064). It is JSON text, saved as `<project name>.project.json`. The code is in
 `src/project/`. A complete example is `examples/reference-auto-pd.project.json`.
+`examples/simple.project.json` is the small one the app offers while the map is empty; its numbers are illustrative.
 
 ## Top level
 
