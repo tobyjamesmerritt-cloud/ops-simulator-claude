@@ -141,7 +141,7 @@ describe('an unfinished project opens, and says what is left', () => {
     const p = fullProject()
     const w = updateNode(currentWorkflow(p), 'triage', { params: { igoRate: 0.8 } })
     const reopened = parseProject(serializeProject(withCurrentWorkflow(p, w)))
-    expect(projectNotices(reopened).join()).toMatch(/"Triage": IGO \+ NIGO \+ escalate must total 100%/)
+    expect(projectNotices(reopened).join()).toMatch(/Step "Triage": the percentages .* add up to exactly 100%/)
   })
 
   it('work type shares that do not total 100%, and empty boxes', () => {

@@ -156,7 +156,7 @@ describe('workflow edits (SIM-44)', () => {
         next = ok(connect(extra.workflow, step, 'nigo', extra.id, 'claims'))
         next = ok(connect(next, step, 'escalate', extra.id, 'claims'))
         const errors = compileWorkflow(next).errors.map((e) => e.message)
-        expect(errors.filter((m) => m.includes('total 100%'))).toEqual([])
+        expect(errors.filter((m) => m.includes('add up to'))).toEqual([])
       }
     })
     it('converts back to the same percentage', () => {
@@ -165,13 +165,13 @@ describe('workflow edits (SIM-44)', () => {
     it('a total that is off is still reported', () => {
       const { w, step } = buildSimple()
       const next = updateNode(w, step, { params: { igoRate: percentToRate(90) } })
-      expect(compileWorkflow(next).errors.map((e) => e.message).join()).toMatch(/total 100%/)
+      expect(compileWorkflow(next).errors.map((e) => e.message).join()).toMatch(/must add up to exactly 100%/)
     })
   })
 
   it('a cleared number box is reported at run time, not guessed', () => {
     const { w, step } = buildSimple()
     const saved = reopen(updateNode(w, step, { params: { staffCount: NaN } }))
-    expect(compileWorkflow(saved).errors.map((e) => e.message).join()).toMatch(/staff count/)
+    expect(compileWorkflow(saved).errors.map((e) => e.message).join()).toMatch(/"People on the step"/)
   })
 })

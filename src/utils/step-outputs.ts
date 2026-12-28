@@ -1,0 +1,14 @@
+/**
+ * A step's three outputs. The dots on the map and the messages about them share these
+ * names, so that they always match. The inspector uses the same names.
+ */
+export const STEP_OUTPUTS = [
+  { id: 'igo', dot: 'green', name: 'In good order (IGO)', colour: '#22C55E', top: '25%' },
+  { id: 'nigo', dot: 'amber', name: 'Not in good order (NIGO)', colour: '#EAB308', top: '50%' },
+  { id: 'escalate', dot: 'red', name: 'Escalated', colour: '#EF4444', top: '75%' },
+] as const
+
+export type StepOutput = (typeof STEP_OUTPUTS)[number]
+
+/** For example: green dot, "In good order (IGO)". */
+export const describeOutput = (o: StepOutput): string => `${o.dot} dot, "${o.name}"`
