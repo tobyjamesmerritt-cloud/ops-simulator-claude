@@ -3,6 +3,13 @@ import type { ProcessorParams } from '../types'
 
 type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams }, 'processor'>
 
+/** The coloured dots, named with the same words as the inspector. */
+const OUTPUTS = [
+  { id: 'igo', top: '25%', colour: '#22C55E', name: 'In good order (IGO)' },
+  { id: 'nigo', top: '50%', colour: '#EAB308', name: 'Not in good order (NIGO)' },
+  { id: 'escalate', top: '75%', colour: '#EF4444', name: 'Escalated' },
+]
+
 export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNodeType>) {
   const p = data.params
   const rateSum = p ? p.igoRate + p.nigoRate + p.escalationRate : null
@@ -25,9 +32,11 @@ export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNod
         <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>
       )}
 
-      <Handle type="source" position={Position.Right} id="igo" style={{ top: '25%', background: '#22C55E' }} />
-      <Handle type="source" position={Position.Right} id="nigo" style={{ top: '50%', background: '#EAB308' }} />
-      <Handle type="source" position={Position.Right} id="escalate" style={{ top: '75%', background: '#EF4444' }} />
+      {OUTPUTS.map(({ id, top, colour, name }) => (
+        <Handle key={id} type="source" position={Position.Right} id={id} aria-label={name} style={{ top, background: colour }}>
+          <span className="dot-name" aria-hidden="true">{name}</span>
+        </Handle>
+      ))}
     </div>
   )
 }
