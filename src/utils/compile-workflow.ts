@@ -10,6 +10,8 @@
  *                without one, `meanHandleTime` minutes with the "flat"/"bell" shape.
  *                Finished work is split IGO / NIGO / escalate.
  *                NIGO back to a step is marked as rework.
+ *                Optional "Missing documents" (SIM-32): a share of finished work waits
+ *                for the customer, is chased, and comes back to the step as rework.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
  *
@@ -22,6 +24,7 @@ import { exponential, lognormal, type Sampler } from '../simulation/des/distribu
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
 import { STEP_OUTPUTS, describeOutput } from './step-outputs'
+import { chaseRounds, type MissingDocuments } from './missing-documents'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -35,6 +38,9 @@ export const MINUTES_PER_DAY = 1440
 export const BELL_HANDLE_TIME_CV = 0.5
 
 const SHARE_TOLERANCE = 1e-9
+
+/** Reply times are entered in days; the engine runs in minutes. */
+const inDays = (days: Sampler): Sampler => (rng) => days(rng) * MINUTES_PER_DAY
 
 /** Which ports each node type may use, and which node types may receive work. */
 const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
@@ -233,6 +239,21 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         routes.push(port === 'nigo' && toStep ? { to, share, rework: true } : { to, share })
       }
 
+      // Missing documents (SIM-32): taken first from all finished work; the rest keeps its split.
+      const md = p?.missingDocuments
+      if (md !== undefined && ok) {
+        const igoLine = lineFrom('igo')
+        const fallback = igoLine ? resolveTarget(igoLine.toNode, igoLine.id) : null
+        const route = missingDocumentsRoute(n.id, name, md, fallback, nodes, resolveTarget, err)
+        if (route === null) ok = false
+        else if (route.share > 0) {
+          const rest = (100 - route.share) / 100
+          const scaled = routes.map((r) => ({ ...r, share: r.share * rest })).filter((r) => r.share > 0)
+          routes.length = 0
+          routes.push(route, ...scaled)
+        }
+      }
+
       const multiplier = num(p, 'reworkMultiplier')
       if (multiplier !== undefined && multiplier !== 1) {
         warnings.push({ id: n.id, message: `"${name}": rework multiplier ${multiplier} is not used yet; rework takes the normal handle time` })
@@ -288,4 +309,71 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     }
   }
   return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent }
+}
+
+/**
+ * The engine route for a step's "Missing documents" setting: back to the step itself
+ * after the customer's reply, with a chase loop. Null (with errors reported) when a
+ * value is missing or out of range.
+ */
+function missingDocumentsRoute(
+  stepId: string,
+  name: string,
+  value: unknown,
+  fallback: string | null,
+  nodes: Map<string, WorkflowNode>,
+  resolveTarget: (nodeId: string, connId: string) => string | null,
+  err: (id: string, message: string) => void,
+): Route | null {
+  const bad = (message: string): null => { err(stepId, `Step "${name}", missing documents: ${message}`); return null }
+  if (typeof value !== 'object' || value === null) return bad('the setting is not readable. Turn it off and on again.')
+  const md = value as Partial<MissingDocuments>
+  let ok = true
+  const fail = (message: string): void => { bad(message); ok = false }
+  const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+  if (!(isNum(md.sharePercent) && md.sharePercent >= 0 && md.sharePercent < 100)) {
+    fail('"Share of finished work" must be a percentage from 0 to under 100. Work that comes back is checked again, so at 100% it would never get through.')
+  }
+  if (!(isNum(md.replyPercent) && md.replyPercent >= 0 && md.replyPercent <= 100)) {
+    fail('"Chance of a reply each time" must be a percentage from 0 to 100.')
+  }
+  if (!(isNum(md.chases) && Number.isInteger(md.chases) && md.chases >= 0)) {
+    fail('"Chases at most" must be a whole number, 0 or more.')
+  }
+  const curveOk = (curve: unknown, label: string): boolean => {
+    const issues = validateCurve(curve, label)
+    for (const i of issues) fail(`${i.path}: ${i.message}`)
+    return issues.length === 0
+  }
+  const replyOk = curveOk(md.replyTimeCurve, 'customer reply time')
+  const chaseOk = curveOk(md.chaseTimeCurve, 'time per chase')
+
+  let giveUpTo: string | null = null
+  const chosen = md.unansweredTo ?? ''
+  if (typeof chosen !== 'string') fail('choose where work goes when the customer never replies.')
+  else if (chosen === '') {
+    if (fallback === null) fail('choose where work goes when the customer never replies. The step has no in-good-order line to follow.')
+    else giveUpTo = fallback
+  } else {
+    const target = nodes.get(chosen)
+    if (!target || target.type === 'input') fail('the place chosen for work that never gets a reply is no longer on the map. Choose another.')
+    else giveUpTo = resolveTarget(chosen, stepId)
+    if (target && target.type !== 'input' && giveUpTo === null) ok = false
+  }
+
+  if (!ok || !replyOk || !chaseOk || giveUpTo === null) return null
+  return {
+    to: stepId,
+    share: md.sharePercent!,
+    rework: true,
+    wait: inDays(curveFromSpec(md.replyTimeCurve as CurveSpec, `${stepId}.missingDocuments.replyTimeCurve`)),
+    chase: {
+      by: stepId,
+      contact: curveFromSpec(md.chaseTimeCurve as CurveSpec, `${stepId}.missingDocuments.chaseTimeCurve`),
+      responsePercent: md.replyPercent!,
+      attempts: chaseRounds(md.chases!),
+      giveUpTo,
+    },
+  }
 }
