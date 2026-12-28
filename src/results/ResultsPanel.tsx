@@ -44,7 +44,7 @@ export default function ResultsPanel() {
 
       {view?.kind === 'invalid' && (
         <div>
-          <p className="text-red-400 font-medium mb-1">The workflow can’t run yet. Fix these first:</p>
+          <p className="text-red-400 font-medium mb-1">This map can’t run yet. To fix it:</p>
           <ul className="list-disc ml-5 text-red-300 space-y-0.5">
             {view.errors.map((e, i) => <li key={i}>{e}</li>)}
           </ul>
@@ -56,8 +56,8 @@ export default function ResultsPanel() {
           <p className="text-ink">{view.headline}</p>
           <p className="text-xs text-gray-400">{view.assumptions}</p>
           <div className="flex gap-6 flex-wrap text-xs">
-            {view.totals.map((t) => (
-              <div key={t.label}>
+            {view.totals.map((t, i) => (
+              <div key={i}>
                 <div className="text-gray-400">{t.label}</div>
                 <Cell c={t.value} />
               </div>
@@ -93,7 +93,7 @@ export default function ResultsPanel() {
 
       {view && view.warnings.length > 0 && (
         <details className="mt-2 text-xs text-yellow-300">
-          <summary className="cursor-pointer">{view.warnings.length} note(s) about the settings</summary>
+          <summary className="cursor-pointer">{view.warnings.length === 1 ? '1 note' : `${view.warnings.length} notes`} about the settings</summary>
           <ul className="list-disc ml-5 mt-1 space-y-0.5">
             {view.warnings.map((w, i) => <li key={i}>{w}</li>)}
           </ul>

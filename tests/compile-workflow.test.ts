@@ -91,28 +91,40 @@ describe('compile workflow: errors (nothing defaulted silently)', () => {
   )
 
   it('rejects an IGO / NIGO / escalate split that does not total 100%', () => {
-    expect(messages(base({ igoRate: 0.85, nigoRate: 0.1 }, [conn('a', 'nigo', 'a')]))).toMatch(/must total 100% \(got 95%\)/)
-    expect(messages(base({ igoRate: 1.2, nigoRate: -0.2 }, [conn('a', 'nigo', 'a')]))).toMatch(/between 0 and 1/)
+    expect(messages(base({ igoRate: 0.85, nigoRate: 0.1 }, [conn('a', 'nigo', 'a')]))).toMatch(/add up to 95%\. They must add up to exactly 100%/)
+    expect(messages(base({ igoRate: 1.2, nigoRate: -0.2 }, [conn('a', 'nigo', 'a')]))).toMatch(/"Not in good order \(NIGO\)" must be a percentage from 0 to 100/)
   })
 
   it('rejects a share that has no connection', () => {
-    expect(messages(base({ igoRate: 0.9, escalationRate: 0.1 }))).toMatch(/ESCALATE is 10% but not connected/)
+    expect(messages(base({ igoRate: 0.9, escalationRate: 0.1 }))).toMatch(/10% of its work leaves by the red dot, "Escalated", but that dot has no line/)
+  })
+
+  it('a line drawn from the wrong dot is one message that says how to fix it (SIM-106)', () => {
+    const r = compileWorkflow(wf(
+      [input('in', 30), step('Good', {}), end('done')],
+      [conn('in', 'claims', 'Good'), conn('Good', 'nigo', 'done')],
+    ))
+    expect(r.warnings).toEqual([])
+    expect(r.errors.map((e) => e.message)).toEqual([
+      'Step "Good": 100% of its work leaves by the green dot, "In good order (IGO)", but that dot has no line. ' +
+      'Its line starts at the amber dot, which gets 0%. Move the start of that line to the green dot, or change the step’s percentages.',
+    ])
   })
 
   it('rejects missing staff, handle time or shape instead of guessing', () => {
-    expect(messages(base({ staffCount: 0 }))).toMatch(/staff count/)
-    expect(messages(base({ staffCount: 2.5 }))).toMatch(/staff count/)
-    expect(messages(base({ meanHandleTime: undefined }))).toMatch(/mean handle time/)
+    expect(messages(base({ staffCount: 0 }))).toMatch(/"People on the step"/)
+    expect(messages(base({ staffCount: 2.5 }))).toMatch(/"People on the step"/)
+    expect(messages(base({ meanHandleTime: undefined }))).toMatch(/average handle time/)
     expect(messages(base({ handleTimeDist: 'spiky' }))).toMatch(/handle time shape/)
-    expect(messages(base({ failThreshold: 0 }))).toMatch(/fail threshold/)
+    expect(messages(base({ failThreshold: 0 }))).toMatch(/"Overload at backlog"/)
   })
 
   it('rejects bad inputs', () => {
     const w = base({})
     w.nodes[0].params = { demandRate: 0, demandUnit: 'week' }
-    expect(messages(w)).toMatch(/demand rate must be more than 0.*demand unit/)
+    expect(messages(w)).toMatch(/"Work arriving" must be more than 0.*demand unit/)
     expect(messages(wf([input('in', 5), end('done')], [conn('in', 'claims', 'done')]))).toMatch(/straight to an end point/)
-    expect(messages(wf([input('in', 5), step('a', {}), end('done')], [conn('a', 'igo', 'done')]))).toMatch(/not connected to anything/)
+    expect(messages(wf([input('in', 5), step('a', {}), end('done')], [conn('a', 'igo', 'done')]))).toMatch(/has no line/)
   })
 
   it('rejects connections of the wrong type', () => {
@@ -142,11 +154,11 @@ describe('compile workflow: errors (nothing defaulted silently)', () => {
     )
     const r = compileWorkflow(w)
     expect(r.model).toBeNull()
-    expect(r.errors.map((e) => e.message).join()).toMatch(/can never reach an exit/)
+    expect(r.errors.map((e) => e.message).join()).toMatch(/Step "a": its work can never finish/)
   })
 
   it('an empty canvas needs an input and an end point', () => {
-    expect(messages(wf([], []))).toMatch(/add at least one input.*add at least one end point/)
+    expect(messages(wf([], []))).toMatch(/Add an input.*Add an end point/)
   })
 
   it('warns about settings the engine does not use yet, and still compiles', () => {
@@ -156,7 +168,7 @@ describe('compile workflow: errors (nothing defaulted silently)', () => {
     expect(r.errors).toEqual([])
     const m = r.warnings.map((x) => x.message).join(' | ')
     expect(m).toMatch(/rework multiplier 1.5 is not used yet/)
-    expect(m).toMatch(/NIGO is connected but its rate is 0%/)
+    expect(m).toMatch(/amber dot, "Not in good order \(NIGO\)", has a line but gets 0%/)
     expect(m).toMatch(/demand profile "peaky" is not used yet/)
     expect(m).toMatch(/start time is not used yet/)
   })

@@ -21,6 +21,7 @@ import type { Connection, Workflow, WorkflowNode } from '../types'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
+import { STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -145,7 +146,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       labels[n.id] = name
       const rate = num(p, 'demandRate')
       const unit = p?.demandUnit
-      if (!(rate !== undefined && rate > 0)) err(n.id, `"${name}": demand rate must be more than 0`)
+      if (!(rate !== undefined && rate > 0)) err(n.id, `Input "${name}": "Work arriving" must be more than 0.`)
       if (unit !== 'hour' && unit !== 'day') err(n.id, `"${name}": demand unit must be "hour" or "day"`)
       if (p?.demandProfile !== undefined && p.demandProfile !== 'flat') {
         warnings.push({ id: n.id, message: `"${name}": demand profile "${String(p.demandProfile)}" is not used yet; arrivals are flat` })
@@ -154,9 +155,9 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         warnings.push({ id: n.id, message: `"${name}": start time is not used yet; arrivals start at time 0` })
       }
       const conn = outgoing.get(n.id)?.[0]
-      if (!conn) err(n.id, `"${name}" is not connected to anything`)
+      if (!conn) err(n.id, `Input "${name}" has no line. Drag from its blue dot to the step that receives the work.`)
       const to = conn ? resolveTarget(conn.toNode, conn.id) : null
-      if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `"${name}" sends work straight to an end point; connect it to a step`)
+      if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
       if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to) {
         const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
         sources.push({ id: n.id, interarrival: exponential(1 / perMinute), routes: [{ to, share: 100 }] })
@@ -170,15 +171,15 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       const curve = p?.handleTimeCurve
       let ok = true
       if (!(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
-        err(n.id, `"${name}": staff count must be a whole number of at least 1`); ok = false
+        err(n.id, `Step "${name}": "People on the step" must be a whole number, 1 or more.`); ok = false
       }
       if (curve !== undefined) {
         const issues = validateCurve(curve, 'handle time')
-        for (const i of issues) err(n.id, `"${name}": ${i.path}: ${i.message}`)
+        for (const i of issues) err(n.id, `Step "${name}": ${i.path}: ${i.message}`)
         if (issues.length) ok = false
-        else if (!(curveMean(curve as CurveSpec) > 0)) { err(n.id, `"${name}": average handle time must be more than 0 minutes`); ok = false }
+        else if (!(curveMean(curve as CurveSpec) > 0)) { err(n.id, `Step "${name}": the average handle time must be more than 0 minutes.`); ok = false }
       } else {
-        if (!(mean !== undefined && mean > 0)) { err(n.id, `"${name}": mean handle time must be more than 0 minutes`); ok = false }
+        if (!(mean !== undefined && mean > 0)) { err(n.id, `Step "${name}": the average handle time must be more than 0 minutes.`); ok = false }
         if (dist !== 'flat' && dist !== 'bell') { err(n.id, `"${name}": handle time shape must be "flat" or "bell"`); ok = false }
       }
 
@@ -189,28 +190,43 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         escalate: (num(p, 'escalationRate') ?? 0) * 100,
       }
       const total = shares.igo + shares.nigo + shares.escalate
-      for (const [port, share] of Object.entries(shares)) {
+      let sharesOk = true
+      for (const output of STEP_OUTPUTS) {
+        const share = shares[output.id]
         if (!(Number.isFinite(share) && share >= 0 && share <= 100)) {
-          err(n.id, `"${name}": ${port.toUpperCase()} rate must be between 0 and 1`); ok = false
+          err(n.id, `Step "${name}": "${output.name}" must be a percentage from 0 to 100.`); sharesOk = false
         }
       }
-      if (Math.abs(total - 100) > SHARE_TOLERANCE) {
-        err(n.id, `"${name}": IGO + NIGO + escalate must total 100% (got ${+total.toFixed(6)}%)`); ok = false
+      if (sharesOk && Math.abs(total - 100) > SHARE_TOLERANCE) {
+        err(n.id, `Step "${name}": the percentages under "Where finished work goes" add up to ${+total.toFixed(6)}%. They must add up to exactly 100%.`)
+        sharesOk = false
       }
+      if (!sharesOk) ok = false
 
       const routes: Route[] = []
       const conns = outgoing.get(n.id) ?? []
-      for (const port of ['igo', 'nigo', 'escalate'] as const) {
-        const conn = conns.find((c) => c.fromPort === port)
+      const lineFrom = (port: Connection['fromPort']): Connection | undefined => conns.find((c) => c.fromPort === port)
+      const withoutLine = STEP_OUTPUTS.filter((o) => shares[o.id] > 0 && !lineFrom(o.id))
+      const unusedLines = STEP_OUTPUTS.filter((o) => shares[o.id] === 0 && lineFrom(o.id))
+      // One output short of a line and one line without work is a single mistake: the line
+      // starts at the wrong dot. Say so once.
+      const wrongDot = withoutLine.length === 1 && unusedLines.length === 1
+      for (const o of withoutLine) {
+        const problem = `Step "${name}": ${+shares[o.id].toFixed(6)}% of its work leaves by the ${describeOutput(o)}, but that dot has no line.`
+        err(n.id, wrongDot
+          ? `${problem} Its line starts at the ${unusedLines[0].dot} dot, which gets 0%. Move the start of that line to the ${o.dot} dot, or change the step’s percentages.`
+          : `${problem} Drag a line from it to where that work goes next.`)
+        ok = false
+      }
+      if (!wrongDot) {
+        for (const o of unusedLines) {
+          warnings.push({ id: lineFrom(o.id)!.id, message: `Step "${name}": the ${describeOutput(o)}, has a line but gets 0% of the work, so nothing goes down it.` })
+        }
+      }
+      for (const { id: port } of STEP_OUTPUTS) {
+        const conn = lineFrom(port)
         const share = shares[port]
-        if (!conn) {
-          if (share > 0) { err(n.id, `"${name}": ${port.toUpperCase()} is ${+share.toFixed(6)}% but not connected`); ok = false }
-          continue
-        }
-        if (share === 0) {
-          warnings.push({ id: conn.id, message: `"${name}": ${port.toUpperCase()} is connected but its rate is 0%, so no work uses it` })
-          continue
-        }
+        if (!conn || !(share > 0)) continue
         const to = resolveTarget(conn.toNode, conn.id)
         if (!to) { ok = false; continue }
         const toStep = nodes.get(to)?.type === 'processor'
@@ -224,7 +240,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       const fail = num(p, 'failThreshold')
       if (fail !== undefined) {
         if (fail > 0) overloadMultiple[n.id] = fail
-        else err(n.id, `"${name}": fail threshold must be more than 0`)
+        else err(n.id, `Step "${name}": "Overload at backlog" must be more than 0.`)
       }
       if (ok) {
         const service: Sampler = curve !== undefined
@@ -235,8 +251,8 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     }
   }
 
-  if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'add at least one input')
-  if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'add at least one end point')
+  if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'Add an input, so that work arrives.')
+  if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'Add an end point, so that work can finish.')
 
   const shrinkagePercent = shrinkagePercentOf(workflow.settings ?? ({} as Workflow['settings']))
   const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
@@ -250,6 +266,11 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     for (const issue of validateNetwork(model)) {
       const m = /^(sources|steps|exits)\[(\d+)\]/.exec(issue.path)
       const id = m ? (m[1] === 'sources' ? sources : m[1] === 'steps' ? steps : exits.map((e) => ({ id: e })))[+m[2]]?.id ?? '' : ''
+      const step = /can never reach an exit$/.test(issue.message) ? labels[id] : undefined
+      if (step !== undefined) {
+        err(id, `Step "${step}": its work can never finish. Follow its lines and make sure at least one route leads to an end point.`)
+        continue
+      }
       const text = issue.message.replace(/"([^"]+)"/g, (_, x: string) => `"${labels[x] ?? x}"`)
       err(id, text)
     }
