@@ -1,7 +1,7 @@
 /**
  * Compiles the canvas workflow (input, processor, junction and endpoint nodes joined
- * by typed connections) into the discrete-event engine's NetworkModel, so the Run
- * button can use the new engine instead of the tick engine.
+ * by typed connections) into the discrete-event engine's NetworkModel, which
+ * is what the Run button runs.
  *
  * Mapping:
  * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day.

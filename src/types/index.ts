@@ -1,11 +1,5 @@
 import type { CurveSpec } from '../simulation/des/curves'
 
-export interface Token {
-  id: string
-  createdTick: number
-  state: 'queued' | 'processing' | 'complete' | 'failed'
-}
-
 export interface WorkflowNode {
   id: string
   type: 'input' | 'processor' | 'junction' | 'endpoint'
@@ -38,15 +32,6 @@ export interface Workflow {
   }
 }
 
-export interface EventLogEntry {
-  tokenId: string
-  event: 'created' | 'routed' | 'processed' | 'failed' | 'completed'
-  nodeId: string
-  tick: number
-  timestamp: number
-  queueDepth: number
-}
-
 export interface ProcessorParams {
   staffCount: number
   ratePerStaff: number
@@ -70,7 +55,3 @@ export interface InputParams {
   demandProfile: 'flat'
   startTime: number
 }
-
-export type NodeQueueDepth = Record<string, number>
-export type NodeFailState = Record<string, boolean>
-export type SimulationStatus = 'idle' | 'preparing' | 'running' | 'paused' | 'complete' | 'failed'
