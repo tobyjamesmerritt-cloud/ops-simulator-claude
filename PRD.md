@@ -1,68 +1,85 @@
 # Ops Simulator — Engineering Requirements
 
-Version 2.0 · 2026-11-09 · Supersedes the Godot-era PRD (v1, archived in git history).
+Version 3.0 · 2026-12-28 · Matches Requirements v1.0 (agreed 2026-12-20, updated 2026-12-28).
+Supersedes version 2.0, which described the dropped December 31, 2026 prototype.
 
-Product scope, audience and roadmap live in Confluence (space SIM). This document
-covers what engineers need to build the prototype correctly. Where the two disagree,
-raise it with the Product Owner.
+What the product must do, and how each requirement is accepted, lives in Confluence:
+[Requirements (main)](https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/4882456).
+This document covers what engineers need to build it correctly. If the two disagree,
+Requirements (main) wins; raise it with the Product Owner. Words are defined in the
+[Glossary](https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/4784146).
 
-## 1. Prototype goal (target 2026-12-31)
-Answer, credibly and in plain language:
-- How many people do I need tomorrow, and by hour?
-- What happens to my backlog and customers if I lose a person?
-- What does realistic shrinkage do to my staffing?
+## 1. Target: the May 2027 demo
+First live demo to other professionals, Auto claims only (REQ-028, REQ-051). One project must answer:
+- What does a process change do to the customer, the employee and the business? (priority, REQ-001)
+- How many people does each team need to hit its target?
+
+The demo uses [Reference Scenario v1.0](https://tobyjamesmerritt.atlassian.net/wiki/spaces/SIM/pages/5373955).
+Its hand check says roughly what the simulator should show. A result far from it means something is wrong.
 
 ## 2. Domain model
-| Concept | Meaning |
-|---|---|
-| Persona | An actor. **Demand** Personas create work (clients, third parties). **Capacity** Personas do work (employees, later automation). One visual concept, two engine roles. |
-| Connector | A channel carrying work between Personas (phone, email, web form) with a share of demand. |
-| Work type | A unit of work with handle time, quality outcomes and routing. |
-| Work step | Where a capacity Persona performs a work type. Holds an implicit queue. |
-| Queue order | Oldest first (default), Rework first, By priority. |
-| Routing | Percent split (channel mix; IGO / NIGO / escalate, must total 100%), By work type, To least busy. |
-| Staffing mode | **Generic** — headcount with speed and quality variability. **Detailed** — named people with calendars. Same engine. |
-| Shift template | Named shift (e.g. 09:00–17:00) with a headcount per shift. |
-| Shrinkage | Paid time not available for work. Planned (vacation, training, meetings, breaks) and unplanned (sickness). Built from components; never zero by default. |
-| Calendar | Real dates. World clock runs 24/7; each Persona has its own working calendar. |
-| Case | A work item with a lifecycle: stages, touch time, external waits that use no staff, diary follow-ups. |
+| Concept | Meaning | In the code today |
+|---|---|---|
+| Project | One saved file: one operation, its current state and its future states. | `Workflow` (current state only, until SIM-50) |
+| Map | The value stream map. Level 1 shows stages, Level 2 shows steps. | One level: `nodes` and `connections` |
+| Current state / future state | The operation today / the current state with changes applied. | Current state only |
+| Stage | A Level 1 box that groups steps. For viewing only; it never changes results. | Not built |
+| Step | Where a team does work. Holds a queue. | Node type `processor` |
+| Input, end point | Where work arrives and leaves. | Node types `input`, `endpoint` |
+| Outside job | Work done by another party, with its own duration and pending reason. Uses none of our staff. | External waits in the engine; not on the map |
+| Work type | A kind of work with its own times and routes. | Not built |
+| Team | Headcount, shift pattern and shrinkage. No named people (REQ-012). | A people number on each step |
+| Shrinkage | Paid time not available for work, planned and unplanned. Never zero by default. | One percentage per project; per step in the engine |
+| Routing | Percent split out of a step (IGO / NIGO / escalate). Must total exactly 100%. | On each step |
+| Touches, touch time, lead time | Times someone works on it, hands-on time, request to close. Reported separately (REQ-038). | Partly: see the run summary |
+
+The engine's own word for one unit of work is "work item". It is not used on screen.
 
 ## 3. Simulation engine (src/simulation)
 - Discrete-event simulation: a future-event list processes events in time order.
-- Seeded pseudo-random generator; runs are reproducible.
-- Arrivals: daily volume × hourly profile (presets plus custom), randomised (Poisson process by default).
-- Handle times: entered in plain language ("usually 10, easy 5, hard 30") and mapped to a right-skewed distribution (log-normal or triangular).
-- Quality: a NIGO rate per step generates rework; rework may be prioritised.
-- Two work patterns: transactional (minutes, single touch) and case lifecycle (days to months).
-- Starting state: an initial open inventory, by stage and age.
-- Overload rule: a step is flagged overloaded when its backlog reaches N × its daily intake (default N = 10, configurable).
-- Replications: default 30; results are reported as ranges (e.g. P10 / P50 / P90).
-- Staffing recommendation: search the minimum staff per hour that meets a target (prototype: simple search; may report "short by about N at hour H").
-- Performance target: one simulated year of a 50-person shop × 30 replications in under 10 seconds on a mid-range laptop. Run the engine in a Web Worker so the UI stays responsive.
-- Event log: a compact in-memory structure per run, summarised into metrics. The full log is optional (debug or export). No disk writes; browsers do not allow them.
+- Seeded pseudo-random generator. Same seed and same model give identical results.
+- Generic: no claims logic, defaults or names in the engine.
+- Arrivals: random (Poisson) around a volume, shaped by hour, weekday and month (REQ-046).
+- Times and rates: any curve from the curve library, or the user's own.
+- Quality: work that is not in good order creates rework.
+- Two work patterns on one map: contact-centre work (minutes, one touch) and case work (days to months, few touches, long outside waits).
+- Starting state: open work already in progress, by step and age.
+- Overload rule: a step is flagged when its backlog reaches N × its daily intake (default N = 10, configurable).
+- Repeats: default 30. Results are ranges (P10 / P50 / P90).
+- Performance target: one simulated year of a 50-person operation × 30 repeats in under 10 seconds on a mid-range laptop. Runs use Web Workers so the screen stays responsive. See `docs/performance.md`.
+- Comparisons use the same seeds for every state, so a difference comes from the change and not from luck.
 
-## 4. Results — three views from one event log
-| View | Prototype metrics (minimum) |
+## 4. Results
+Every headline number is a range (REQ-039) and leads back to the inputs behind it (REQ-011).
+
+| Lens | May 2027 measures |
 |---|---|
-| Customer | End-to-end time per named journey vs target; % within target; worst 10% |
-| Employee | Utilisation by team and hour; overload hours; effective vs rostered headcount (shrinkage) |
-| Business | End-of-period backlog or inventory with ageing; throughput; staff needed vs actual by hour |
+| Customer | Lead time, quality pass rate, first-contact resolution, FNOL service level, speed of answer and abandonment |
+| Employee | How busy each team is, touches and touch time, hours of each waste type |
+| Business | Cost (salary, benefits, outside vendor), staff needed, open work (WIP) |
 
-Headline answer above the charts, e.g. "Add 2 people 10:00–14:00: within target 62% → 91%; utilisation 97% → 84%."
+- Four waste types, measured from the simulation: Waiting, Rework, Hand-offs, Extra steps (REQ-032).
+- Every wait names who it is waiting on, from a configurable list (REQ-042).
+- The read-out is an in-app presentation: diagrams first, then drill-ins (REQ-030, REQ-034).
 
-## 5. Data model
-- Workflow JSON with a `schemaVersion` field. The prototype schema is finalised in SIM-16 and documented in `docs/schema.md`.
-- Validation on load: types, required fields, routing totals, connection validity.
-- Scenario save and load to a local file; CSV and JSON export of results.
+## 5. Data
+- One saved file holds a whole project (REQ-064). The format is versioned; a breaking change bumps the version and ships a migration.
+- Files are checked when opened. A bad file is refused with a message that says what is wrong.
+- Local files only, and the app runs with the network off once loaded (REQ-061). Storage goes behind one interface, so a cloud option can be added later (REQ-062).
+- A standard CSV folder is the import format for May (REQ-060).
 
-## 6. AI Model Builder (SIM-12)
-- Bring-your-own-key (Gemini first) behind a provider adapter; direct browser calls; no server.
-- Flow: text interview → draft workflow JSON → assumption review screen (every AI-supplied value visible and editable) → load.
-- The simulator works fully without AI. Show a notice to use demo or synthetic data only.
+## 6. Configurable by default
+Almost every variable is configurable by the user (PO, 2026-12-28). A guess is fine as a default when it is
+marked as a default and can be edited. Users enter their own values first; where one is unknown, the default
+applies (case work: 1 touch, 1.5 hours of touch time, 2 weeks lead time) and a warning shows while any default
+is in use (REQ-065).
 
 ## 7. Quality bar
-- Validation suite (SIM-17): M/M/1 and M/M/c wait and utilisation within tolerance; Little's Law; conservation (arrived = waiting + in service + completed); determinism per seed; calendar edge cases.
-- CI (SIM-15): typecheck, lint, test and build on every PR.
+- Validation suite, green on every merge (REQ-080): queueing theory, Little's Law, conservation (arrived = waiting + in service + completed), same seed gives same result, calendar edge cases. See `docs/validation.md`.
+- CI on every pull request: typecheck, lint, test and build.
+- The PO signs off that the current state looks like a real claims operation before anyone else sees it (REQ-081).
 
-## 8. Out of prototype scope
-Named skills and pools, multi-site, holidays beyond basic calendar, scenario branching, forecasting, actual-data import, accuracy tracking, initiatives, workforce lifecycle, budgeting, cloud and multi-user, mobile, isometric mode. See Jira labels post-prototype, v2 and future.
+## 8. Not in the May 2027 demo
+Requirements (main) gives a release for every requirement. The main ones to leave alone for now:
+- Later 2027: suggested fixes, year horizon, configurable display names, onboarding tips, history list and restore, overhead and licence costs, FNOL overflow to the vendor, stand-alone contact centres.
+- Backlog: AI interview, PowerPoint export, animation, customer sentiment, cloud, HR module, litigation, other claim types, BigQuery and Excel.
