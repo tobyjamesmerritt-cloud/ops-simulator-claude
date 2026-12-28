@@ -78,3 +78,22 @@ html, body, #root {
 
 /* Connection lines: dark enough to follow in either mode. */
 .react-flow { --xy-edge-stroke: rgb(var(--gray-500)); }
+
+/*
+ * Connection dots. The dot is drawn at 10px (React Flow's default is 6px), and an unseen
+ * area around it also takes the click. Its height stays under the gap between a step's
+ * three outputs, so neighbouring dots never compete for the same click.
+ */
+.react-flow .react-flow__handle {
+  width: 10px;
+  height: 10px;
+}
+.react-flow .react-flow__handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+}
