@@ -20,15 +20,15 @@ Its hand check says roughly what the simulator should show. A result far from it
 ## 2. Domain model
 | Concept | Meaning | In the code today |
 |---|---|---|
-| Project | One saved file: one operation, its current state and its future states. | `Workflow` (current state only, until SIM-50) |
+| Project | One saved file: one operation, its current state and its future states. | `Project` in `src/project/`; file format in `docs/schema.md` |
 | Map | The value stream map. Level 1 shows stages, Level 2 shows steps. | One level: `nodes` and `connections` |
-| Current state / future state | The operation today / the current state with changes applied. | Current state only |
+| Current state / future state | The operation today / the current state with changes applied. | Both have a place in the file; no screen for future states yet |
 | Stage | A Level 1 box that groups steps. For viewing only; it never changes results. | Not built |
 | Step | Where a team does work. Holds a queue. | Node type `processor` |
 | Input, end point | Where work arrives and leaves. | Node types `input`, `endpoint` |
 | Outside job | Work done by another party, with its own duration and pending reason. Uses none of our staff. | External waits in the engine; not on the map |
-| Work type | A kind of work with its own times and routes. | Not built |
-| Team | Headcount, shift pattern and shrinkage. No named people (REQ-012). | A people number on each step |
+| Work type | A kind of work with its own times and routes. | A place in the file; no screen, and runs do not use it yet |
+| Team | Headcount, shift pattern and shrinkage. No named people (REQ-012). | A place in the file; runs still use a people number on each step |
 | Shrinkage | Paid time not available for work, planned and unplanned. Never zero by default. | One percentage per project; per step in the engine |
 | Routing | Percent split out of a step (IGO / NIGO / escalate). Must total exactly 100%. | On each step |
 | Touches, touch time, lead time | Times someone works on it, hands-on time, request to close. Reported separately (REQ-038). | Partly: see the run summary |
