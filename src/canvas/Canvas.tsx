@@ -21,6 +21,7 @@ import ProcessorNode from '../nodes/ProcessorNode'
 import JunctionNode from '../nodes/JunctionNode'
 import EndpointNode from '../nodes/EndpointNode'
 import { useWorkflowStore } from '../store/workflowStore'
+import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import { addNode, connect, moveNode, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
@@ -48,6 +49,7 @@ export default function Canvas({ mode }: CanvasProps) {
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
   const workflow = useWorkflowStore((s) => s.workflow)
   const loadRevision = useWorkflowStore((s) => s.loadRevision)
+  const theme = useThemeStore((s) => s.theme)
   const { screenToFlowPosition, fitView } = useReactFlow()
   const lastLoad = useRef(loadRevision)
 
@@ -165,12 +167,12 @@ export default function Canvas({ mode }: CanvasProps) {
         nodesConnectable={build}
         elementsSelectable
         deleteKeyCode={build ? ['Backspace', 'Delete'] : null}
-        colorMode="dark"
+        colorMode={theme}
         maxZoom={1.5}
       >
-        <Background variant={BackgroundVariant.Dots} color="#374151" />
+        <Background variant={BackgroundVariant.Dots} color="rgb(var(--gray-600))" />
         <Controls />
-        <MiniMap nodeColor="#4B5563" maskColor="rgba(17,24,39,0.8)" />
+        <MiniMap nodeColor="rgb(var(--gray-500))" maskColor="rgb(var(--gray-700) / 0.6)" />
       </ReactFlow>
       {connectError && (
         <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded bg-red-900/90 px-3 py-1 text-xs text-red-100">
