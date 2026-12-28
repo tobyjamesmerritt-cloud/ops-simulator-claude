@@ -1,0 +1,251 @@
+/**
+ * Project file: turns a project into text and back (REQ-064). Format: docs/schema.md.
+ *
+ * Opening a file has three steps: read the JSON, bring an older version up to date, then
+ * check the shape. Two kinds of problem are kept apart on purpose:
+ * - A file with the wrong shape (a missing part, text where a number belongs, a connection
+ *   to a step that is not there) is refused, with a message that says what is wrong.
+ * - A project that is only unfinished (an empty box, a split that totals 90%) opens, because
+ *   people save half-done work. `projectNotices` lists what is left, and Run stays blocked.
+ *
+ * No browser code here: where the text is kept is the storage's job (storage.ts).
+ */
+import { IN_PORTS, OUT_PORTS } from '../canvas/workflow-edit'
+import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
+import { CURVE_LIBRARY, validateCurve } from '../simulation/des/curves'
+import type { WorkflowNode } from '../types'
+import { compileWorkflow } from '../utils/compile-workflow'
+import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
+import { currentWorkflow, DEFAULT_PROJECT_NAME, type Project } from './project'
+
+export const PROJECT_FILE_FORMAT = 'ops-simulator-project'
+/** Goes up by one for each breaking change, together with a step in MIGRATIONS. */
+export const PROJECT_SCHEMA_VERSION = 2
+
+/** The file cannot be opened. The message is written for the user. */
+export class ProjectFileError extends Error {
+  readonly problems: readonly string[]
+  constructor(problems: readonly string[]) {
+    const shown = problems.slice(0, 3).join('; ')
+    const more = problems.length > 3 ? `; and ${problems.length - 3} more` : ''
+    super(shown + more)
+    this.name = 'ProjectFileError'
+    this.problems = problems
+  }
+}
+
+type Json = Record<string, unknown>
+
+const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+export function serializeProject(project: Project): string {
+  return JSON.stringify({ format: PROJECT_FILE_FORMAT, schemaVersion: PROJECT_SCHEMA_VERSION, ...project }, null, 2)
+}
+
+/**
+ * Reads a project from a file's text, or throws a ProjectFileError.
+ * `fallbackName` names a project whose file has no name (version 1.0 files).
+ */
+export function parseProject(text: string, fallbackName = DEFAULT_PROJECT_NAME): Project {
+  let raw: unknown
+  try {
+    // An empty number box is NaN in the app, and JSON writes NaN as null. Turning it back
+    // makes a reopened project identical to the saved one.
+    raw = JSON.parse(text, (_key, value: unknown) => (value === null ? NaN : value))
+  } catch {
+    throw new ProjectFileError(['it is not a project file (the text is not valid JSON)'])
+  }
+  if (!isObject(raw)) throw new ProjectFileError(['it is not a project file'])
+
+  let file = raw
+  for (let version = versionOf(file); version < PROJECT_SCHEMA_VERSION; version++) {
+    file = MIGRATIONS[version](file, fallbackName)
+  }
+  const problems = shapeProblems(file)
+  if (problems.length) throw new ProjectFileError(problems)
+
+  const { format: _format, schemaVersion: _schemaVersion, ...project } = file
+  return project as unknown as Project
+}
+
+function versionOf(file: Json): number {
+  if (file.format === undefined && file.schemaVersion === undefined) {
+    // Version 1.0 files have no format name, only `version` and the map at the top level.
+    if (file.version === '1.0') return 1
+    if (file.version !== undefined) throw new ProjectFileError([`file version "${String(file.version)}" is not known`])
+    throw new ProjectFileError(['it is not a project file (no format or version)'])
+  }
+  if (file.format !== PROJECT_FILE_FORMAT) throw new ProjectFileError([`it is not a project file (format is "${String(file.format)}")`])
+  const v = file.schemaVersion
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 2) throw new ProjectFileError([`file version "${String(v)}" is not known`])
+  if (v > PROJECT_SCHEMA_VERSION) {
+    throw new ProjectFileError([`it was saved by a newer version of the app (file version ${v}; this app reads up to ${PROJECT_SCHEMA_VERSION})`])
+  }
+  return v
+}
+
+/** MIGRATIONS[n] turns a version n file into version n + 1. Never edit one that has shipped. */
+const MIGRATIONS: Record<number, (file: Json, fallbackName: string) => Json> = {
+  1: (file, fallbackName) => ({
+    format: PROJECT_FILE_FORMAT,
+    schemaVersion: 2,
+    name: fallbackName,
+    teams: [],
+    workTypes: [],
+    currentState: { nodes: file.nodes, connections: file.connections },
+    futureStates: [],
+    settings: file.settings,
+  }),
+}
+
+const NODE_WORDS: Record<WorkflowNode['type'], string> = { input: 'input', processor: 'step', junction: 'junction', endpoint: 'end point' }
+const NUMBER_PARAMS: Record<WorkflowNode['type'], readonly string[]> = {
+  input: ['demandRate', 'startTime'],
+  processor: [
+    'staffCount', 'ratePerStaff', 'meanHandleTime', 'igoRate', 'nigoRate', 'escalationRate', 'reworkMultiplier', 'failThreshold',
+  ],
+  junction: [],
+  endpoint: [],
+}
+
+/** Everything that makes the file unusable. NaN passes as a number: it is an empty box. */
+function shapeProblems(file: Json): string[] {
+  const out: string[] = []
+  const bad = (where: string, message: string): void => { out.push(`${where} ${message}`) }
+  const isText = (v: unknown): v is string => typeof v === 'string'
+  const isNumber = (v: unknown): v is number => typeof v === 'number'
+  const known = (table: object, key: unknown): boolean => isText(key) && Object.prototype.hasOwnProperty.call(table, key)
+
+  /** Calls `check` for each entry that is an object with an id of its own. */
+  const list = (value: unknown, where: string, check: (item: Json, at: string) => void): Set<string> => {
+    const ids = new Set<string>()
+    if (!Array.isArray(value)) { bad(where, 'must be a list'); return ids }
+    value.forEach((item: unknown, i) => {
+      const at = `${where}[${i + 1}]`
+      if (!isObject(item)) { bad(at, 'must be an object'); return }
+      if (!isText(item.id) || item.id === '') { bad(at, 'has no id'); return }
+      if (ids.has(item.id)) bad(at, `repeats the id "${item.id}"`)
+      ids.add(item.id)
+      check(item, at)
+    })
+    return ids
+  }
+  const text = (item: Json, key: string, at: string): void => { if (!isText(item[key])) bad(at, `needs a ${key} (text)`) }
+  const number = (item: Json, key: string, at: string): void => { if (!isNumber(item[key])) bad(at, `needs ${key} as a number`) }
+  const curve = (value: unknown, at: string): void => {
+    const info = isObject(value) ? CURVE_LIBRARY.find((c) => c.type === value.type) : undefined
+    if (!isObject(value) || !info) { bad(at, 'must be a curve of a known type'); return }
+    if (info.type === 'histogram') {
+      const ok = Array.isArray(value.bins) && value.bins.length > 0 &&
+        value.bins.every((b: unknown) => isObject(b) && isNumber(b.from) && isNumber(b.to) && isNumber(b.share))
+      if (!ok) bad(at, 'needs bins, each with from, to and share as numbers')
+    } else {
+      for (const p of info.params) number(value, p, at)
+    }
+  }
+
+  text(file, 'name', 'the project')
+
+  list(file.teams, 'teams', (team, at) => {
+    text(team, 'name', at)
+    number(team, 'headcount', at)
+    number(team, 'shrinkagePercent', at)
+    if (!Array.isArray(team.shifts)) { bad(at, 'needs a list of shifts'); return }
+    team.shifts.forEach((s: unknown, i) => {
+      const where = `${at}.shifts[${i + 1}]`
+      if (!isObject(s)) { bad(where, 'must be an object'); return }
+      if (!Array.isArray(s.days) || !s.days.every((d) => WEEKDAYS.includes(d as Weekday))) bad(where, `needs days from ${WEEKDAYS.join(', ')}`)
+      const start = isText(s.start) ? parseClock(s.start) : undefined
+      const end = isText(s.end) ? parseClock(s.end) : undefined
+      if (start === undefined || end === undefined || s.start === '24:00' || start === end) {
+        bad(where, 'needs a start and a different end as "HH:MM"')
+      }
+    })
+  })
+
+  list(file.workTypes, 'workTypes', (type, at) => {
+    text(type, 'name', at)
+    number(type, 'sharePercent', at)
+    number(type, 'touches', at)
+    curve(type.touchTime, `${at}.touchTime`)
+  })
+
+  const map = file.currentState
+  if (!isObject(map)) bad('currentState', 'must be an object with nodes and connections')
+  else {
+    const nodeTypes = new Map<string, WorkflowNode['type']>()
+    const nodeIds = list(map.nodes, 'currentState.nodes', (node, at) => {
+      text(node, 'label', at)
+      const p = node.position
+      if (!isObject(p) || !Number.isFinite(p.x) || !Number.isFinite(p.y)) bad(at, 'needs a position with x and y')
+      if (!known(OUT_PORTS, node.type)) { bad(at, `has an unknown type "${String(node.type)}"`); return }
+      const type = node.type as WorkflowNode['type']
+      nodeTypes.set(node.id as string, type)
+      if (node.params === undefined) return
+      if (!isObject(node.params)) { bad(at, 'has params that are not an object'); return }
+      for (const key of NUMBER_PARAMS[type]) {
+        if (node.params[key] !== undefined) number(node.params, key, at)
+      }
+      if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
+    })
+    list(map.connections, 'currentState.connections', (c, at) => {
+      const end = (idKey: string, portKey: string, ports: typeof OUT_PORTS | typeof IN_PORTS, verb: string): void => {
+        const id = c[idKey]
+        if (!isText(id) || !nodeIds.has(id)) { bad(at, `${verb} "${String(id)}", which is not on the map`); return }
+        const type = nodeTypes.get(id)
+        if (type && !(ports[type] as readonly unknown[]).includes(c[portKey])) {
+          bad(at, `${verb} "${id}" by "${String(c[portKey])}", which ${/^[aeiou]/.test(NODE_WORDS[type]) ? 'an' : 'a'} ${NODE_WORDS[type]} does not have`)
+        }
+      }
+      end('fromNode', 'fromPort', OUT_PORTS, 'leaves')
+      end('toNode', 'toPort', IN_PORTS, 'goes to')
+    })
+  }
+
+  list(file.futureStates, 'futureStates', (state, at) => {
+    text(state, 'name', at)
+    if (!Array.isArray(state.changes) || !state.changes.every((c: unknown) => isObject(c) && isText(c.kind))) {
+      bad(at, 'needs a list of changes, each with a kind')
+    }
+  })
+
+  const s = file.settings
+  if (!isObject(s)) bad('settings', 'must be an object')
+  else {
+    if (!['minute', 'hour', 'day'].includes(s.granularity as string)) bad('settings', 'needs granularity as minute, hour or day')
+    if (!(isNumber(s.runDuration) && Number.isFinite(s.runDuration) && s.runDuration > 0)) bad('settings', 'needs runDuration as a number above 0')
+    number(s, 'speed', 'settings')
+    if (s.shrinkagePercent !== undefined) number(s, 'shrinkagePercent', 'settings')
+  }
+  return out
+}
+
+/**
+ * What is unfinished or not used yet in a project that opened. Shown after Open, so that
+ * routing totals and other values are checked on load (hard constraint 5), not only at Run.
+ */
+export function projectNotices(project: Project): string[] {
+  const out: string[] = []
+  const { nodes } = project.currentState
+  // A new, empty map is not a mistake.
+  if (nodes.length > 0) out.push(...compileWorkflow(currentWorkflow(project)).errors.map((e) => e.message))
+
+  for (const t of project.teams) {
+    if (!(Number.isInteger(t.headcount) && t.headcount >= 0)) out.push(`team "${t.name}": headcount must be a whole number, 0 or more`)
+    const issue = shrinkagePercentIssue(t.shrinkagePercent)
+    if (issue) out.push(`team "${t.name}": ${issue}`)
+  }
+  for (const w of project.workTypes) {
+    if (!(w.sharePercent >= 0 && w.sharePercent <= 100)) out.push(`work type "${w.name}": share must be between 0% and 100%`)
+    if (!(w.touches > 0 && Number.isFinite(w.touches))) out.push(`work type "${w.name}": touches must be more than 0`)
+    out.push(...validateCurve(w.touchTime, 'touch time').map((i) => `work type "${w.name}": ${i.message}`))
+  }
+  if (project.workTypes.length > 0) {
+    const total = project.workTypes.reduce((sum, w) => sum + w.sharePercent, 0)
+    if (!(Math.abs(total - 100) <= 1e-9)) out.push(`work type shares must total 100% (got ${+total.toFixed(6)}%)`)
+  }
+
+  if (project.teams.length > 0) out.push('teams are kept in the file, but a run does not use them yet; each step uses its own people number')
+  if (project.workTypes.length > 0) out.push('work types are kept in the file, but a run does not use them yet; all work is treated alike')
+  return out
+}

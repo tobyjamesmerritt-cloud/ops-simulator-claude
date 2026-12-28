@@ -47,13 +47,13 @@ const DEFAULT_LABELS: Record<PaletteNodeType, string> = {
 }
 
 /** Which source ports may feed which target ports (typed connections, hard constraint 6). */
-const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
+export const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
   input: ['claims'],
   processor: ['igo', 'nigo', 'escalate'],
   junction: ['merged'],
   endpoint: [],
 }
-const IN_PORTS: Record<WorkflowNode['type'], readonly Connection['toPort'][]> = {
+export const IN_PORTS: Record<WorkflowNode['type'], readonly Connection['toPort'][]> = {
   input: [],
   processor: ['claims'],
   junction: ['flowA', 'flowB'],
@@ -144,9 +144,9 @@ export function connect(workflow: Workflow, fromNode: string, fromPort: string, 
   return { ok: true, connection, workflow: { ...workflow, connections: [...workflow.connections, connection] } }
 }
 
-/** An empty workflow for "New". */
+/** An empty workflow. */
 export function emptyWorkflow(settings: Workflow['settings']): Workflow {
-  return { version: '1.0', nodes: [], connections: [], settings: { ...settings } }
+  return { nodes: [], connections: [], settings: { ...settings } }
 }
 
 /**

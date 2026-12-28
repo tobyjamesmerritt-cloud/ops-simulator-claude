@@ -2,19 +2,23 @@ import { useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
-import { emptyWorkflow } from './canvas/workflow-edit'
 import Inspector from './inspector/Inspector'
 import ResultsPanel from './results/ResultsPanel'
 import { useWorkflowStore } from './store/workflowStore'
 import { useRunStore } from './store/runStore'
-import { downloadWorkflow, uploadWorkflow } from './utils/workflowIO'
+import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
+import { parseProject, projectNotices, serializeProject } from './project/project-file'
+import { localFileStorage as storage } from './project/storage'
 
 type AppMode = 'build' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
   const [openError, setOpenError] = useState<string | null>(null)
-  const loadWorkflow = useWorkflowStore((s) => s.loadWorkflow)
+  const [notices, setNotices] = useState<string[]>([])
+  const loadProject = useWorkflowStore((s) => s.loadProject)
+  const projectName = useWorkflowStore((s) => s.project.name)
+  const setProjectName = useWorkflowStore((s) => s.setProjectName)
   const startRun = useRunStore((s) => s.start)
   const resetRun = useRunStore((s) => s.reset)
   const running = useRunStore((s) => s.phase === 'running')
@@ -26,23 +30,30 @@ export default function App() {
 
   const newWorkflow = (): void => {
     const current = useWorkflowStore.getState().workflow
-    if (current.nodes.length > 0 && !window.confirm('Start a new workflow? Anything not saved is lost.')) return
+    if (current.nodes.length > 0 && !window.confirm('Start a new project? Anything not saved is lost.')) return
     resetRun()
-    loadWorkflow(emptyWorkflow(current.settings))
+    loadProject(emptyProject(current.settings))
+    setOpenError(null)
+    setNotices([])
     setMode('build')
   }
 
-  const save = (): void => downloadWorkflow(useWorkflowStore.getState().workflow)
+  const save = (): void => {
+    const { project } = useWorkflowStore.getState()
+    void storage.save({ name: project.name, text: serializeProject(project) })
+  }
 
   const open = async (): Promise<void> => {
+    setOpenError(null)
     try {
-      const workflow = await uploadWorkflow()
+      const file = await storage.open()
+      if (!file) return
+      const project = parseProject(file.text, file.name)
       resetRun()
-      loadWorkflow(workflow)
-      setOpenError(null)
+      loadProject(project)
+      setNotices(projectNotices(project))
     } catch (e) {
-      // Closing the file picker without choosing is not an error worth showing.
-      if (e instanceof Error && e.message === 'No file selected') return
+      // The project already on screen stays as it was.
       setOpenError(e instanceof Error ? e.message : String(e))
     }
   }
@@ -63,7 +74,13 @@ export default function App() {
         <button onClick={save} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
           Save…
         </button>
-        {openError && <span className="text-xs text-red-400">Couldn’t open that file: {openError}</span>}
+        <input
+          aria-label="Project name"
+          value={projectName}
+          placeholder={DEFAULT_PROJECT_NAME}
+          onChange={(e) => setProjectName(e.target.value)}
+          className="w-56 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
+        />
         <div className="flex gap-2 ml-auto">
           <button
             onClick={() => setMode('build')}
@@ -84,6 +101,12 @@ export default function App() {
           </button>
         </div>
       </header>
+      {openError && (
+        <Banner tone="error" title={`Couldn’t open that file: ${openError}`} onClose={() => setOpenError(null)} />
+      )}
+      {notices.length > 0 && (
+        <Banner tone="notice" title="Opened. Worth knowing before you run it:" items={notices} onClose={() => setNotices([])} />
+      )}
       <ReactFlowProvider>
         <div className="flex flex-1 overflow-hidden">
           {mode === 'build' && <NodePalette />}
@@ -94,6 +117,23 @@ export default function App() {
           <Inspector mode={mode} />
         </div>
       </ReactFlowProvider>
+    </div>
+  )
+}
+
+function Banner(props: { tone: 'error' | 'notice'; title: string; items?: string[]; onClose: () => void }) {
+  const colour = props.tone === 'error' ? 'bg-red-900/60 text-red-100' : 'bg-yellow-900/50 text-yellow-100'
+  return (
+    <div role={props.tone === 'error' ? 'alert' : 'status'} className={`flex items-start gap-4 px-4 py-2 text-xs shrink-0 ${colour}`}>
+      <div className="flex-1 max-h-32 overflow-y-auto">
+        {props.title}
+        {props.items && (
+          <ul className="list-disc ml-4 mt-1">
+            {props.items.map((item, i) => <li key={i}>{item}</li>)}
+          </ul>
+        )}
+      </div>
+      <button onClick={props.onClose} className="hover:underline">Dismiss</button>
     </div>
   )
 }

@@ -1,5 +1,5 @@
 /**
- * SIM-45: shrinkage is a run setting saved in the workflow file, default 10%
+ * SIM-45: shrinkage is a run setting saved in the project file, default 10%
  * (PO decision 2026-12-13), and the run states what it assumed.
  */
 import { describe, it, expect } from 'vitest'
@@ -9,7 +9,7 @@ import {
   ABSENCE_SHARE, DEFAULT_SHRINKAGE_PERCENT, shrinkageFromPercent, shrinkagePercentIssue,
 } from '../src/utils/shrinkage-setting'
 import { NO_SHRINKAGE, shrinkageTotals } from '../src/simulation/des/shrinkage'
-import { deserializeWorkflow, serializeWorkflow } from '../src/utils/workflowIO'
+import { reopen } from './fixtures/reopen'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { buildResultsView } from '../src/results/results-view'
 
@@ -24,7 +24,7 @@ const connections: Connection[] = [
   { id: 'b', fromNode: 's', fromPort: 'igo', toNode: 'out', toPort: 'claims' },
 ]
 const wf = (shrinkagePercent?: number): Workflow => ({
-  version: '1.0', nodes, connections,
+  nodes, connections,
   settings: { granularity: 'day', speed: 1, runDuration: 7, ...(shrinkagePercent === undefined ? {} : { shrinkagePercent }) },
 })
 
@@ -51,12 +51,12 @@ describe('shrinkage setting (SIM-45)', () => {
   })
 
   it('survives Save and Open', () => {
-    expect(deserializeWorkflow(serializeWorkflow(wf(25))).settings.shrinkagePercent).toBe(25)
+    expect(reopen(wf(25)).settings.shrinkagePercent).toBe(25)
   })
 
   it('rejects impossible values instead of guessing', () => {
     for (const bad of [-1, 100, 150, NaN]) expect(shrinkagePercentIssue(bad)).not.toBeNull()
-    const saved = deserializeWorkflow(serializeWorkflow(wf(NaN)))
+    const saved = reopen(wf(NaN))
     expect(compileWorkflow(saved).errors.map((e) => e.message).join()).toMatch(/shrinkage must be a number/)
     expect(compileWorkflow(wf(100)).errors.map((e) => e.message).join()).toMatch(/below 100%/)
   })

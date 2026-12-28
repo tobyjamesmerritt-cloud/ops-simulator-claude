@@ -177,7 +177,7 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
   )
 }
 
-/** Settings for the whole simulation, saved in the workflow file. */
+/** Settings for the whole simulation, saved in the project file. */
 function RunSettings({ editable }: { editable: boolean }) {
   const settings = useWorkflowStore((s) => s.workflow.settings)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)

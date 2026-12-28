@@ -8,8 +8,9 @@ import { buildResultsView, formatDuration, formatPercent, rangeCell } from '../s
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { rangeOf } from '../src/simulation/des/run-summary'
 import { toFlowElements } from '../src/canvas/flow-elements'
-import example from '../examples/reference-auto-pd.workflow.json'
-import { deserializeWorkflow } from '../src/utils/workflowIO'
+import example from '../examples/reference-auto-pd.project.json'
+import { currentWorkflow } from '../src/project/project'
+import { parseProject } from '../src/project/project-file'
 import { compileWorkflow } from '../src/utils/compile-workflow'
 
 const at = { x: 10, y: 20 }
@@ -23,7 +24,7 @@ const connections: Connection[] = [
   { id: 'b', fromNode: 'work', fromPort: 'igo', toNode: 'done', toPort: 'claims' },
 ]
 const shop = (staff: number): Workflow =>
-  ({ version: '1.0', nodes: nodes(staff), connections, settings: { granularity: 'hour', speed: 1, runDuration: 72 } })
+  ({ nodes: nodes(staff), connections, settings: { granularity: 'hour', speed: 1, runDuration: 72 } })
 
 describe('results view: formatting', () => {
   it('shows durations in minutes, hours or days', () => {
@@ -91,7 +92,7 @@ describe('opened workflows are drawn as saved', () => {
 
   it('the bundled synthetic example opens, compiles without errors and draws every node', () => {
     // Round-trip through the same loader the Open button uses.
-    const w = deserializeWorkflow(JSON.stringify(example))
+    const w = currentWorkflow(parseProject(JSON.stringify(example)))
     expect(compileWorkflow(w).errors).toEqual([])
     const { nodes: n, edges } = toFlowElements(w)
     expect(n).toHaveLength(w.nodes.length)

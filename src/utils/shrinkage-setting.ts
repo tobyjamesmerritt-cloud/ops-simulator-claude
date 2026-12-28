@@ -1,5 +1,5 @@
 /**
- * SIM-45: shrinkage as a run setting, saved in the workflow file (PO decision 2026-12-13).
+ * SIM-45: shrinkage as a run setting, saved in the project file (PO decision 2026-12-13).
  *
  * The user enters one total percentage. The engine needs it split into whole-day absence
  * and in-day off-work time; the split keeps the proportions of the engine's built-in
