@@ -9,6 +9,7 @@ import {
   BackgroundVariant,
   useReactFlow,
   type OnConnect,
+  type OnReconnect,
   type Node,
   type Edge,
   type NodeChange,
@@ -24,7 +25,7 @@ import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import LineMenu from './LineMenu'
-import { addNode, connect, moveNode, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
+import { addNode, connect, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
 const NODE_TYPES = {
   input: InputNode,
@@ -54,6 +55,8 @@ export default function Canvas({ mode }: CanvasProps) {
   const theme = useThemeStore((s) => s.theme)
   const { screenToFlowPosition, fitView } = useReactFlow()
   const lastLoad = useRef(loadRevision)
+  /** The line whose end is being dragged, so its own port does not count as used. */
+  const movingLineId = useRef<string | null>(null)
 
   // Copy the workflow into React Flow, keeping what React Flow measured and selected.
   useEffect(() => {
@@ -104,9 +107,34 @@ export default function Canvas({ mode }: CanvasProps) {
   )
 
   const isValidConnection = useCallback<IsValidConnection>(
-    (c) =>
-      connect(useWorkflowStore.getState().workflow, c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? '').ok,
+    (c) => {
+      const current = useWorkflowStore.getState().workflow
+      const ends = [c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? ''] as const
+      const moving = movingLineId.current
+      return (moving === null ? connect(current, ...ends) : reconnect(current, moving, ...ends)).ok
+    },
     [],
+  )
+
+  const onReconnectStart = useCallback((_: React.MouseEvent, edge: Edge) => {
+    movingLineId.current = edge.id
+  }, [])
+  const onReconnectEnd = useCallback(() => {
+    movingLineId.current = null
+  }, [])
+  const onReconnect = useCallback<OnReconnect>(
+    (edge, c) => {
+      const result = reconnect(
+        useWorkflowStore.getState().workflow, edge.id, c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? '',
+      )
+      if (!result.ok) {
+        setConnectError(`Can’t move that line: ${result.reason}.`)
+        return
+      }
+      setConnectError(null)
+      setWorkflow(result.workflow)
+    },
+    [setWorkflow],
   )
 
   const onConnect = useCallback<OnConnect>(
@@ -172,6 +200,11 @@ export default function Canvas({ mode }: CanvasProps) {
         onEdgesChange={handleEdgesChange}
         onConnect={build ? onConnect : undefined}
         isValidConnection={isValidConnection}
+        edgesReconnectable={build}
+        reconnectRadius={12}
+        onReconnect={build ? onReconnect : undefined}
+        onReconnectStart={onReconnectStart}
+        onReconnectEnd={onReconnectEnd}
         onNodeClick={onNodeClick}
         onPaneClick={onPaneClick}
         onEdgeContextMenu={build ? onEdgeContextMenu : undefined}

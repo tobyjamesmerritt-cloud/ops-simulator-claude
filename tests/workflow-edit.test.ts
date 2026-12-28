@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import type { Workflow } from '../src/types'
 import {
-  addNode, connect, emptyWorkflow, moveNode, nextNodeId, percentToRate, rateToPercent,
+  addNode, connect, emptyWorkflow, moveNode, nextNodeId, percentToRate, rateToPercent, reconnect,
   removeConnections, removeNodes, updateNode, NEW_STEP_PARAMS,
 } from '../src/canvas/workflow-edit'
 import { compileWorkflow } from '../src/utils/compile-workflow'
@@ -111,6 +111,37 @@ describe('workflow edits (SIM-44)', () => {
       const b = addNode(w, 'processor', { x: 0, y: 0 })
       const r = connect(b.workflow, step, 'nigo', b.id, 'claims')
       expect(r.ok).toBe(true)
+    })
+  })
+
+  describe('moving a line (SIM-103)', () => {
+    const { w, input, step, end } = buildSimple()
+    const [first, second] = w.connections
+    const extra = addNode(w, 'endpoint', { x: 0, y: 0 })
+
+    it('moves the far end to another node and keeps the other lines', () => {
+      const next = ok(reconnect(extra.workflow, second.id, step, 'igo', extra.id, 'claims'))
+      expect(next.connections).toHaveLength(2)
+      expect(next.connections[0]).toEqual(first)
+      expect(next.connections[1]).toMatchObject({ fromNode: step, fromPort: 'igo', toNode: extra.id })
+    })
+    it('moves the near end to another output of the same step', () => {
+      const next = ok(reconnect(w, second.id, step, 'nigo', end, 'claims'))
+      expect(next.connections[1]).toMatchObject({ fromPort: 'nigo', toNode: end })
+    })
+    it('leaves the old port free, and a new line there gets its own id', () => {
+      const moved = ok(reconnect(w, second.id, step, 'nigo', end, 'claims'))
+      const next = ok(connect(moved, step, 'igo', end, 'claims'))
+      expect(new Set(next.connections.map((c) => c.id)).size).toBe(3)
+    })
+    it('allows putting the end back where it was', () => {
+      expect(ok(reconnect(w, second.id, step, 'igo', end, 'claims'))).toEqual(w)
+    })
+    it('follows the same rules as a new line (hard constraint 6)', () => {
+      const both = ok(connect(extra.workflow, step, 'nigo', extra.id, 'claims'))
+      expect(reconnect(both, second.id, step, 'nigo', end, 'claims')).toMatchObject({ ok: false })
+      expect(reconnect(w, second.id, step, 'igo', input, 'claims')).toMatchObject({ ok: false })
+      expect(reconnect(w, 'gone', step, 'igo', end, 'claims')).toMatchObject({ ok: false })
     })
   })
 
