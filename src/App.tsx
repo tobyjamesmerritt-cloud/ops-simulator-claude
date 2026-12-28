@@ -11,11 +11,13 @@ import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
 import { parseProject, projectNotices, serializeProject } from './project/project-file'
 import { localFileStorage as storage } from './project/storage'
 
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
 type AppMode = 'build' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
-  const [openError, setOpenError] = useState<string | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
   const [notices, setNotices] = useState<string[]>([])
   const loadProject = useWorkflowStore((s) => s.loadProject)
   const projectName = useWorkflowStore((s) => s.project.name)
@@ -34,18 +36,23 @@ export default function App() {
     if (current.nodes.length > 0 && !window.confirm('Start a new project? Anything not saved is lost.')) return
     resetRun()
     loadProject(emptyProject(current.settings))
-    setOpenError(null)
+    setFileError(null)
     setNotices([])
     setMode('build')
   }
 
-  const save = (): void => {
+  const save = async (): Promise<void> => {
+    setFileError(null)
     const { project } = useWorkflowStore.getState()
-    void storage.save({ name: project.name, text: serializeProject(project) })
+    try {
+      await storage.save({ name: project.name, text: serializeProject(project) })
+    } catch (e) {
+      setFileError(`Couldn’t save the project: ${messageOf(e)}`)
+    }
   }
 
   const open = async (): Promise<void> => {
-    setOpenError(null)
+    setFileError(null)
     try {
       const file = await storage.open()
       if (!file) return
@@ -55,7 +62,7 @@ export default function App() {
       setNotices(projectNotices(project))
     } catch (e) {
       // The project already on screen stays as it was.
-      setOpenError(e instanceof Error ? e.message : String(e))
+      setFileError(`Couldn’t open that file: ${messageOf(e)}`)
     }
   }
 
@@ -72,7 +79,7 @@ export default function App() {
         >
           Open…
         </button>
-        <button onClick={save} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
+        <button onClick={() => void save()} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
           Save…
         </button>
         <input
@@ -103,8 +110,8 @@ export default function App() {
           </button>
         </div>
       </header>
-      {openError && (
-        <Banner tone="error" title={`Couldn’t open that file: ${openError}`} onClose={() => setOpenError(null)} />
+      {fileError && (
+        <Banner tone="error" title={fileError} onClose={() => setFileError(null)} />
       )}
       {notices.length > 0 && (
         <Banner tone="notice" title="Opened. Worth knowing before you run it:" items={notices} onClose={() => setNotices([])} />
