@@ -53,7 +53,7 @@ export default function NodePalette() {
         </button>
       ))}
       <p className="pt-2 text-xs text-gray-500">
-        Connect a node’s right-hand dots to the next node. Select a node or line and press Delete to remove it.
+        Connect a node’s right-hand dots to the next node. Select a node or line and press Delete to remove it, or right-click a line.
       </p>
     </aside>
   )
