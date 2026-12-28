@@ -2,7 +2,7 @@ import { CURVE_LIBRARY, type CurveSpec, type CurveType, type HistogramBin } from
 import { curveProblems, curveWithMean, safeCurveMean } from './curve-edit'
 
 const inputClass =
-  'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-white focus:border-blue-500 focus:outline-none'
+  'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
 
 const PARAM_LABELS: Record<string, string> = {
   value: 'Value',
@@ -86,7 +86,7 @@ function HistogramTable({ unit, bins, onChange }: { unit: string; bins: Histogra
   const set = (i: number, key: keyof HistogramBin, v: number): void =>
     onChange(bins.map((b, j) => (j === i ? { ...b, [key]: v } : b)))
   const total = bins.reduce((s, b) => s + (Number.isFinite(b.share) ? b.share : 0), 0)
-  const cell = 'w-full rounded bg-gray-900 border border-gray-600 px-1 py-0.5 text-xs text-white'
+  const cell = 'w-full rounded bg-gray-900 border border-gray-600 px-1 py-0.5 text-xs text-ink'
   return (
     <div className="space-y-1">
       <div className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1 text-[11px] text-gray-400">

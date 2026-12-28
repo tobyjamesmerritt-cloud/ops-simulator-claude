@@ -5,7 +5,7 @@ import { buildResultsView, type RangeCell } from './results-view'
 function Cell({ c }: { c: RangeCell }) {
   return (
     <span>
-      <span className="text-white font-mono">{c.mid}</span>
+      <span className="text-ink font-mono">{c.mid}</span>
       {c.spread && <span className="text-gray-500 font-mono text-[11px] ml-1">({c.spread})</span>}
     </span>
   )
@@ -53,7 +53,7 @@ export default function ResultsPanel() {
 
       {view?.kind === 'done' && (
         <div className="space-y-3">
-          <p className="text-white">{view.headline}</p>
+          <p className="text-ink">{view.headline}</p>
           <p className="text-xs text-gray-400">{view.assumptions}</p>
           <div className="flex gap-6 flex-wrap text-xs">
             {view.totals.map((t) => (
@@ -76,7 +76,7 @@ export default function ResultsPanel() {
             <tbody>
               {view.steps.map((s) => (
                 <tr key={s.id} className="border-t border-gray-700">
-                  <td className="pr-4 py-1 text-white">{s.label}</td>
+                  <td className="pr-4 py-1 text-ink">{s.label}</td>
                   <td className="pr-4"><Cell c={s.utilisation} /></td>
                   <td className="pr-4"><Cell c={s.meanWait} /></td>
                   <td className="pr-4"><Cell c={s.backlogAtEnd} /></td>

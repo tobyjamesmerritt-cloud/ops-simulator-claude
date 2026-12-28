@@ -19,7 +19,7 @@ const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
 }
 
 const inputClass =
-  'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-white focus:border-blue-500 focus:outline-none'
+  'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (

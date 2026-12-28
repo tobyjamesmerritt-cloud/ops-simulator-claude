@@ -2,6 +2,60 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Colours for each mode, as red green blue. tailwind.config.ts maps class names to these. Light is the default. */
+:root {
+  color-scheme: light;
+  --ink: 17 24 39;
+  --gray-300: 55 65 81;
+  --gray-400: 75 85 99;
+  --gray-500: 95 102 115;
+  --gray-600: 185 190 200;
+  --gray-700: 229 231 235;
+  --gray-800: 255 255 255;
+  --gray-900: 249 250 251;
+  --red-100: 127 29 29;
+  --red-300: 153 27 27;
+  --red-400: 185 28 28;
+  --red-900: 254 202 202;
+  --yellow-100: 113 63 18;
+  --yellow-300: 133 77 14;
+  --yellow-400: 133 77 14;
+  --yellow-900: 254 240 138;
+  --green-300: 22 101 52;
+  --green-400: 21 128 61;
+  --blue-200: 30 64 175;
+  --blue-300: 29 78 216;
+  --blue-400: 29 78 216;
+  --purple-400: 126 34 206;
+}
+
+/* The Tailwind originals, except gray-500, which is lighter so that small grey text is readable. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ink: 255 255 255;
+  --gray-300: 209 213 219;
+  --gray-400: 156 163 175;
+  --gray-500: 142 150 163;
+  --gray-600: 75 85 99;
+  --gray-700: 55 65 81;
+  --gray-800: 31 41 55;
+  --gray-900: 17 24 39;
+  --red-100: 254 226 226;
+  --red-300: 252 165 165;
+  --red-400: 248 113 113;
+  --red-900: 127 29 29;
+  --yellow-100: 254 249 195;
+  --yellow-300: 253 224 71;
+  --yellow-400: 250 204 21;
+  --yellow-900: 113 63 18;
+  --green-300: 134 239 172;
+  --green-400: 74 222 128;
+  --blue-200: 191 219 254;
+  --blue-300: 147 197 253;
+  --blue-400: 96 165 250;
+  --purple-400: 192 132 252;
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 html, body, #root {
@@ -21,3 +75,6 @@ html, body, #root {
   color: inherit;
   text-align: left;
 }
+
+/* Connection lines: dark enough to follow in either mode. */
+.react-flow { --xy-edge-stroke: rgb(var(--gray-500)); }

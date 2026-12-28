@@ -11,7 +11,7 @@ export default function InputNode({ data, selected }: NodeProps<InputNodeType>) 
       }`}
     >
       <div className="text-xs font-semibold text-blue-400 uppercase mb-1">Input</div>
-      <div className="text-sm text-white font-medium">{data.label}</div>
+      <div className="text-sm text-ink font-medium">{data.label}</div>
       <div className="text-xs text-gray-400 mt-1">
         {data.params?.demandRate ?? 0} / {data.params?.demandUnit ?? 'hour'}
       </div>

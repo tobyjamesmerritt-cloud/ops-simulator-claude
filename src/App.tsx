@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
+import ThemeButton from './theme/ThemeButton'
 import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import { emptyWorkflow } from './canvas/workflow-edit'
@@ -48,7 +49,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col h-full bg-gray-900 text-white">
+    <div className="flex flex-col h-full bg-gray-900 text-ink">
       <header className="flex items-center gap-4 px-4 py-2 bg-gray-800 border-b border-gray-700 shrink-0">
         <span className="font-semibold text-lg tracking-tight">OPS Simulator</span>
         <button onClick={newWorkflow} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
@@ -65,10 +66,11 @@ export default function App() {
         </button>
         {openError && <span className="text-xs text-red-400">Couldn’t open that file: {openError}</span>}
         <div className="flex gap-2 ml-auto">
+          <ThemeButton />
           <button
             onClick={() => setMode('build')}
             className={`px-3 py-1 rounded text-sm font-medium transition-colors ${
-              mode === 'build' ? 'bg-blue-600' : 'bg-gray-700 hover:bg-gray-600'
+              mode === 'build' ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'
             }`}
           >
             Build
@@ -77,7 +79,7 @@ export default function App() {
             onClick={run}
             disabled={running}
             className={`px-3 py-1 rounded text-sm font-medium transition-colors disabled:opacity-60 ${
-              mode === 'run' ? 'bg-green-600' : 'bg-gray-700 hover:bg-gray-600'
+              mode === 'run' ? 'bg-green-700 text-white' : 'bg-gray-700 hover:bg-gray-600'
             }`}
           >
             {running ? 'Running…' : '▶ Run'}
