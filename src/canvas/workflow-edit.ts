@@ -144,6 +144,21 @@ export function connect(workflow: Workflow, fromNode: string, fromPort: string, 
   return { ok: true, connection, workflow: { ...workflow, connections: [...workflow.connections, connection] } }
 }
 
+/**
+ * Moves one or both ends of a line, under the same rules as a new connection. The line's own
+ * port does not count as used. The line gets a new id, because ids are made from the two ends.
+ */
+export function reconnect(
+  workflow: Workflow, connectionId: string, fromNode: string, fromPort: string, toNode: string, toPort: string,
+): ConnectResult {
+  const index = workflow.connections.findIndex((c) => c.id === connectionId)
+  if (index === -1) return { ok: false, reason: 'that line is no longer on the canvas' }
+  const result = connect(removeConnections(workflow, [connectionId]), fromNode, fromPort, toNode, toPort)
+  if (!result.ok) return result
+  const connections = workflow.connections.map((c, i) => (i === index ? result.connection : c))
+  return { ...result, workflow: { ...workflow, connections } }
+}
+
 /** An empty workflow. */
 export function emptyWorkflow(settings: Workflow['settings']): Workflow {
   return { nodes: [], connections: [], settings: { ...settings } }
