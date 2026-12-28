@@ -87,7 +87,7 @@ describe('results view: built from a run', () => {
 describe('opened workflows are drawn as saved', () => {
   it('nodes keep id, type, position, label and settings; connections keep their ports', () => {
     const { nodes: n, edges } = toFlowElements(shop(2))
-    expect(n[1]).toEqual({ id: 'work', type: 'processor', position: at, data: { label: 'Work', params: shop(2).nodes[1].params } })
+    expect(n[1]).toEqual({ id: 'work', type: 'processor', position: at, data: { label: 'Work', params: shop(2).nodes[1].params, splits: false } })
     expect(edges[0]).toEqual({ id: 'a', source: 'in', sourceHandle: 'claims', target: 'work', targetHandle: 'claims' })
   })
 

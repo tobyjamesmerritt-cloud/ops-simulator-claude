@@ -1,11 +1,16 @@
-import { Handle, Position, type NodeProps, type Node } from '@xyflow/react'
+import { useEffect } from 'react'
+import { Handle, Position, useUpdateNodeInternals, type NodeProps, type Node } from '@xyflow/react'
 import type { ProcessorParams } from '../types'
-import { STEP_OUTPUTS } from '../utils/step-outputs'
+import { ONE_EXIT, STEP_OUTPUTS } from '../utils/step-outputs'
 
-type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams }, 'processor'>
+type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean }, 'processor'>
 
-export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNodeType>) {
+export default function ProcessorNode({ id, data, selected }: NodeProps<ProcessorNodeType>) {
   const p = data.params
+  const splits = data.splits ?? true
+  const updateNodeInternals = useUpdateNodeInternals()
+  // The dots moved, so React Flow has to measure again where the lines start.
+  useEffect(() => updateNodeInternals(id), [id, splits, updateNodeInternals])
   const rateSum = p ? p.igoRate + p.nigoRate + p.escalationRate : null
   const rateValid = rateSum === null || Math.abs(rateSum - 1.0) < 0.001
 
@@ -26,8 +31,8 @@ export default function ProcessorNode({ data, selected }: NodeProps<ProcessorNod
         <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>
       )}
 
-      {STEP_OUTPUTS.map(({ id, top, colour, name }) => (
-        <Handle key={id} type="source" position={Position.Right} id={id} aria-label={name} style={{ top, background: colour }}>
+      {(splits ? STEP_OUTPUTS : ONE_EXIT).map(({ id: port, top, colour, name }) => (
+        <Handle key={port} type="source" position={Position.Right} id={port} aria-label={name} style={{ top, background: colour }}>
           <span className="dot-name" aria-hidden="true">{name}</span>
         </Handle>
       ))}

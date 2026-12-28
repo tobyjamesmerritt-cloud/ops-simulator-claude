@@ -214,7 +214,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       for (const o of withoutLine) {
         const problem = `Step "${name}": ${+shares[o.id].toFixed(6)}% of its work leaves by the ${describeOutput(o)}, but that dot has no line.`
         err(n.id, wrongDot
-          ? `${problem} Its line starts at the ${unusedLines[0].dot} dot, which gets 0%. Move the start of that line to the ${o.dot} dot, or change the step’s percentages.`
+          ? `${problem} Its line starts at the ${unusedLines[0].dot} dot, which gets 0%. Move the start of that line to the ${o.dot} dot, or select the step and choose "Use one exit".`
           : `${problem} Drag a line from it to where that work goes next.`)
         ok = false
       }
