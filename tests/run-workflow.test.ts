@@ -28,7 +28,7 @@ const connections: Connection[] = [
   conn('triage', 'escalate', 'expert'),
   conn('expert', 'igo', 'done'),
 ]
-const workflow: Workflow = { version: '1.0', nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 96 } }
+const workflow: Workflow = { nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 96 } }
 
 const REPS = 12
 

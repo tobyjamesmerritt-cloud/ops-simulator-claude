@@ -29,7 +29,7 @@ const end = (id: string): WorkflowNode => ({ id, type: 'endpoint', position: at,
 const conn = (fromNode: string, fromPort: Connection['fromPort'], toNode: string, toPort: Connection['toPort'] = 'claims'): Connection =>
   ({ id: `${fromNode}.${fromPort}->${toNode}`, fromNode, fromPort, toNode, toPort })
 const wf = (nodes: WorkflowNode[], connections: Connection[]): Workflow =>
-  ({ version: '1.0', nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 100 } })
+  ({ nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 100 } })
 
 const messages = (w: Workflow): string => compileWorkflow(w).errors.map((e) => e.message).join(' | ')
 

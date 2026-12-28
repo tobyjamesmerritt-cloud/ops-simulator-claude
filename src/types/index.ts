@@ -16,8 +16,8 @@ export interface Connection {
   toPort: 'claims' | 'flowA' | 'flowB'
 }
 
+/** One map with its run settings: what the editor changes and a run needs. Saved inside a Project (src/project). */
 export interface Workflow {
-  version: string
   nodes: WorkflowNode[]
   connections: Connection[]
   settings: {

@@ -1,6 +1,6 @@
 /**
  * SIM-41 on the canvas: a step's handle time can be any curve from the library, or a
- * drawn one, saved in the workflow file and used by the run.
+ * drawn one, saved in the project file and used by the run.
  */
 import { describe, it, expect } from 'vitest'
 import type { Connection, Workflow, WorkflowNode } from '../src/types'
@@ -8,7 +8,7 @@ import { compileWorkflow, BELL_HANDLE_TIME_CV } from '../src/utils/compile-workf
 import { curveWithMean, stepHandleTimeCurve, safeCurveMean, curveProblems } from '../src/inspector/curve-edit'
 import { CURVE_TYPES, curveMean, type CurveSpec } from '../src/simulation/des/curves'
 import { createRng } from '../src/simulation/des/rng'
-import { deserializeWorkflow, serializeWorkflow } from '../src/utils/workflowIO'
+import { reopen } from './fixtures/reopen'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { NEW_STEP_PARAMS } from '../src/canvas/workflow-edit'
 
@@ -23,7 +23,7 @@ const wf = (step: Record<string, unknown>): Workflow => {
     { id: 'a', fromNode: 'in', fromPort: 'claims', toNode: 's', toPort: 'claims' },
     { id: 'b', fromNode: 's', fromPort: 'igo', toNode: 'out', toPort: 'claims' },
   ]
-  return { version: '1.0', nodes, connections, settings: { granularity: 'day', speed: 1, runDuration: 20, shrinkagePercent: 0 } }
+  return { nodes, connections, settings: { granularity: 'day', speed: 1, runDuration: 20, shrinkagePercent: 0 } }
 }
 
 describe('curve picker helpers', () => {
@@ -92,7 +92,7 @@ describe('compiling a step with a handle-time curve', () => {
 
   it('survives Save and Open', () => {
     const w = wf({ handleTimeCurve: { type: 'triangular', min: 2, mode: 5, max: 20 } })
-    expect(deserializeWorkflow(serializeWorkflow(w))).toEqual(w)
+    expect(reopen(w)).toEqual(w)
   })
 
   it('a fixed curve and a long-tail curve with the same average differ in waiting (variability matters)', async () => {

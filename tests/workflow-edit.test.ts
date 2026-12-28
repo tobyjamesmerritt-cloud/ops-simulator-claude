@@ -9,7 +9,7 @@ import {
   removeConnections, removeNodes, updateNode, NEW_STEP_PARAMS,
 } from '../src/canvas/workflow-edit'
 import { compileWorkflow } from '../src/utils/compile-workflow'
-import { deserializeWorkflow, serializeWorkflow } from '../src/utils/workflowIO'
+import { reopen } from './fixtures/reopen'
 
 const SETTINGS: Workflow['settings'] = { granularity: 'day', speed: 1, runDuration: 14 }
 
@@ -39,7 +39,7 @@ describe('workflow edits (SIM-44)', () => {
 
   it('round-trips through Save and Open unchanged', () => {
     const { w } = buildSimple()
-    expect(deserializeWorkflow(serializeWorkflow(w))).toEqual(w)
+    expect(reopen(w)).toEqual(w)
   })
 
   it('gives each new node a unique, readable id', () => {
@@ -140,7 +140,7 @@ describe('workflow edits (SIM-44)', () => {
 
   it('a cleared number box is reported at run time, not guessed', () => {
     const { w, step } = buildSimple()
-    const saved = deserializeWorkflow(serializeWorkflow(updateNode(w, step, { params: { staffCount: NaN } })))
+    const saved = reopen(updateNode(w, step, { params: { staffCount: NaN } }))
     expect(compileWorkflow(saved).errors.map((e) => e.message).join()).toMatch(/staff count/)
   })
 })

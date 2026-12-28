@@ -18,7 +18,6 @@ const nodes: WorkflowNode[] = [
 const conn = (fromNode: string, fromPort: Connection['fromPort'], toNode: string): Connection =>
   ({ id: `${fromNode}.${fromPort}->${toNode}`, fromNode, fromPort, toNode, toPort: 'claims' })
 const workflow: Workflow = {
-  version: '1.0',
   nodes,
   connections: [conn('in', 'claims', 'work'), conn('work', 'igo', 'done'), conn('work', 'nigo', 'work')],
   settings: { granularity: 'hour', speed: 1, runDuration: 24 },
