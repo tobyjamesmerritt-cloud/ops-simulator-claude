@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import ThemeButton from './theme/ThemeButton'
+import TipsButton from './tips/TipsButton'
 import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import Inspector from './inspector/Inspector'
@@ -99,6 +100,7 @@ export default function App() {
           className="w-56 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
         />
         <div className="flex gap-2 ml-auto">
+          <TipsButton />
           <ThemeButton />
           <button
             onClick={() => setMode('build')}
