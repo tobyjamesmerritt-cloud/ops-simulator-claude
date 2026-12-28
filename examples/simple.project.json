@@ -1,0 +1,172 @@
+{
+  "format": "ops-simulator-project",
+  "schemaVersion": 2,
+  "name": "Simple example",
+  "teams": [],
+  "workTypes": [],
+  "currentState": {
+    "nodes": [
+      {
+        "id": "input-1",
+        "type": "input",
+        "position": {
+          "x": 0,
+          "y": 160
+        },
+        "label": "New work",
+        "params": {
+          "demandRate": 100,
+          "demandUnit": "day",
+          "demandProfile": "flat",
+          "startTime": 0
+        }
+      },
+      {
+        "id": "step-1",
+        "type": "processor",
+        "position": {
+          "x": 260,
+          "y": 160
+        },
+        "label": "Intake",
+        "params": {
+          "staffCount": 1,
+          "ratePerStaff": 0,
+          "meanHandleTime": 10,
+          "handleTimeDist": "bell",
+          "igoRate": 0.7,
+          "nigoRate": 0.2,
+          "escalationRate": 0.1,
+          "reworkMultiplier": 1,
+          "failThreshold": 10
+        }
+      },
+      {
+        "id": "step-2",
+        "type": "processor",
+        "position": {
+          "x": 560,
+          "y": 0
+        },
+        "label": "Good to go",
+        "params": {
+          "staffCount": 1,
+          "ratePerStaff": 0,
+          "meanHandleTime": 10,
+          "handleTimeDist": "bell",
+          "igoRate": 1,
+          "nigoRate": 0,
+          "escalationRate": 0,
+          "reworkMultiplier": 1,
+          "failThreshold": 10
+        }
+      },
+      {
+        "id": "step-3",
+        "type": "processor",
+        "position": {
+          "x": 560,
+          "y": 160
+        },
+        "label": "Fix what is missing",
+        "params": {
+          "staffCount": 1,
+          "ratePerStaff": 0,
+          "meanHandleTime": 30,
+          "handleTimeDist": "bell",
+          "igoRate": 1,
+          "nigoRate": 0,
+          "escalationRate": 0,
+          "reworkMultiplier": 1,
+          "failThreshold": 10
+        }
+      },
+      {
+        "id": "step-4",
+        "type": "processor",
+        "position": {
+          "x": 560,
+          "y": 320
+        },
+        "label": "Escalations",
+        "params": {
+          "staffCount": 1,
+          "ratePerStaff": 0,
+          "meanHandleTime": 60,
+          "handleTimeDist": "bell",
+          "igoRate": 1,
+          "nigoRate": 0,
+          "escalationRate": 0,
+          "reworkMultiplier": 1,
+          "failThreshold": 10
+        }
+      },
+      {
+        "id": "end-1",
+        "type": "endpoint",
+        "position": {
+          "x": 880,
+          "y": 160
+        },
+        "label": "Done"
+      }
+    ],
+    "connections": [
+      {
+        "id": "input-1.claims->step-1.claims",
+        "fromNode": "input-1",
+        "fromPort": "claims",
+        "toNode": "step-1",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-1.igo->step-2.claims",
+        "fromNode": "step-1",
+        "fromPort": "igo",
+        "toNode": "step-2",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-1.nigo->step-3.claims",
+        "fromNode": "step-1",
+        "fromPort": "nigo",
+        "toNode": "step-3",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-1.escalate->step-4.claims",
+        "fromNode": "step-1",
+        "fromPort": "escalate",
+        "toNode": "step-4",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-2.igo->end-1.claims",
+        "fromNode": "step-2",
+        "fromPort": "igo",
+        "toNode": "end-1",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-3.igo->end-1.claims",
+        "fromNode": "step-3",
+        "fromPort": "igo",
+        "toNode": "end-1",
+        "toPort": "claims"
+      },
+      {
+        "id": "step-4.igo->end-1.claims",
+        "fromNode": "step-4",
+        "fromPort": "igo",
+        "toNode": "end-1",
+        "toPort": "claims"
+      }
+    ]
+  },
+  "futureStates": [],
+  "settings": {
+    "granularity": "day",
+    "speed": 1,
+    "runDuration": 14
+  }
+}

@@ -10,6 +10,7 @@ import { useRunStore } from './store/runStore'
 import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
 import { parseProject, projectNotices, serializeProject } from './project/project-file'
 import { localFileStorage as storage } from './project/storage'
+import simpleExample from '../examples/simple.project.json'
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -39,6 +40,14 @@ export default function App() {
     setFileError(null)
     setNotices([])
     setMode('build')
+  }
+
+  const openExample = (): void => {
+    resetRun()
+    // Through the same checks as an opened file.
+    loadProject(parseProject(JSON.stringify(simpleExample)))
+    setFileError(null)
+    setNotices([])
   }
 
   const save = async (): Promise<void> => {
@@ -120,7 +129,7 @@ export default function App() {
         <div className="flex flex-1 overflow-hidden">
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
-            <Canvas mode={mode} />
+            <Canvas mode={mode} onOpenExample={openExample} />
             <ResultsPanel />
           </div>
           <Inspector mode={mode} />
