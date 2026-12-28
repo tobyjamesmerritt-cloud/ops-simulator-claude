@@ -23,6 +23,7 @@ import EndpointNode from '../nodes/EndpointNode'
 import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
+import LineMenu from './LineMenu'
 import { addNode, connect, moveNode, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
 const NODE_TYPES = {
@@ -45,6 +46,7 @@ export default function Canvas({ mode }: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [connectError, setConnectError] = useState<string | null>(null)
+  const [lineMenu, setLineMenu] = useState<{ lineId: string; x: number; y: number } | null>(null)
   const selectNode = useWorkflowStore((s) => s.selectNode)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
   const workflow = useWorkflowStore((s) => s.workflow)
@@ -129,6 +131,18 @@ export default function Canvas({ mode }: CanvasProps) {
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => selectNode(node.id), [selectNode])
   const onPaneClick = useCallback(() => selectNode(null), [selectNode])
 
+  const onEdgeContextMenu = useCallback(
+    (event: React.MouseEvent, edge: Edge) => {
+      event.preventDefault()
+      // Select only this line, so it is clear which one the menu is about.
+      setEdges((current) => current.map((e) => ({ ...e, selected: e.id === edge.id })))
+      setNodes((current) => current.map((n) => (n.selected ? { ...n, selected: false } : n)))
+      setLineMenu({ lineId: edge.id, x: event.clientX, y: event.clientY })
+    },
+    [setEdges, setNodes],
+  )
+  const closeLineMenu = useCallback(() => setLineMenu(null), [])
+
   const onDragOver = useCallback((event: React.DragEvent) => {
     if (!event.dataTransfer.types.includes(PALETTE_DRAG_TYPE)) return
     event.preventDefault()
@@ -160,6 +174,7 @@ export default function Canvas({ mode }: CanvasProps) {
         isValidConnection={isValidConnection}
         onNodeClick={onNodeClick}
         onPaneClick={onPaneClick}
+        onEdgeContextMenu={build ? onEdgeContextMenu : undefined}
         onDragOver={build ? onDragOver : undefined}
         onDrop={build ? onDrop : undefined}
         nodeTypes={NODE_TYPES}
@@ -174,6 +189,17 @@ export default function Canvas({ mode }: CanvasProps) {
         <Controls />
         <MiniMap nodeColor="rgb(var(--gray-500))" maskColor="rgb(var(--gray-700) / 0.6)" />
       </ReactFlow>
+      {build && lineMenu && edges.some((e) => e.id === lineMenu.lineId) && (
+        <LineMenu
+          x={lineMenu.x}
+          y={lineMenu.y}
+          onDelete={() => {
+            setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]))
+            closeLineMenu()
+          }}
+          onClose={closeLineMenu}
+        />
+      )}
       {connectError && (
         <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded bg-red-900/90 px-3 py-1 text-xs text-red-100">
           {connectError}

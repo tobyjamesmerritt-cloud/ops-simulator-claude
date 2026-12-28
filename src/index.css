@@ -76,8 +76,11 @@ html, body, #root {
   text-align: left;
 }
 
-/* Connection lines: dark enough to follow in either mode. */
-.react-flow { --xy-edge-stroke: rgb(var(--gray-500)); }
+/* Connection lines: dark enough to follow in either mode, and blue when selected. */
+.react-flow {
+  --xy-edge-stroke: rgb(var(--gray-500));
+  --xy-edge-stroke-selected: rgb(var(--blue-400));
+}
 
 /*
  * Connection dots. The dot is drawn at 10px (React Flow's default is 6px), and an unseen
@@ -97,3 +100,9 @@ html, body, #root {
   height: 18px;
   transform: translate(-50%, -50%);
 }
+
+/*
+ * Each line has an unseen 20px-wide path on top that takes the clicks. With no stroke
+ * colour, Chrome treats a perfectly straight one as 1px tall, so give it a clear stroke.
+ */
+.react-flow .react-flow__edge-interaction { stroke: transparent; }
