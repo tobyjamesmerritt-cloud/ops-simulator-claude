@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import type { Workflow } from '../src/types'
 import {
-  addNode, connect, emptyWorkflow, moveNode, nextNodeId, percentToRate, rateToPercent, reconnect,
+  addNode, connect, emptyWorkflow, moveNode, nextNodeId, joinExits, percentToRate, rateToPercent, reconnect, splitStep, stepSplits,
   removeConnections, removeNodes, updateNode, NEW_STEP_PARAMS,
 } from '../src/canvas/workflow-edit'
 import { compileWorkflow } from '../src/utils/compile-workflow'
@@ -111,6 +111,31 @@ describe('workflow edits (SIM-44)', () => {
       const b = addNode(w, 'processor', { x: 0, y: 0 })
       const r = connect(b.workflow, step, 'nigo', b.id, 'claims')
       expect(r.ok).toBe(true)
+    })
+  })
+
+  describe('one exit until the work splits (SIM-108)', () => {
+    const { w, step, end } = buildSimple()
+
+    it('a new step has one exit', () => expect(stepSplits(w, step)).toBe(false))
+    it('splitting keeps the line and totals 100%', () => {
+      const next = splitStep(w, step)
+      expect(stepSplits(next, step)).toBe(true)
+      expect(next.connections).toEqual(w.connections)
+      expect(compileWorkflow(next).errors.map((e) => e.message).join()).not.toMatch(/add up to/)
+    })
+    it('using one exit again gives back the same map', () => {
+      let next = splitStep(w, step)
+      next = ok(connect(next, step, 'nigo', end, 'claims'))
+      expect(joinExits(next, step)).toEqual(w)
+    })
+    it('a step whose only line starts at the amber dot can be put right in one click', () => {
+      const amber = ok(reconnect(w, w.connections[1].id, step, 'nigo', end, 'claims'))
+      expect(stepSplits(amber, step)).toBe(true)
+      expect(compileWorkflow(amber).model).toBeNull()
+      const fixed = joinExits(amber, step)
+      expect(fixed).toEqual(w)
+      expect(compileWorkflow(fixed).errors).toEqual([])
     })
   })
 

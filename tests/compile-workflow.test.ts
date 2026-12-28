@@ -107,7 +107,7 @@ describe('compile workflow: errors (nothing defaulted silently)', () => {
     expect(r.warnings).toEqual([])
     expect(r.errors.map((e) => e.message)).toEqual([
       'Step "Good": 100% of its work leaves by the green dot, "In good order (IGO)", but that dot has no line. ' +
-      'Its line starts at the amber dot, which gets 0%. Move the start of that line to the green dot, or change the step’s percentages.',
+      'Its line starts at the amber dot, which gets 0%. Move the start of that line to the green dot, or select the step and choose "Use one exit".',
     ])
   })
 

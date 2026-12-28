@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
-import { percentToRate, rateToPercent, removeNodes, updateNode } from '../canvas/workflow-edit'
+import { joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, updateNode } from '../canvas/workflow-edit'
 import type { WorkflowNode } from '../types'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
@@ -22,6 +22,8 @@ const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
 
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
+
+const exitButtonClass = 'w-full rounded border border-gray-600 px-2 py-1 text-xs text-ink hover:bg-gray-700 disabled:opacity-60'
 
 function Field({ label, hint, tip, children }: { label: string; hint?: string; tip?: string; children: ReactNode }) {
   return (
@@ -115,7 +117,15 @@ export default function Inspector({ mode }: InspectorProps) {
             </>
           )}
 
-          {node.type === 'processor' && <StepFields params={p} setParam={setParam} />}
+          {node.type === 'processor' && (
+            <StepFields
+              params={p}
+              setParam={setParam}
+              splits={stepSplits(workflow, node.id)}
+              onSplit={() => setWorkflow(splitStep(useWorkflowStore.getState().workflow, node.id))}
+              onJoin={() => setWorkflow(joinExits(useWorkflowStore.getState().workflow, node.id))}
+            />
+          )}
 
           {node.type === 'junction' && (
             <p className="text-xs text-gray-500">Joins two flows into one. It has no settings.</p>
@@ -140,7 +150,13 @@ export default function Inspector({ mode }: InspectorProps) {
   )
 }
 
-function StepFields({ params: p, setParam }: { params: Record<string, unknown>; setParam: (k: string, v: unknown) => void }) {
+function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
+  params: Record<string, unknown>
+  setParam: (k: string, v: unknown) => void
+  splits: boolean
+  onSplit: () => void
+  onJoin: () => void
+}) {
   const pct = (key: string): number => (typeof p[key] === 'number' ? rateToPercent(p[key] as number) : NaN)
   const igo = pct('igoRate')
   const nigo = pct('nigoRate')
@@ -163,15 +179,25 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
         }}
       />
 
-      <div className="pt-2 border-t border-gray-700 space-y-2">
-        <div className="text-xs text-gray-400">Where finished work goes (%)</div>
-        <NumberField label="In good order (IGO)" tip={TIPS.inGoodOrder} value={igo} min={0} onChange={(v) => setParam('igoRate', percentToRate(v))} />
-        <NumberField label="Not in good order (NIGO)" tip={TIPS.notInGoodOrder} value={nigo} min={0} onChange={(v) => setParam('nigoRate', percentToRate(v))} />
-        <NumberField label="Escalated" tip={TIPS.escalated} value={esc} min={0} onChange={(v) => setParam('escalationRate', percentToRate(v))} />
-        <div className={`text-xs ${totalOk ? 'text-gray-400' : 'text-red-400 font-semibold'}`}>
-          Total {Number.isFinite(total) ? +total.toFixed(4) : '—'}% {totalOk ? '' : '(must be exactly 100%)'}
+      {splits ? (
+        <div className="pt-2 border-t border-gray-700 space-y-2">
+          <div className="text-xs text-gray-400">Where finished work goes (%)</div>
+          <NumberField label="In good order (IGO)" tip={TIPS.inGoodOrder} value={igo} min={0} onChange={(v) => setParam('igoRate', percentToRate(v))} />
+          <NumberField label="Not in good order (NIGO)" tip={TIPS.notInGoodOrder} value={nigo} min={0} onChange={(v) => setParam('nigoRate', percentToRate(v))} />
+          <NumberField label="Escalated" tip={TIPS.escalated} value={esc} min={0} onChange={(v) => setParam('escalationRate', percentToRate(v))} />
+          <div className={`text-xs ${totalOk ? 'text-gray-400' : 'text-red-400 font-semibold'}`}>
+            Total {Number.isFinite(total) ? +total.toFixed(4) : '—'}% {totalOk ? '' : '(must be exactly 100%)'}
+          </div>
+          <button type="button" className={exitButtonClass} onClick={onJoin}>Use one exit</button>
+          <p className="text-[11px] text-gray-500">Sends everything down one line and removes the others.</p>
         </div>
-      </div>
+      ) : (
+        <div className="pt-2 border-t border-gray-700 space-y-2">
+          <div className="text-xs text-gray-400">All finished work leaves by one exit.</div>
+          <button type="button" className={exitButtonClass} onClick={onSplit}>Split the work</button>
+          <p className="text-[11px] text-gray-500">Adds exits for work that is not in good order or is escalated.</p>
+        </div>
+      )}
 
       <NumberField
         label="Overload at backlog (× daily intake)"

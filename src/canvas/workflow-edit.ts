@@ -113,6 +113,41 @@ export function removeConnections(workflow: Workflow, ids: readonly string[]): W
   return { ...workflow, connections: workflow.connections.filter((c) => !gone.has(c.id)) }
 }
 
+/**
+ * Whether a step sends its work more than one way. Worked out from the shares and lines, so
+ * the file format does not change. A step that does not split shows one plain exit.
+ */
+export function stepSplits(workflow: Workflow, stepId: string): boolean {
+  const p = workflow.nodes.find((n) => n.id === stepId)?.params as Partial<ProcessorParams> | undefined
+  const allInOne = p?.igoRate === 1 && !p.nigoRate && !p.escalationRate
+  return !allInOne || workflow.connections.some((c) => c.fromNode === stepId && c.fromPort !== 'igo')
+}
+
+/** Starting shares when a step begins to split. Visible and editable in the inspector. */
+export const NEW_SPLIT = { igoRate: 0.8, nigoRate: 0.15, escalationRate: 0.05 }
+
+/** Gives a step its three exits. A line it already has stays, as the "in good order" one. */
+export function splitStep(workflow: Workflow, stepId: string): Workflow {
+  return updateNode(workflow, stepId, { params: { ...NEW_SPLIT } })
+}
+
+/**
+ * Sends all of a step's work by one exit again. Keeps the "in good order" line, or, when
+ * there is none, the first other line, and removes the rest.
+ */
+export function joinExits(workflow: Workflow, stepId: string): Workflow {
+  const lines = workflow.connections.filter((c) => c.fromNode === stepId)
+  const keep = lines.find((c) => c.fromPort === 'igo') ?? lines[0]
+  const one = updateNode(
+    removeConnections(workflow, lines.filter((c) => c !== keep).map((c) => c.id)),
+    stepId,
+    { params: { igoRate: 1, nigoRate: 0, escalationRate: 0 } },
+  )
+  if (!keep || keep.fromPort === 'igo') return one
+  const moved = reconnect(one, keep.id, stepId, 'igo', keep.toNode, keep.toPort)
+  return moved.ok ? moved.workflow : one
+}
+
 export type ConnectResult = { ok: true; workflow: Workflow; connection: Connection } | { ok: false; reason: string }
 
 /**

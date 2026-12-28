@@ -12,3 +12,6 @@ export type StepOutput = (typeof STEP_OUTPUTS)[number]
 
 /** For example: green dot, "In good order (IGO)". */
 export const describeOutput = (o: StepOutput): string => `${o.dot} dot, "${o.name}"`
+
+/** The single exit of a step that does not split. It is the "in good order" port, drawn plain. */
+export const ONE_EXIT = [{ id: 'igo', name: 'All finished work', colour: '#6B7280', top: '50%' }] as const
