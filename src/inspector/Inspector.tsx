@@ -5,6 +5,8 @@ import type { WorkflowNode } from '../types'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import CurveEditor from './CurveEditor'
+import Tip from '../tips/Tip'
+import { TIPS } from '../tips/tips'
 import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
 
 interface InspectorProps {
@@ -21,13 +23,16 @@ const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Field({ label, hint, tip, children }: { label: string; hint?: string; tip?: string; children: ReactNode }) {
   return (
-    <label className="block">
-      <span className="text-xs text-gray-400">{label}</span>
-      {children}
-      {hint && <span className="block text-[11px] text-gray-500 mt-0.5">{hint}</span>}
-    </label>
+    <div className="relative">
+      <label className="block">
+        <span className="block pr-5 text-xs text-gray-400">{label}</span>
+        {children}
+        {hint && <span className="block text-[11px] text-gray-500 mt-0.5">{hint}</span>}
+      </label>
+      {tip && <Tip text={tip} className="absolute right-0 top-0" />}
+    </div>
   )
 }
 
@@ -35,6 +40,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 function NumberField(props: {
   label: string
   hint?: string
+  tip?: string
   value: unknown
   step?: number
   min?: number
@@ -42,7 +48,7 @@ function NumberField(props: {
 }) {
   const v = typeof props.value === 'number' && Number.isFinite(props.value) ? props.value : ''
   return (
-    <Field label={props.label} hint={props.hint}>
+    <Field label={props.label} hint={props.hint} tip={props.tip}>
       <input
         type="number"
         className={inputClass}
@@ -86,7 +92,7 @@ export default function Inspector({ mode }: InspectorProps) {
             {TYPE_NAMES[node.type]} <span className="font-mono text-gray-500">· {node.id}</span>
           </div>
 
-          <Field label="Name">
+          <Field label="Name" tip={TIPS.name}>
             <input
               className={inputClass}
               value={node.label}
@@ -98,8 +104,8 @@ export default function Inspector({ mode }: InspectorProps) {
 
           {node.type === 'input' && (
             <>
-              <NumberField label="Work arriving" value={p.demandRate} min={0} onChange={(v) => setParam('demandRate', v)} />
-              <Field label="Per">
+              <NumberField label="Work arriving" tip={TIPS.workArriving} value={p.demandRate} min={0} onChange={(v) => setParam('demandRate', v)} />
+              <Field label="Per" tip={TIPS.per}>
                 <select className={inputClass} value={String(p.demandUnit ?? '')} onChange={(e) => setParam('demandUnit', e.target.value)}>
                   <option value="hour">hour</option>
                   <option value="day">day</option>
@@ -144,9 +150,10 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
 
   return (
     <>
-      <NumberField label="People on the step" value={p.staffCount} step={1} min={1} onChange={(v) => setParam('staffCount', v)} />
+      <NumberField label="People on the step" tip={TIPS.people} value={p.staffCount} step={1} min={1} onChange={(v) => setParam('staffCount', v)} />
       <CurveEditor
         label="Handle time"
+        tip={TIPS.handleTime}
         unit="min"
         curve={stepHandleTimeCurve(p)}
         onChange={(curve) => {
@@ -158,17 +165,17 @@ function StepFields({ params: p, setParam }: { params: Record<string, unknown>; 
 
       <div className="pt-2 border-t border-gray-700 space-y-2">
         <div className="text-xs text-gray-400">Where finished work goes (%)</div>
-        <NumberField label="In good order (IGO)" value={igo} min={0} onChange={(v) => setParam('igoRate', percentToRate(v))} />
-        <NumberField label="Not in good order (NIGO)" value={nigo} min={0} onChange={(v) => setParam('nigoRate', percentToRate(v))} />
-        <NumberField label="Escalated" value={esc} min={0} onChange={(v) => setParam('escalationRate', percentToRate(v))} />
+        <NumberField label="In good order (IGO)" tip={TIPS.inGoodOrder} value={igo} min={0} onChange={(v) => setParam('igoRate', percentToRate(v))} />
+        <NumberField label="Not in good order (NIGO)" tip={TIPS.notInGoodOrder} value={nigo} min={0} onChange={(v) => setParam('nigoRate', percentToRate(v))} />
+        <NumberField label="Escalated" tip={TIPS.escalated} value={esc} min={0} onChange={(v) => setParam('escalationRate', percentToRate(v))} />
         <div className={`text-xs ${totalOk ? 'text-gray-400' : 'text-red-400 font-semibold'}`}>
           Total {Number.isFinite(total) ? +total.toFixed(4) : '—'}% {totalOk ? '' : '(must be exactly 100%)'}
         </div>
       </div>
 
       <NumberField
-        label="Overload at backlog ≥ N × daily intake"
-        hint="N; flags the step as overloaded in the results."
+        label="Overload at backlog (× daily intake)"
+        tip={TIPS.overload}
         value={p.failThreshold}
         min={0}
         onChange={(v) => setParam('failThreshold', v)}
@@ -189,6 +196,7 @@ function RunSettings({ editable }: { editable: boolean }) {
       <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Simulation settings</div>
       <NumberField
         label="Shrinkage (%)"
+        tip={TIPS.shrinkage}
         hint="Paid time not available for work: holidays, sickness, breaks, meetings, training. Applies to every step."
         value={percent}
         min={0}

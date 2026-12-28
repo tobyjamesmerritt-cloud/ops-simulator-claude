@@ -1,4 +1,6 @@
 import { CURVE_LIBRARY, type CurveSpec, type CurveType, type HistogramBin } from '../simulation/des/curves'
+import Tip from '../tips/Tip'
+import { TIPS } from '../tips/tips'
 import { curveProblems, curveWithMean, safeCurveMean } from './curve-edit'
 
 const inputClass =
@@ -23,6 +25,7 @@ const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1
  */
 export default function CurveEditor(props: {
   label: string
+  tip?: string
   unit: string
   curve: CurveSpec | null
   onChange: (curve: CurveSpec) => void
@@ -34,8 +37,9 @@ export default function CurveEditor(props: {
 
   return (
     <div className="space-y-2">
-      <label className="block">
-        <span className="text-xs text-gray-400">{props.label}</span>
+      <div className="relative">
+        <label className="block">
+        <span className="block pr-5 text-xs text-gray-400">{props.label}</span>
         <select
           className={inputClass}
           value={curve?.type ?? ''}
@@ -48,11 +52,15 @@ export default function CurveEditor(props: {
         </select>
         {info && <span className="block text-[11px] text-gray-500 mt-0.5">{info.description}</span>}
       </label>
+      {props.tip && <Tip text={props.tip} className="absolute right-0 top-0" />}
+      </div>
 
       {curve && curve.type !== 'histogram' && (
         <div className="grid grid-cols-2 gap-2">
           {(info?.params ?? []).map((key) => (
-            <label key={key} className="block">
+            <div key={key} className="relative">
+            {key === 'cv' && <Tip text={TIPS.spread} className="absolute right-0 top-0" />}
+            <label className="block">
               <span className="text-[11px] text-gray-400">
                 {PARAM_LABELS[key] ?? key}
                 {key !== 'cv' ? ` (${unit})` : ''}
@@ -66,6 +74,7 @@ export default function CurveEditor(props: {
                 onChange={(e) => onChange({ ...curve, [key]: num(e.target.value) } as CurveSpec)}
               />
             </label>
+            </div>
           ))}
         </div>
       )}

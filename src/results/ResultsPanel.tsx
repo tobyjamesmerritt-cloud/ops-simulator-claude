@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
 import { useRunStore } from '../store/runStore'
+import Tip from '../tips/Tip'
+import { TIPS } from '../tips/tips'
 import { buildResultsView, type RangeCell } from './results-view'
 
 function Cell({ c }: { c: RangeCell }) {
@@ -67,10 +69,10 @@ export default function ResultsPanel() {
             <thead className="text-gray-400 text-left">
               <tr>
                 <th className="font-normal pr-4">Step</th>
-                <th className="font-normal pr-4">Busy</th>
-                <th className="font-normal pr-4">Mean wait</th>
-                <th className="font-normal pr-4">Backlog at end</th>
-                <th className="font-normal">Overloaded</th>
+                <th className="font-normal pr-4">Busy <Tip text={TIPS.busy} /></th>
+                <th className="font-normal pr-4">Mean wait <Tip text={TIPS.meanWait} /></th>
+                <th className="font-normal pr-4">Backlog at end <Tip text={TIPS.backlogAtEnd} /></th>
+                <th className="font-normal">Overloaded <Tip text={TIPS.overloaded} /></th>
               </tr>
             </thead>
             <tbody>
