@@ -15,8 +15,8 @@
 import type { ArrivalShape, Workflow } from '../types'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
+import { runRepeats, runSeed } from '../utils/run-period'
 import {
-  DEFAULT_REPLICATIONS,
   runReplication,
   summariseReplications,
   type NetworkSummary,
@@ -25,9 +25,9 @@ import {
 } from '../simulation/des/run-summary'
 
 export interface RunOptions {
-  /** Number of replications. Default 30 (PRD §3). */
+  /** Number of replications. Default: the one in the settings, else 30 (PRD §3). */
   replications?: number
-  /** Replication i uses seed baseSeed + i. Default 1. */
+  /** Replication i uses seed baseSeed + i. Default: the seed in the settings, else 1. */
   baseSeed?: number
 }
 
@@ -77,8 +77,8 @@ function replicationConfig(workflow: Workflow, options: RunOptions, overloadMult
   return {
     duration: runLengthMinutes(workflow.settings),
     startDate: workflow.settings.startDate,
-    replications: options.replications ?? DEFAULT_REPLICATIONS,
-    baseSeed: options.baseSeed ?? 1,
+    replications: options.replications ?? runRepeats(workflow.settings),
+    baseSeed: options.baseSeed ?? runSeed(workflow.settings),
     overloadMultipleByStep,
   }
 }

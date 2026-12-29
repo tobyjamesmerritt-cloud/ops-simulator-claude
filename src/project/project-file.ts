@@ -17,7 +17,7 @@ import type { WorkflowNode } from '../types'
 import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
 import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
 import { compileWorkflow } from '../utils/compile-workflow'
-import { isRealDate } from '../utils/run-period'
+import { isRealDate, MAX_REPEATS, MAX_SEED, MIN_REPEATS, repeatsIssue, seedIssue } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
 import { workTypeIssues } from '../utils/work-types'
 import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
@@ -273,6 +273,10 @@ function shapeProblems(file: Json): string[] {
     if (!(isNumber(s.runDuration) && Number.isFinite(s.runDuration) && s.runDuration > 0)) bad('settings', 'needs runDuration as a number above 0')
     number(s, 'speed', 'settings')
     if (s.startDate !== undefined && !isRealDate(s.startDate)) bad('settings', 'needs startDate as a real date, "YYYY-MM-DD"')
+    if (s.replications !== undefined && !(isNumber(s.replications) && repeatsIssue(s.replications) === null)) {
+      bad('settings', `needs replications as a whole number from ${MIN_REPEATS} to ${MAX_REPEATS}`)
+    }
+    if (s.seed !== undefined && !(isNumber(s.seed) && seedIssue(s.seed) === null)) bad('settings', `needs seed as a whole number from 0 to ${MAX_SEED}`)
     if (s.workingHours !== undefined) shift(s.workingHours, 'settings.workingHours')
     if (s.shrinkagePercent !== undefined) number(s, 'shrinkagePercent', 'settings')
   }

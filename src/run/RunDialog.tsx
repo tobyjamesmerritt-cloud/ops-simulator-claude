@@ -5,14 +5,20 @@ import ResultsSwitch from '../results/ResultsSwitch'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import {
-  addDays, defaultStartDate, formatDate, MAX_RUN_DAYS, periodIssue, RUN_LENGTH_CHOICES, runDays, withPeriod,
+  addDays, defaultStartDate, formatDate, MAX_REPEATS, MAX_RUN_DAYS, MAX_SEED, MIN_REPEATS, periodIssue, repeatsIssue, repeatsNote,
+  RUN_LENGTH_CHOICES, runDays, runRepeats, runSeed, seedIssue, withPeriod, withRepeats,
 } from '../utils/run-period'
 
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
 
+/** A number box that keeps an empty box as NaN, so it is refused rather than read as 0. */
+function readNumber(value: string): number {
+  return value === '' ? NaN : Number(value)
+}
+
 /**
- * Asks which period to run (REQ-037). The answer is saved with the project, so the next
+ * Asks which period to run (REQ-037), and how many repeats from which seed (SIM-58). The answer is saved with the project, so the next
  * run offers it again and Enter is enough. Nothing changes until Start run.
  */
 export default function RunDialog({ onStart, onClose }: { onStart: () => void; onClose: () => void }) {
@@ -20,8 +26,11 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
   const [settings] = useState(() => useWorkflowStore.getState().workflow.settings)
   const [startDate, setStartDate] = useState(settings.startDate ?? defaultStartDate())
   const [days, setDays] = useState(runDays(settings))
+  const [repeats, setRepeats] = useState(runRepeats(settings))
+  const [seed, setSeed] = useState(runSeed(settings))
   const [choice, setChoice] = useState(() => useResultsChoice.getState().choice)
-  const issue = periodIssue(startDate, days)
+  const issue = periodIssue(startDate, days) ?? repeatsIssue(repeats) ?? seedIssue(seed)
+  const note = repeatsNote(repeats)
 
   useEffect(() => { ref.current?.showModal() }, [])
 
@@ -29,8 +38,8 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
     if (issue) return
     const { workflow, setWorkflow } = useWorkflowStore.getState()
     setWorkflow(
-      { ...workflow, settings: withPeriod(workflow.settings, startDate, days) },
-      { description: 'Change the period of the run' },
+      { ...workflow, settings: withRepeats(withPeriod(workflow.settings, startDate, days), repeats, seed) },
+      { description: 'Change the settings of the run' },
     )
     useResultsChoice.getState().choose(choice)
     onStart()
@@ -60,7 +69,7 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
             <input
               type="number" min={1} max={MAX_RUN_DAYS} step={1} className={inputClass}
               value={Number.isFinite(days) ? days : ''}
-              onChange={(e) => setDays(e.target.value === '' ? NaN : Number(e.target.value))}
+              onChange={(e) => setDays(readNumber(e.target.value))}
             />
           </label>
           <div className="flex gap-2">
@@ -74,6 +83,30 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
             ))}
           </div>
         </div>
+
+        <div className="flex gap-3">
+          <div className="relative flex-1">
+            <label className="block">
+              <span className="block text-xs text-gray-400 mb-1">Repeats</span>
+              <input
+                type="number" min={MIN_REPEATS} max={MAX_REPEATS} step={1} className={inputClass}
+                value={Number.isFinite(repeats) ? repeats : ''} onChange={(e) => setRepeats(readNumber(e.target.value))}
+              />
+            </label>
+            <Tip text={TIPS.repeats} className="absolute right-0 top-0" />
+          </div>
+          <div className="relative flex-1">
+            <label className="block">
+              <span className="block text-xs text-gray-400 mb-1">Random seed</span>
+              <input
+                type="number" min={0} max={MAX_SEED} step={1} className={inputClass}
+                value={Number.isFinite(seed) ? seed : ''} onChange={(e) => setSeed(readNumber(e.target.value))}
+              />
+            </label>
+            <Tip text={TIPS.seed} className="absolute right-0 top-0" />
+          </div>
+        </div>
+        {note && !issue && <p className="text-xs text-yellow-300">{note}</p>}
 
         <div className="flex items-center justify-between">
           <span className="text-xs text-gray-400">Show in the results</span>

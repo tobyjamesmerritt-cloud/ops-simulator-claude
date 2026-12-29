@@ -33,6 +33,8 @@ export const TIPS = {
   closedWithoutPayment: 'Work that ends early, such as a claim that turns out not to be covered. It is the same share of every work type.',
   closedAtStep: 'Work closed without payment is treated like the rest until it gets here. This step closes it, in the time set below.',
 
+  repeats: 'How many times the run is repeated, each with different luck. Results show the middle run and the spread between them. More repeats give steadier ranges but take longer.',
+  seed: 'The same seed and the same map always give exactly the same results. Keep it when you compare a change, so a difference comes from the change and not from luck. Change it to see other luck.',
   startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday. Seasons are not included yet.',
 
   typical: 'Half of the items take this long or less.',

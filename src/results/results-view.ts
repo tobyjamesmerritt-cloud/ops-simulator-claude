@@ -268,7 +268,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
   return {
     kind: 'done',
     headline: buildHeadline(summary, labels, outcome.limits),
-    period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
+    period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times, from seed ${summary.baseSeed}, to show how much results vary.`,
     assumptions: buildAssumptions(outcome),
     totals,
     caution,
