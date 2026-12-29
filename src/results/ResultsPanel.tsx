@@ -55,7 +55,10 @@ export default function ResultsPanel() {
 
       {view?.kind === 'done' && (
         <div className="space-y-3">
-          <p className="text-ink">{view.headline}</p>
+          <div>
+            <p className="font-semibold text-ink">{view.period}</p>
+            <p className="text-ink">{view.headline}</p>
+          </div>
           <p className="text-xs text-gray-400">{view.assumptions}</p>
           <div className="flex gap-6 flex-wrap text-xs">
             {view.totals.map((t, i) => (

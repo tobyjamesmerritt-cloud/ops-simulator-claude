@@ -55,7 +55,7 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 
 ## Settings
 `granularity` (`"minute"`, `"hour"` or `"day"`) and `runDuration` give the run length: 30 with `"day"` is
-30 days. `shrinkagePercent` applies to every step until steps use teams (10 when missing). `speed` is not used.
+30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step until steps use teams (10 when missing). `speed` is not used.
 
 ## Curves
 `{ "type": …, … }` with one of these types. Numbers are 0 or more.

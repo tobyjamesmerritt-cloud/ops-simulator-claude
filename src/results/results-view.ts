@@ -7,6 +7,7 @@
  */
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
+import { describePeriod } from '../utils/run-period'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
@@ -38,6 +39,8 @@ export type ResultsView =
   | {
       kind: 'done'
       headline: string
+      /** The days the run covered and how often it was repeated. */
+      period: string
       /** What the run assumed, in plain language, e.g. the shrinkage used. */
       assumptions: string
       totals: TotalsRow[]
@@ -79,7 +82,8 @@ function label(labels: Record<string, string>, id: string): string {
 function overloadText(summary: NetworkSummary, id: string): string {
   const o = summary.steps[id].overload
   if (o.runsOverloaded === 0) return ''
-  const from = o.firstDay.n ? `, from day ${formatCount(o.firstDay.p50)}` : ''
+  // The engine counts days from 0; people count from 1.
+  const from = o.firstDay.n ? `, from day ${formatCount(o.firstDay.p50 + 1)}` : ''
   return `${o.runsOverloaded} of ${summary.replications} runs${from}`
 }
 
@@ -121,7 +125,8 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
   return {
     kind: 'done',
     headline: buildHeadline(summary, labels),
-    assumptions: `Assumes ${outcome.shrinkagePercent}% shrinkage (paid time not available for work).`,
+    period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
+    assumptions: `Assumes people are on duty 24 hours a day, 7 days a week, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work), and that no work is waiting at the start. Real days will look worse.`,
     totals,
     steps,
     warnings: outcome.warnings.map((w) => w.message),
