@@ -31,6 +31,10 @@ export interface Workflow {
     runDuration: number
     /** Calendar date the run starts on, "YYYY-MM-DD" (SIM-58). Optional so older files still open. */
     startDate?: string
+    /** How many times a run is repeated (SIM-58). Missing means DEFAULT_REPLICATIONS (30). */
+    replications?: number
+    /** Random seed of the first repeat; repeat i uses seed + i (SIM-58). Missing means 1. */
+    seed?: number
     /**
      * Paid time not available for work, as a percentage (SIM-45). Optional so files saved
      * before it still open; missing means DEFAULT_SHRINKAGE_PERCENT.

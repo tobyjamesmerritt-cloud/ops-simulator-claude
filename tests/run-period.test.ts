@@ -46,7 +46,7 @@ describe('period of a run (REQ-037)', () => {
     if (outcome.status !== 'done') throw new Error('expected a finished run')
     expect(outcome.summary.openByDay).toHaveLength(3)
     const view = buildResultsView(outcome)
-    expect(view.kind === 'done' && view.period).toBe('Simulated 3 days: Mon, Mar 1, 2027 to Wed, Mar 3, 2027. Repeated 3 times to show how much results vary.')
+    expect(view.kind === 'done' && view.period).toBe('Simulated 3 days: Mon, Mar 1, 2027 to Wed, Mar 3, 2027. Repeated 3 times, from seed 1, to show how much results vary.')
     expect(parseProject(serializeProject(p)).settings).toEqual(p.settings)
   })
 

@@ -67,7 +67,10 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 
 ## Settings
 `granularity` (`"minute"`, `"hour"` or `"day"`) and `runDuration` give the run length: 30 with `"day"` is
-30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step until steps use teams (10 when missing).
+30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it.
+`replications` (optional, a whole number from 2 to 500, 30 when missing) is how many times the run is repeated, and
+`seed` (optional, a whole number from 0 to 999999, 1 when missing) is the random seed of the first repeat: repeat i
+uses `seed + i`. The Run box asks for both. `shrinkagePercent` applies to every step until steps use teams (10 when missing).
 `workingHours` (`days`, `start`, `end`, as in a team's shift) is when every step works, unless the step has its own
 (8 hours from 09:00, Monday to Friday, when missing). For around the clock, use all seven days, `"00:00"` and `"24:00"`. `speed` is not used.
 
