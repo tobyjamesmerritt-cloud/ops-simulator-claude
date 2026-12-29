@@ -170,6 +170,18 @@ describe('shrinkage: invariants', () => {
     expect(s.utilisation).toBeCloseTo(0.5 / 0.79, 2)
   })
 
+  it('SIM-114: items finished after a break was due count as worked and workable, so a flooded step is exactly 100% busy', () => {
+    const r = runNetwork(shop({ service: constant(50) }, {}, constant(1)), { duration: 4 * WEEK, warmup: DAY, seed: 4, bucketMinutes: DAY })
+    const s = r.steps.s
+    expect(s.lateFinishMinutes).toBeGreaterThan(0)
+    expect(s.lateFinishMinutes).toBeLessThanOrEqual(s.absenceMinutes + s.offWorkMinutes)
+    // The old figure, busy / available, is what went over 100%.
+    expect((s.utilisationOfRostered * s.rosteredMinutes) / s.availableMinutes).toBeGreaterThan(1)
+    expect(s.utilisation).toBeCloseTo(1, 9)
+    const st = r.timeline!.steps.s
+    st.busyMinutes.slice(1).forEach((b, d) => expect(st.workableMinutes[d + 1]).toBeCloseTo(b, 6))
+  })
+
   it('headcount 10 -> about 7.9 effective: a load that 10 people can carry becomes a growing backlog', () => {
     // 8.5 workers' worth of work: fine for 10 people with no shrinkage, too much for 7.9.
     const base = shop({ service: constant(50) }, {}, exponential(50 / 8.5))

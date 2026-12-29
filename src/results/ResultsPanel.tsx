@@ -4,6 +4,8 @@ import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import { buildResultsView, type RangeCell } from './results-view'
 
+const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
+
 function Cell({ c }: { c: RangeCell }) {
   return (
     <span>
@@ -65,12 +67,14 @@ export default function ResultsPanel() {
               </div>
             ))}
           </div>
+          {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>
                 <th className="font-normal pr-4">Step</th>
                 <th className="font-normal pr-4">Busy <Tip text={TIPS.busy} /></th>
                 <th className="font-normal pr-4">Mean wait <Tip text={TIPS.meanWait} /></th>
+                <th className="font-normal pr-4">New item would wait <Tip text={TIPS.newItemWait} /></th>
                 <th className="font-normal pr-4">Backlog at end <Tip text={TIPS.backlogAtEnd} /></th>
                 <th className="font-normal">Overloaded <Tip text={TIPS.overloaded} /></th>
               </tr>
@@ -81,8 +85,12 @@ export default function ResultsPanel() {
                   <td className="pr-4 py-1 text-ink">{s.label}</td>
                   <td className="pr-4"><Cell c={s.utilisation} /></td>
                   <td className="pr-4"><Cell c={s.meanWait} /></td>
+                  <td className="pr-4"><Cell c={s.newItemWait} /></td>
                   <td className="pr-4"><Cell c={s.backlogAtEnd} /></td>
-                  <td className={s.overload ? 'text-red-400' : 'text-gray-500'}>{s.overload || 'no'}</td>
+                  <td className={OVERLOAD_COLOUR[s.overload.level]}>
+                    {s.overload.text}
+                    {s.overload.detail && <span className="text-gray-500 text-[11px] ml-1">({s.overload.detail})</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>

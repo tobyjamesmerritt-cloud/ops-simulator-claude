@@ -84,6 +84,41 @@ describe('overload rule (one run)', () => {
     expect(ov.a.peakRatio).toBeLessThan(1)
   })
 
+  it('SIM-114: flags a step falling behind long before the backlog limit, with the numbers', () => {
+    const r = runNetwork(overloaded, { duration: 5 * DAY, seed: 1, bucketMinutes: DAY })
+    const { a } = detectOverload(r.timeline!)
+    expect(a.overloaded).toBe(false)
+    expect(a.fallingBehind).toBe(true)
+    expect(a.arrivedPerDay).toBeCloseTo(144, 0)
+    expect(a.canDoPerDay).toBeCloseTo(72, 6)
+    // About 360 waiting at 72 a day: about 5 days.
+    expect(a.minutesToClear / DAY).toBeCloseTo(r.steps.a.waitingAtEnd / 72, 6)
+    expect(detectOverload(runNetwork(healthy, { duration: 60 * DAY, seed: 3, bucketMinutes: DAY }).timeline!).a.fallingBehind).toBe(false)
+  })
+
+  it('SIM-114: working off a starting backlog is not falling behind', () => {
+    const m: NetworkModel = {
+      ...overloaded,
+      steps: [{ ...overloaded.steps[0], servers: 3 }],
+      startingInventory: [{ at: 'a', count: 5000 }],
+    }
+    const { a } = detectOverload(runNetwork(m, { duration: 5 * DAY, seed: 1, bucketMinutes: DAY }).timeline!)
+    expect(a.backlogByDay[4]).toBeGreaterThan(1000)
+    expect(a.fallingBehind).toBe(false)
+  })
+
+  it('SIM-114: a step nobody ever starts work at is behind, with no pace to give', () => {
+    // The only shift is on Sunday and the run is Monday to Tuesday.
+    const m: NetworkModel = {
+      ...overloaded,
+      steps: [{ id: 'a', shifts: [{ name: 'Sunday', days: ['sun'], start: '09:00', end: '17:00', headcount: 1 }], service: constant(20), routes: [{ to: 'out', share: 100 }] }],
+    }
+    const { a } = detectOverload(runNetwork(m, { duration: 2 * DAY, seed: 1, bucketMinutes: DAY }).timeline!)
+    expect(a.fallingBehind).toBe(true)
+    expect(a.canDoPerDay).toBeNaN()
+    expect(a.minutesToClear).toBeNaN()
+  })
+
   it('rejects periods that do not fit into a day, and a bad multiple', () => {
     const r = runNetwork(overloaded, { duration: 5 * DAY, seed: 1, bucketMinutes: 1000 })
     expect(() => detectOverload(r.timeline!)).toThrow(/fit whole into a day/)

@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import type { Connection, Workflow, WorkflowNode } from '../src/types'
-import { buildResultsView, formatDuration, formatPercent, rangeCell } from '../src/results/results-view'
+import { buildResultsView, formatDuration, formatPercent, overloadCell, rangeCell } from '../src/results/results-view'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { rangeOf } from '../src/simulation/des/run-summary'
 import { toFlowElements } from '../src/canvas/flow-elements'
@@ -61,7 +61,8 @@ describe('results view: built from a run', () => {
     if (view.kind !== 'done' || outcome.status !== 'done') throw new Error('expected a finished run')
     expect(view.replications).toBe(8)
     expect(view.steps.map((s) => s.label)).toEqual(['Work'])
-    expect(view.steps[0].overload).toBe('')
+    expect(view.steps[0].overload).toEqual({ level: 'no', text: 'No', detail: '' })
+    expect(view.caution).toBe('')
     expect(view.totals.map((t) => t.label)).toContain('Finished: Done')
     // The busy figure is the engine's own median, not a recalculation.
     expect(view.steps[0].utilisation.mid).toBe(formatPercent(outcome.summary.steps.work.utilisation.p50))
@@ -79,8 +80,51 @@ describe('results view: built from a run', () => {
     const outcome = await runWorkflow({ ...w, nodes: nodesWithLowThreshold }, { replications: 6 }, inThreadExecutor)
     const view = buildResultsView(outcome)
     if (view.kind !== 'done') throw new Error('expected a finished run')
-    expect(view.steps[0].overload).toMatch(/^\d+ of 6 runs/)
-    expect(view.headline).toContain('Overloaded: Work (')
+    expect(view.steps[0].overload.level).toBe('yes')
+    expect(view.steps[0].overload.detail).toMatch(/falling behind in 6 of 6 runs; backlog limit passed in \d of 6 runs, from day \d/)
+    expect(view.headline).toContain('Overloaded: Work.')
+  })
+
+  it('SIM-114 (REQ-001, REQ-011): a flooded intake shows every step that cannot keep up, nobody over 100% busy, and the real wait', async () => {
+    const project = currentWorkflow(parseProject(JSON.stringify(simpleExample)))
+    const flooded: Workflow = {
+      ...project,
+      nodes: project.nodes.map((n) => {
+        if (n.type === 'input') return { ...n, params: { ...n.params, demandRate: 2000 } } as WorkflowNode
+        if (n.label === 'Intake') return { ...n, params: { ...n.params, staffCount: 2 } } as WorkflowNode
+        return n
+      }),
+    }
+    const outcome = await runWorkflow(flooded, {}, inThreadExecutor)
+    const view = buildResultsView(outcome)
+    if (view.kind !== 'done' || outcome.status !== 'done') throw new Error('expected a finished run')
+    // Intake is about 8 times over; the three steps after it get 20 to 40% too much.
+    expect(view.steps.map((s) => s.overload.level)).toEqual(['yes', 'yes', 'yes', 'yes'])
+    expect(view.headline).toContain('Overloaded: Intake, Good to go, Fix what is missing, Escalations.')
+    expect(view.steps[1].overload.text).toMatch(/^Yes: 18\d arrive a day, it can do 1[23]\d$/)
+    // Day 12, not 11: the backlog grows by about 0.87 days of intake a day, and days count from 1.
+    expect(view.steps[0].overload.detail).toContain('from day 12')
+    for (const s of Object.values(outcome.summary.steps)) {
+      expect(s.utilisation.p90).toBeLessThanOrEqual(1)
+      expect(s.utilisation.p50).toBeGreaterThan(0.95)
+    }
+    // About 24,400 waiting at about 260 a day: some 94 days, not the 6 days of those served.
+    const intake = Object.values(outcome.summary.steps)[0]
+    expect(intake.overload.minutesToClear.p50 / 1440).toBeGreaterThan(85)
+    expect(intake.overload.minutesToClear.p50 / 1440).toBeLessThan(105)
+    expect(view.caution).toMatch(/count only items that got through/)
+  })
+
+  it('SIM-114: falling behind in a minority of runs reads "At times", not overloaded', async () => {
+    const outcome = await runWorkflow(shop(3), { replications: 8 }, inThreadExecutor)
+    if (outcome.status !== 'done') throw new Error('expected a finished run')
+    const cell = (runsFallingBehind: number) => {
+      const summary = structuredClone(outcome.summary)
+      summary.steps.work.overload.runsFallingBehind = runsFallingBehind
+      return overloadCell(summary, 'work')
+    }
+    expect(cell(3)).toEqual({ level: 'sometimes', text: 'At times', detail: 'falling behind in 3 of 8 runs' })
+    expect(cell(4).level).toBe('yes')
   })
 })
 
