@@ -5,7 +5,8 @@
  *
  * Mapping:
  * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day.
- * - processor -> step: `staffCount` workers on duty 24/7. Handle time is the step's
+ * - processor -> step: `staffCount` workers, on duty during the step's own working hours
+ *                or else the ones in the settings (SIM-112). Handle time is the step's
  *                `handleTimeCurve` (any curve from the library, SIM-41) or, in files
  *                without one, `meanHandleTime` minutes with the "flat"/"bell" shape.
  *                Finished work is split IGO / NIGO / escalate.
@@ -22,6 +23,7 @@ import { exponential, lognormal, type Sampler } from '../simulation/des/distribu
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
 import { STEP_OUTPUTS, describeOutput } from './step-outputs'
+import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -66,6 +68,8 @@ export interface CompileResult {
   labels: Record<string, string>
   /** Shrinkage percentage applied to every step (SIM-45). */
   shrinkagePercent: number
+  /** Hours each step works, by step id (SIM-112). */
+  workingHours: Record<string, WorkingHours>
 }
 
 type Params = Record<string, unknown>
@@ -86,6 +90,8 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   const warnings: CompileIssue[] = []
   const overloadMultiple: Record<string, number> = {}
   const labels: Record<string, string> = {}
+  const workingHours: Record<string, WorkingHours> = {}
+  const defaultHours = workingHoursOf(workflow.settings ?? ({} as Workflow['settings']))
   const err = (id: string, message: string): void => { errors.push({ id, message }) }
 
   const nodes = new Map<string, WorkflowNode>()
@@ -183,6 +189,16 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         if (dist !== 'flat' && dist !== 'bell') { err(n.id, `"${name}": handle time shape must be "flat" or "bell"`); ok = false }
       }
 
+      const ownHours = p?.workingHours as WorkingHours | undefined
+      const hours = ownHours ?? defaultHours
+      workingHours[n.id] = hours
+      const hoursIssue = workingHoursIssue(hours)
+      if (hoursIssue) {
+        // The shared setting is reported once, below.
+        if (ownHours) err(n.id, `Step "${name}": ${hoursIssue}`)
+        ok = false
+      }
+
       // Routing split must total exactly 100% (CLAUDE.md constraint 5).
       const shares: Record<'igo' | 'nigo' | 'escalate', number> = {
         igo: (num(p, 'igoRate') ?? 0) * 100,
@@ -246,13 +262,20 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         const service: Sampler = curve !== undefined
           ? curveFromSpec(curve as CurveSpec, `${n.id}.handleTimeCurve`)
           : dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
-        steps.push({ id: n.id, servers: staff!, service, routes })
+        const staffing = isAroundTheClock(hours)
+          ? { servers: staff! }
+          : { shifts: [{ name: 'Working hours', ...hours, headcount: staff! }] }
+        steps.push({ id: n.id, ...staffing, service, routes })
       }
     }
   }
 
   if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'Add an input, so that work arrives.')
   if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'Add an end point, so that work can finish.')
+
+  const usesDefaultHours = workflow.nodes.some((n) => n.type === 'processor' && !(n.params as Params | undefined)?.workingHours)
+  const defaultHoursIssue = usesDefaultHours ? workingHoursIssue(defaultHours) : null
+  if (defaultHoursIssue) err('', `Working hours for every step: ${defaultHoursIssue}`)
 
   const shrinkagePercent = shrinkagePercentOf(workflow.settings ?? ({} as Workflow['settings']))
   const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
@@ -287,5 +310,5 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       })
     }
   }
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours }
 }

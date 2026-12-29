@@ -2,9 +2,11 @@ import { create } from 'zustand'
 import type { Workflow } from '../types'
 import { currentWorkflow, emptyProject, withCurrentWorkflow, type Project } from '../project/project'
 import { DEFAULT_SHRINKAGE_PERCENT } from '../utils/shrinkage-setting'
+import { DEFAULT_WORKING_HOURS } from '../utils/working-hours'
 
 const DEFAULT_PROJECT = emptyProject({
   granularity: 'hour', speed: 1, runDuration: 100, shrinkagePercent: DEFAULT_SHRINKAGE_PERCENT,
+  workingHours: DEFAULT_WORKING_HOURS,
 })
 
 interface WorkflowState {

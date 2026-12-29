@@ -10,6 +10,7 @@ import { rangeOf } from '../src/simulation/des/run-summary'
 import { toFlowElements } from '../src/canvas/flow-elements'
 import example from '../examples/reference-auto-pd.project.json'
 import simpleExample from '../examples/simple.project.json'
+import { AROUND_THE_CLOCK } from '../src/utils/working-hours'
 import { currentWorkflow } from '../src/project/project'
 import { parseProject, projectNotices } from '../src/project/project-file'
 import { compileWorkflow } from '../src/utils/compile-workflow'
@@ -25,7 +26,7 @@ const connections: Connection[] = [
   { id: 'b', fromNode: 'work', fromPort: 'igo', toNode: 'done', toPort: 'claims' },
 ]
 const shop = (staff: number): Workflow =>
-  ({ nodes: nodes(staff), connections, settings: { granularity: 'hour', speed: 1, runDuration: 72 } })
+  ({ nodes: nodes(staff), connections, settings: { granularity: 'hour', speed: 1, runDuration: 72, workingHours: AROUND_THE_CLOCK } })
 
 describe('results view: formatting', () => {
   it('shows durations in minutes, hours or days', () => {
@@ -87,11 +88,13 @@ describe('results view: built from a run', () => {
 
   it('SIM-114 (REQ-001, REQ-011): a flooded intake shows every step that cannot keep up, nobody over 100% busy, and the real wait', async () => {
     const project = currentWorkflow(parseProject(JSON.stringify(simpleExample)))
+    // Round the clock, one person at each step after intake.
     const flooded: Workflow = {
       ...project,
+      settings: { ...project.settings, workingHours: AROUND_THE_CLOCK },
       nodes: project.nodes.map((n) => {
         if (n.type === 'input') return { ...n, params: { ...n.params, demandRate: 2000 } } as WorkflowNode
-        if (n.label === 'Intake') return { ...n, params: { ...n.params, staffCount: 2 } } as WorkflowNode
+        if (n.type === 'processor') return { ...n, params: { ...n.params, staffCount: n.label === 'Intake' ? 2 : 1 } } as WorkflowNode
         return n
       }),
     }
@@ -105,7 +108,7 @@ describe('results view: built from a run', () => {
     // Day 12, not 11: the backlog grows by about 0.87 days of intake a day, and days count from 1.
     expect(view.steps[0].overload.detail).toContain('from day 12')
     for (const s of Object.values(outcome.summary.steps)) {
-      expect(s.utilisation.p90).toBeLessThanOrEqual(1)
+      expect(s.utilisation.p90).toBeLessThanOrEqual(1 + 1e-9)
       expect(s.utilisation.p50).toBeGreaterThan(0.95)
     }
     // About 24,400 waiting at about 260 a day: some 94 days, not the 6 days of those served.
@@ -113,6 +116,19 @@ describe('results view: built from a run', () => {
     expect(intake.overload.minutesToClear.p50 / 1440).toBeGreaterThan(85)
     expect(intake.overload.minutesToClear.p50 / 1440).toBeLessThan(105)
     expect(view.caution).toMatch(/count only items that got through/)
+  })
+
+  it('SIM-114: with office hours, daily capacity averages in the days off and nobody passes 100% busy', async () => {
+    const project = currentWorkflow(parseProject(JSON.stringify(simpleExample)))
+    const nodes = project.nodes.map((n) => (n.type === 'input' ? { ...n, params: { ...n.params, demandRate: 2000 } } as WorkflowNode : n))
+    const outcome = await runWorkflow({ ...project, nodes }, {}, inThreadExecutor)
+    if (outcome.status !== 'done') throw new Error('expected a finished run')
+    const intake = Object.values(outcome.summary.steps)[0]
+    expect(intake.overload.runsFallingBehind).toBe(30)
+    // 4 people x 48 ten-minute items x 90% available x 5 days in 7: about 123 a day.
+    expect(intake.overload.canDoPerDay.p50).toBeGreaterThan(115)
+    expect(intake.overload.canDoPerDay.p50).toBeLessThan(135)
+    for (const s of Object.values(outcome.summary.steps)) expect(s.utilisation.p90).toBeLessThanOrEqual(1 + 1e-9)
   })
 
   it('SIM-114: falling behind in a minority of runs reads "At times", not overloaded', async () => {

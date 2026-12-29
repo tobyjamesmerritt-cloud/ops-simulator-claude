@@ -2,6 +2,7 @@
  * SIM-41 on the canvas: a step's handle time can be any curve from the library, or a
  * drawn one, saved in the project file and used by the run.
  */
+import { AROUND_THE_CLOCK } from '../src/utils/working-hours'
 import { describe, it, expect } from 'vitest'
 import type { Connection, Workflow, WorkflowNode } from '../src/types'
 import { compileWorkflow, BELL_HANDLE_TIME_CV } from '../src/utils/compile-workflow'
@@ -23,7 +24,7 @@ const wf = (step: Record<string, unknown>): Workflow => {
     { id: 'a', fromNode: 'in', fromPort: 'claims', toNode: 's', toPort: 'claims' },
     { id: 'b', fromNode: 's', fromPort: 'igo', toNode: 'out', toPort: 'claims' },
   ]
-  return { nodes, connections, settings: { granularity: 'day', speed: 1, runDuration: 20, shrinkagePercent: 0 } }
+  return { nodes, connections, settings: { granularity: 'day', speed: 1, runDuration: 20, shrinkagePercent: 0, workingHours: AROUND_THE_CLOCK } }
 }
 
 describe('curve picker helpers', () => {

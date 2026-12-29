@@ -176,6 +176,19 @@
   "settings": {
     "granularity": "day",
     "speed": 1,
-    "runDuration": 14
+    "runDuration": 14,
+    "workingHours": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "start": "00:00",
+      "end": "24:00"
+    }
   }
 }

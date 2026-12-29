@@ -16,6 +16,7 @@ import { CURVE_LIBRARY, validateCurve } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
+import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
 import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
 import { currentWorkflow, DEFAULT_PROJECT_NAME, type Project } from './project'
 
@@ -144,6 +145,15 @@ function shapeProblems(file: Json): string[] {
       for (const p of info.params) number(value, p, at)
     }
   }
+  const shift = (s: unknown, where: string): void => {
+    if (!isObject(s)) { bad(where, 'must be an object'); return }
+    if (!Array.isArray(s.days) || !s.days.every((d) => WEEKDAYS.includes(d as Weekday))) bad(where, `needs days from ${WEEKDAYS.join(', ')}`)
+    const start = isText(s.start) ? parseClock(s.start) : undefined
+    const end = isText(s.end) ? parseClock(s.end) : undefined
+    if (start === undefined || end === undefined || s.start === '24:00' || start === end) {
+      bad(where, 'needs a start and a different end as "HH:MM"')
+    }
+  }
 
   text(file, 'name', 'the project')
 
@@ -152,16 +162,7 @@ function shapeProblems(file: Json): string[] {
     number(team, 'headcount', at)
     number(team, 'shrinkagePercent', at)
     if (!Array.isArray(team.shifts)) { bad(at, 'needs a list of shifts'); return }
-    team.shifts.forEach((s: unknown, i) => {
-      const where = `${at}.shifts[${i + 1}]`
-      if (!isObject(s)) { bad(where, 'must be an object'); return }
-      if (!Array.isArray(s.days) || !s.days.every((d) => WEEKDAYS.includes(d as Weekday))) bad(where, `needs days from ${WEEKDAYS.join(', ')}`)
-      const start = isText(s.start) ? parseClock(s.start) : undefined
-      const end = isText(s.end) ? parseClock(s.end) : undefined
-      if (start === undefined || end === undefined || s.start === '24:00' || start === end) {
-        bad(where, 'needs a start and a different end as "HH:MM"')
-      }
-    })
+    team.shifts.forEach((s: unknown, i) => shift(s, `${at}.shifts[${i + 1}]`))
   })
 
   list(file.workTypes, 'workTypes', (type, at) => {
@@ -187,6 +188,7 @@ function shapeProblems(file: Json): string[] {
       for (const key of NUMBER_PARAMS[type]) {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
+      if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
     })
     list(map.connections, 'currentState.connections', (c, at) => {
@@ -217,6 +219,7 @@ function shapeProblems(file: Json): string[] {
     if (!(isNumber(s.runDuration) && Number.isFinite(s.runDuration) && s.runDuration > 0)) bad('settings', 'needs runDuration as a number above 0')
     number(s, 'speed', 'settings')
     if (s.startDate !== undefined && !isRealDate(s.startDate)) bad('settings', 'needs startDate as a real date, "YYYY-MM-DD"')
+    if (s.workingHours !== undefined) shift(s.workingHours, 'settings.workingHours')
     if (s.shrinkagePercent !== undefined) number(s, 'shrinkagePercent', 'settings')
   }
   return out
@@ -231,6 +234,10 @@ export function projectNotices(project: Project): string[] {
   const { nodes } = project.currentState
   // A new, empty map is not a mistake.
   if (nodes.length > 0) out.push(...compileWorkflow(currentWorkflow(project)).errors.map((e) => e.message))
+
+  if (project.settings.workingHours === undefined && nodes.some((n) => n.type === 'processor')) {
+    out.push(`this file was saved before working hours were added, when people worked around the clock; steps now work ${describeWorkingHours(DEFAULT_WORKING_HOURS)}, so results will differ. You can change this under Simulation settings`)
+  }
 
   for (const t of project.teams) {
     if (!(Number.isInteger(t.headcount) && t.headcount >= 0)) out.push(`team "${t.name}": headcount must be a whole number, 0 or more`)

@@ -13,6 +13,7 @@
  * This lives outside src/simulation because it uses the canvas compiler.
  */
 import type { Workflow } from '../types'
+import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue } from '../utils/compile-workflow'
 import {
   DEFAULT_REPLICATIONS,
@@ -57,6 +58,8 @@ export type RunOutcome =
       chunks: number
       /** Shrinkage percentage the run assumed (SIM-45). */
       shrinkagePercent: number
+      /** Hours worked: the shared setting, and what each step used (SIM-112). */
+      workingHours: { shared: WorkingHours; byStep: Record<string, WorkingHours> }
       /** The period the run covered. No start date in projects that never chose one. */
       period: { startDate?: string; minutes: number }
     }
@@ -146,6 +149,7 @@ export async function runWorkflow(
     labels: compiled.labels,
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,
+    workingHours: { shared: workingHoursOf(workflow.settings), byStep: compiled.workingHours },
     period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }
