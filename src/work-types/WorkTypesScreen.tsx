@@ -11,11 +11,15 @@ import {
   addWorkType, minutesPerTouch, NEW_CLOSED_WITHOUT_PAYMENT, NEW_WORK_TYPE, removeWorkType, setClosedWithoutPayment, sharesTotal100,
   targetIssue, totalShare, updateWorkType, workTypeIssues, workTypeName, workTypesOf,
 } from '../utils/work-types'
+import { hoursADay, workingHoursOf } from '../utils/working-hours'
 
 const cardClass = 'rounded-lg border border-gray-700 bg-gray-800 p-4'
 const buttonClass = 'rounded bg-gray-700 px-3 py-1 text-sm hover:bg-gray-600'
 
 const shown = (n: number, unit = ''): string => (Number.isFinite(n) ? `${Math.round(n * 10) / 10}${unit}` : '—')
+
+/** The shared working day, for a time entered in days. */
+const useDayMinutes = (): number => hoursADay(workingHoursOf(useWorkflowStore((s) => s.workflow.settings))) * 60
 
 /** Applies an edit to the latest workflow, so quick edits in a row never undo each other. */
 function edit(change: (w: Workflow) => Workflow, description: string, box?: string): void {
@@ -105,6 +109,7 @@ function Heading({ label, tip }: { label: string; tip: string }) {
 }
 
 function Row({ type, timeOpen, toggleTime }: { type: WorkType; timeOpen: boolean; toggleTime: () => void }) {
+  const dayMinutes = useDayMinutes()
   const name = workTypeName(type)
   const set = (what: string, change: Partial<WorkType>, box?: string): void =>
     edit((w) => updateWorkType(w, type.id, change), `Change work type “${name}”: ${what}`, box && `${type.id} ${box}`)
@@ -159,7 +164,7 @@ function Row({ type, timeOpen, toggleTime }: { type: WorkType; timeOpen: boolean
           <td colSpan={7} className="pb-3">
             <div className="max-w-sm rounded border border-gray-700 p-3">
               <CurveEditor
-                label={`Touch time for ${name}`} unit="min" curve={type.touchTime}
+                label={`Touch time for ${name}`} unit="min" dayMinutes={dayMinutes} curve={type.touchTime}
                 onChange={(touchTime, box) => set('touch time', { touchTime }, box && `touch time ${box}`)}
               />
               <p className="mt-1 text-xs text-gray-400">One touch: {shown(minutesPerTouch(type), ' min')} on average</p>
@@ -189,6 +194,7 @@ function Totals({ types }: { types: readonly WorkType[] }) {
 }
 
 function ClosedEarly({ closed, nodes }: { closed: ClosedWithoutPayment | undefined; nodes: WorkflowNode[] }) {
+  const dayMinutes = useDayMinutes()
   const set = (what: string, change: Partial<ClosedWithoutPayment>, box?: string): void =>
     edit(
       (w) => (w.closedWithoutPayment ? setClosedWithoutPayment(w, { ...w.closedWithoutPayment, ...change }) : w),
@@ -218,7 +224,7 @@ function ClosedEarly({ closed, nodes }: { closed: ClosedWithoutPayment | undefin
             <NodeChoice label="Leaves by end point" type="endpoint" nodes={nodes} value={closed.endId} onChange={(endId) => set('end point', { endId })} />
             <p className="text-xs text-gray-500">Starts with default values. Change them to match your work.</p>
           </div>
-          <CurveEditor label="Touch time to close it" unit="min" curve={closed.touchTime} onChange={(touchTime, box) => set('touch time', { touchTime }, box && `touch time ${box}`)} />
+          <CurveEditor label="Touch time to close it" unit="min" dayMinutes={dayMinutes} curve={closed.touchTime} onChange={(touchTime, box) => set('touch time', { touchTime }, box && `touch time ${box}`)} />
         </div>
       )}
     </section>

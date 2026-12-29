@@ -11,9 +11,11 @@ import { inputClass } from './fields'
 const minutes = (n: number): string => (Number.isFinite(n) ? `${Math.round(n * 10) / 10} min` : 'not set')
 
 /** How long each work type takes at a step: as the step says, one touch of the work type, or a time of its own (SIM-54). */
-export default function StepTimes({ stepCurve, times, onChange }: {
+export default function StepTimes({ stepCurve, times, dayMinutes, onChange }: {
   stepCurve: CurveSpec | null
   times: Record<string, StepTime> | undefined
+  /** Length of a working day here, for a time entered in days. */
+  dayMinutes: number
   /** `box` names the box typed in; it is left out for a one-off choice. */
   onChange: (workType: string, times: Record<string, StepTime>, box?: string) => void
 }) {
@@ -52,7 +54,7 @@ export default function StepTimes({ stepCurve, times, onChange }: {
             </label>
             {typeof time === 'object' && (
               <div className="border-l-2 border-gray-600 pl-2">
-                <CurveEditor label={`Time for ${workTypeName(type)}`} unit="min" curve={time} onChange={set} />
+                <CurveEditor label={`Time for ${workTypeName(type)}`} unit="min" dayMinutes={dayMinutes} curve={time} onChange={set} />
               </div>
             )}
           </div>

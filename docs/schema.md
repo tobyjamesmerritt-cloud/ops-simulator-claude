@@ -74,8 +74,14 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 | `uniform` | `min`, `max` |
 | `exponential` | `mean` |
 | `triangular` | `min`, `mode`, `max` |
-| `lognormal` | `mean`, `cv` (spread relative to the mean) |
+| `lognormal` | `mean`, `cv` (spread relative to the mean). Optional `typicalSlow`, see below |
 | `histogram` | `bins`: a list of `from`, `to` and `share`; shares total exactly 100 |
+
+`typicalSlow` (`typical`, `slow`, `unitMinutes`) is there when the user entered the curve as a typical and
+a slow time, such as 12 (40) days: half take 12 days or less, and 1 in 10 take 40 days or more. The two
+numbers are kept as typed, and `unitMinutes` is the length of one unit: 1 for minutes, 60 for hours, 480
+for days of 8 hours. A run uses `mean` (in minutes) and `cv`, which the app works out from the pair. A
+file where they disagree opens, but does not run until the times are entered again.
 
 ## What a run uses today
 A run uses `currentState`, `workTypes`, `closedWithoutPayment` and `settings`. Teams (SIM-53) and future states
