@@ -30,7 +30,7 @@
         },
         "label": "Intake",
         "params": {
-          "staffCount": 1,
+          "staffCount": 4,
           "ratePerStaff": 0,
           "meanHandleTime": 10,
           "handleTimeDist": "bell",
@@ -50,7 +50,7 @@
         },
         "label": "Good to go",
         "params": {
-          "staffCount": 1,
+          "staffCount": 3,
           "ratePerStaff": 0,
           "meanHandleTime": 10,
           "handleTimeDist": "bell",
@@ -70,7 +70,7 @@
         },
         "label": "Fix what is missing",
         "params": {
-          "staffCount": 1,
+          "staffCount": 3,
           "ratePerStaff": 0,
           "meanHandleTime": 30,
           "handleTimeDist": "bell",
@@ -90,7 +90,7 @@
         },
         "label": "Escalations",
         "params": {
-          "staffCount": 1,
+          "staffCount": 3,
           "ratePerStaff": 0,
           "meanHandleTime": 60,
           "handleTimeDist": "bell",
@@ -167,6 +167,17 @@
   "settings": {
     "granularity": "day",
     "speed": 1,
-    "runDuration": 14
+    "runDuration": 14,
+    "workingHours": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "start": "09:00",
+      "end": "17:00"
+    }
   }
 }

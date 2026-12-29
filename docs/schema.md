@@ -44,7 +44,7 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
 | `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`) |
-| `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1 |
+| `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 
@@ -55,7 +55,9 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 
 ## Settings
 `granularity` (`"minute"`, `"hour"` or `"day"`) and `runDuration` give the run length: 30 with `"day"` is
-30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step until steps use teams (10 when missing). `speed` is not used.
+30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step until steps use teams (10 when missing).
+`workingHours` (`days`, `start`, `end`, as in a team's shift) is when every step works, unless the step has its own
+(8 hours from 09:00, Monday to Friday, when missing). For around the clock, use all seven days, `"00:00"` and `"24:00"`. `speed` is not used.
 
 ## Curves
 `{ "type": …, … }` with one of these types. Numbers are 0 or more.

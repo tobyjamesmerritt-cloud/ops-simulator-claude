@@ -10,6 +10,7 @@ import { replicate } from '../src/simulation/des/replications'
 import { createRng } from '../src/simulation/des/rng'
 import { mmc } from '../src/simulation/des/queueing-theory'
 import { AUTO_CLAIMS_PER_MINUTE, DAY, referenceAutoPd } from './fixtures/reference-auto-pd'
+import { AROUND_THE_CLOCK } from '../src/utils/working-hours'
 import { NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
 function expectClose(sim: { mean: number; ci95: number }, theory: number): void {
@@ -28,8 +29,9 @@ const junction = (id: string): WorkflowNode => ({ id, type: 'junction', position
 const end = (id: string): WorkflowNode => ({ id, type: 'endpoint', position: at, label: id })
 const conn = (fromNode: string, fromPort: Connection['fromPort'], toNode: string, toPort: Connection['toPort'] = 'claims'): Connection =>
   ({ id: `${fromNode}.${fromPort}->${toNode}`, fromNode, fromPort, toNode, toPort })
+// Staff on duty 24/7, because these tests compare with steady-state queueing theory.
 const wf = (nodes: WorkflowNode[], connections: Connection[]): Workflow =>
-  ({ nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 100 } })
+  ({ nodes, connections, settings: { granularity: 'hour', speed: 1, runDuration: 100, workingHours: AROUND_THE_CLOCK } })
 
 const messages = (w: Workflow): string => compileWorkflow(w).errors.map((e) => e.message).join(' | ')
 

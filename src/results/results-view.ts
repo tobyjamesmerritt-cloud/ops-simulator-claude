@@ -8,6 +8,7 @@
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
 import { describePeriod } from '../utils/run-period'
+import { describeWorkingHours } from '../utils/working-hours'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
@@ -98,6 +99,19 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
   return `${base} Overloaded: ${names}.`
 }
 
+/** Who works when, less shrinkage, and how the run starts. Steps with other hours are named. */
+function buildAssumptions(outcome: Extract<RunOutcome, { status: 'done' }>): string {
+  const { shared, byStep } = outcome.workingHours
+  const usual = describeWorkingHours(shared)
+  const own = Object.entries(byStep)
+    .map(([id, w]) => ({ id, hours: describeWorkingHours(w) }))
+    .filter((s) => s.hours !== usual)
+    .map((s) => `${label(outcome.labels, s.id)} (${s.hours})`)
+  const except = own.length ? `, except ${own.join('; ')}` : ''
+  return `Assumes people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work). ` +
+    'New work arrives at any hour, nights and weekends included. The run starts with no work waiting, so the first days look better than usual.'
+}
+
 export function buildResultsView(outcome: RunOutcome): ResultsView {
   if (outcome.status === 'invalid') {
     return {
@@ -126,7 +140,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     kind: 'done',
     headline: buildHeadline(summary, labels),
     period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
-    assumptions: `Assumes people are on duty 24 hours a day, 7 days a week, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work), and that no work is waiting at the start. Real days will look worse.`,
+    assumptions: buildAssumptions(outcome),
     totals,
     steps,
     warnings: outcome.warnings.map((w) => w.message),
