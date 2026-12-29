@@ -6,6 +6,7 @@ import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import Inspector from './inspector/Inspector'
 import ResultsPanel from './results/ResultsPanel'
+import ArrivalsScreen from './arrivals/ArrivalsScreen'
 import WorkTypesScreen from './work-types/WorkTypesScreen'
 import RunDialog from './run/RunDialog'
 import { compileWorkflow } from './utils/compile-workflow'
@@ -19,7 +20,7 @@ import simpleExample from '../examples/simple.project.json'
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-type AppMode = 'build' | 'work types' | 'run'
+type AppMode = 'build' | 'work types' | 'arrivals' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
@@ -32,6 +33,9 @@ export default function App() {
   const startRun = useRunStore((s) => s.start)
   const resetRun = useRunStore((s) => s.reset)
   const running = useRunStore((s) => s.phase === 'running')
+
+  /** The other modes are screens of their own, in place of the map. */
+  const onMap = mode === 'build' || mode === 'run'
 
   const run = (): void => {
     setChoosingPeriod(false)
@@ -92,7 +96,7 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-full bg-gray-900 text-ink">
-      <header className="flex items-center gap-4 px-4 py-2 bg-gray-800 border-b border-gray-700 shrink-0">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 bg-gray-800 border-b border-gray-700 shrink-0">
         <span className="font-semibold text-lg tracking-tight">OPS Simulator</span>
         <button onClick={newWorkflow} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
           New
@@ -134,6 +138,14 @@ export default function App() {
             Work types
           </button>
           <button
+            onClick={() => setMode('arrivals')}
+            className={`px-3 py-1 rounded text-sm font-medium transition-colors ${
+              mode === 'arrivals' ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'
+            }`}
+          >
+            Arrivals
+          </button>
+          <button
             onClick={askToRun}
             disabled={running}
             className={`px-3 py-1 rounded text-sm font-medium transition-colors disabled:opacity-60 ${
@@ -152,15 +164,16 @@ export default function App() {
       )}
       {choosingPeriod && <RunDialog onStart={run} onClose={() => setChoosingPeriod(false)} />}
       {mode === 'work types' && <WorkTypesScreen />}
+      {mode === 'arrivals' && <ArrivalsScreen />}
       <ReactFlowProvider>
         {/* Hidden, not removed, so the map keeps its zoom and position. As in Run, its keys are off. */}
-        <div className={mode === 'work types' ? 'hidden' : 'flex flex-1 overflow-hidden'}>
+        <div className={!onMap ? 'hidden' : 'flex flex-1 overflow-hidden'}>
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
             <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} />
             <ResultsPanel />
           </div>
-          {mode !== 'work types' && <Inspector mode={mode} />}
+          {onMap && <Inspector mode={mode} onOpenArrivals={() => setMode('arrivals')} />}
         </div>
       </ReactFlowProvider>
     </div>
