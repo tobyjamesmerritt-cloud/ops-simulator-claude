@@ -23,9 +23,10 @@ function fullProject(): Project {
       { id: 't2', name: 'Night desk', headcount: 4, shrinkagePercent: 30, shifts: [{ days: ['sat', 'sun'], start: '21:00', end: '24:00' }, { days: ['mon'], start: '22:00', end: '06:00' }] },
     ],
     workTypes: [
-      { id: 'w1', name: 'Short', sharePercent: 33.3, touches: 2, touchTime: { type: 'lognormal', mean: 95, cv: 0.8 } },
+      { id: 'w1', name: 'Short', sharePercent: 33.3, touches: 2, touchTime: { type: 'lognormal', mean: 95, cv: 0.8 }, target: { halfClosedDays: 14, mostClosedDays: 40 } },
       { id: 'w2', name: 'Long', sharePercent: 66.7, touches: 2.4, touchTime: { type: 'histogram', bins: [{ from: 0, to: 60, share: 100 }] } },
     ],
+    closedWithoutPayment: { sharePercent: 20, touchTime: { type: 'constant', value: 20 }, stepId: 'triage', endId: 'closed' },
     futureStates: [{ id: 'f1', name: 'Fewer hand-offs', changes: [{ kind: 'example', step: 'triage', to: 5 }] }],
   }
 }
@@ -118,6 +119,10 @@ describe('a bad file is refused and the message says why', () => {
     ['a shift on an unknown day', (f) => { f.teams[0].shifts[0].days = ['Monday'] }, /teams\[1\]\.shifts\[1\] needs days from mon/],
     ['a shift with a bad time', (f) => { f.teams[0].shifts[0].end = '25:00' }, /start and a different end/],
     ['two work types with one id', (f) => { f.workTypes[1].id = 'w1' }, /workTypes\[2\] repeats the id "w1"/],
+    ['a target that is not two numbers', (f) => { f.workTypes[0].target = { halfClosedDays: 'soon' } }, /workTypes\[1\]\.target needs halfClosedDays as a number/],
+    ['closed work without a curve', (f) => { delete f.closedWithoutPayment.touchTime }, /closedWithoutPayment\.touchTime must be a curve/],
+    ['a step time for a work type that is not there', (f) => { f.currentState.nodes[1].params.timeByType = { w9: 'touch' } }, /timeByType names "w9", which is not a work type/],
+    ['a step time that is not a curve', (f) => { f.currentState.nodes[1].params.timeByType = { w1: 5 } }, /timeByType\.w1 must be a curve/],
     ['an unknown curve', (f) => { f.workTypes[0].touchTime = { type: 'bell' } }, /workTypes\[1\]\.touchTime must be a curve/],
     ['a curve with bins that are not a list', (f) => { f.workTypes[1].touchTime.bins = 7 }, /needs bins/],
     ['a map without nodes', (f) => { delete f.currentState.nodes }, /currentState\.nodes must be a list/],
@@ -152,14 +157,13 @@ describe('an unfinished project opens, and says what is left', () => {
     p.workTypes[0].sharePercent = 30
     p.teams[0].headcount = NaN
     const notices = projectNotices(p).join('\n')
-    expect(notices).toMatch(/shares must total 100% \(got 96.7%\)/)
+    expect(notices).toMatch(/shares must total exactly 100% \(they total 96.7%\)/)
     expect(notices).toMatch(/"Adjusters": headcount/)
   })
 
-  it('says that teams and work types do not affect a run yet', () => {
+  it('says that teams do not affect a run yet', () => {
     expect(projectNotices(fullProject())).toEqual([
       expect.stringMatching(/^teams are kept .* does not use them yet/),
-      expect.stringMatching(/^work types are kept .* does not use them yet/),
     ])
   })
 

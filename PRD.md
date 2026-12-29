@@ -27,7 +27,7 @@ Its hand check says roughly what the simulator should show. A result far from it
 | Step | Where a team does work. Holds a queue. | Node type `processor` |
 | Input, end point | Where work arrives and leaves. | Node types `input`, `endpoint` |
 | Outside job | Work done by another party, with its own duration and pending reason. Uses none of our staff. | External waits in the engine; not on the map |
-| Work type | A kind of work with its own times and routes. | A place in the file; no screen, and runs do not use it yet |
+| Work type | A kind of work with its own times and routes. | Work types screen; runs use the mix and a time per step. Routes and outside waits per type are in the engine only |
 | Team | Headcount, shift pattern and shrinkage. No named people (REQ-012). | A place in the file; runs still use a people number on each step |
 | Shrinkage | Paid time not available for work, planned and unplanned. Never zero by default. | One percentage per project; per step in the engine |
 | Routing | Percent split out of a step (IGO / NIGO / escalate). Must total exactly 100%. | On each step |

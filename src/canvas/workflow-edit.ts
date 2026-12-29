@@ -119,11 +119,18 @@ export function moveNode(workflow: Workflow, id: string, position: { x: number; 
   }
 }
 
-/** Removes the nodes and every connection to or from them. */
+/**
+ * Removes the nodes and every connection to or from them. Work closed without payment also
+ * forgets them: ids are used again, so it would otherwise close at a later, different step.
+ */
 export function removeNodes(workflow: Workflow, ids: readonly string[]): Workflow {
   const gone = new Set(ids)
+  const closed = workflow.closedWithoutPayment
   return {
     ...workflow,
+    ...(closed && {
+      closedWithoutPayment: { ...closed, stepId: gone.has(closed.stepId) ? '' : closed.stepId, endId: gone.has(closed.endId) ? '' : closed.endId },
+    }),
     nodes: workflow.nodes.filter((n) => !gone.has(n.id)),
     connections: workflow.connections.filter((c) => !gone.has(c.fromNode) && !gone.has(c.toNode)),
   }

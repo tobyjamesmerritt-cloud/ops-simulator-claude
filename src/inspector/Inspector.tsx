@@ -1,10 +1,12 @@
-import type { ReactNode } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, TYPE_NAMES, updateNode } from '../canvas/workflow-edit'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
+import type { StepTime } from '../types'
 import CurveEditor from './CurveEditor'
+import { Field, inputClass, NumberField } from './fields'
+import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
@@ -20,48 +22,7 @@ interface InspectorProps {
  */
 type SetParams = (what: string, params: Record<string, unknown>, box?: string) => void
 
-const inputClass =
-  'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
-
 const exitButtonClass = 'w-full rounded border border-gray-600 px-2 py-1 text-xs text-ink hover:bg-gray-700 disabled:opacity-60'
-
-function Field({ label, hint, tip, children }: { label: string; hint?: string; tip?: string; children: ReactNode }) {
-  return (
-    <div className="relative">
-      <label className="block">
-        <span className="block pr-5 text-xs text-gray-400">{label}</span>
-        {children}
-        {hint && <span className="block text-[11px] text-gray-500 mt-0.5">{hint}</span>}
-      </label>
-      {tip && <Tip text={tip} className="absolute right-0 top-0" />}
-    </div>
-  )
-}
-
-/** A number box that stores NaN when empty, so the run reports the missing value instead of guessing. */
-function NumberField(props: {
-  label: string
-  hint?: string
-  tip?: string
-  value: unknown
-  step?: number
-  min?: number
-  onChange: (v: number) => void
-}) {
-  const v = typeof props.value === 'number' && Number.isFinite(props.value) ? props.value : ''
-  return (
-    <Field label={props.label} hint={props.hint} tip={props.tip}>
-      <input
-        type="number"
-        className={inputClass}
-        value={v}
-        step={props.step ?? 'any'}
-        min={props.min}
-        onChange={(e) => props.onChange(e.target.value === '' ? NaN : Number(e.target.value))}
-      />
-    </Field>
-  )
-}
 
 export default function Inspector({ mode }: InspectorProps) {
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
@@ -192,6 +153,12 @@ function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
           const params = { handleTimeCurve: curve, meanHandleTime: safeCurveMean(curve) }
           setParams('handle time', params, box && `handleTime ${box}`)
         }}
+      />
+      <StepTimes
+        dayMinutes={hoursADay((p.workingHours as WorkingHours | undefined) ?? sharedHours) * 60}
+        stepCurve={stepHandleTimeCurve(p)}
+        times={p.timeByType as Record<string, StepTime> | undefined}
+        onChange={(workType, timeByType, box) => setParams(`time for ${workType}`, { timeByType }, box && `timeByType ${box}`)}
       />
 
       {splits ? (
