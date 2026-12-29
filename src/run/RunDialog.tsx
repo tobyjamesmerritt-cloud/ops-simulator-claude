@@ -28,7 +28,10 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
   const start = (): void => {
     if (issue) return
     const { workflow, setWorkflow } = useWorkflowStore.getState()
-    setWorkflow({ ...workflow, settings: withPeriod(workflow.settings, startDate, days) })
+    setWorkflow(
+      { ...workflow, settings: withPeriod(workflow.settings, startDate, days) },
+      { description: 'Change the period of the run' },
+    )
     useResultsChoice.getState().choose(choice)
     onStart()
   }

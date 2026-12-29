@@ -28,7 +28,8 @@ export default function CurveEditor(props: {
   tip?: string
   unit: string
   curve: CurveSpec | null
-  onChange: (curve: CurveSpec) => void
+  /** `box` names the box typed in; it is left out for a one-off choice. */
+  onChange: (curve: CurveSpec, box?: string) => void
 }) {
   const { curve, unit, onChange } = props
   const info = CURVE_LIBRARY.find((c) => c.type === curve?.type)
@@ -71,7 +72,7 @@ export default function CurveEditor(props: {
                 min={0}
                 className={inputClass}
                 value={shown((curve as unknown as Record<string, unknown>)[key])}
-                onChange={(e) => onChange({ ...curve, [key]: num(e.target.value) } as CurveSpec)}
+                onChange={(e) => onChange({ ...curve, [key]: num(e.target.value) } as CurveSpec, key)}
               />
             </label>
             </div>
@@ -79,7 +80,7 @@ export default function CurveEditor(props: {
         </div>
       )}
 
-      {curve?.type === 'histogram' && <HistogramTable unit={unit} bins={curve.bins} onChange={(bins) => onChange({ type: 'histogram', bins })} />}
+      {curve?.type === 'histogram' && <HistogramTable unit={unit} bins={curve.bins} onChange={(bins, box) => onChange({ type: 'histogram', bins }, box)} />}
 
       <div className="text-xs text-gray-400">Average: {fmt(mean)} {unit}</div>
       {curve && problems.length > 0 && (
@@ -91,9 +92,9 @@ export default function CurveEditor(props: {
   )
 }
 
-function HistogramTable({ unit, bins, onChange }: { unit: string; bins: HistogramBin[]; onChange: (b: HistogramBin[]) => void }) {
+function HistogramTable({ unit, bins, onChange }: { unit: string; bins: HistogramBin[]; onChange: (b: HistogramBin[], box?: string) => void }) {
   const set = (i: number, key: keyof HistogramBin, v: number): void =>
-    onChange(bins.map((b, j) => (j === i ? { ...b, [key]: v } : b)))
+    onChange(bins.map((b, j) => (j === i ? { ...b, [key]: v } : b)), `range ${i} ${key}`)
   const total = bins.reduce((s, b) => s + (Number.isFinite(b.share) ? b.share : 0), 0)
   const cell = 'w-full rounded bg-gray-900 border border-gray-600 px-1 py-0.5 text-xs text-ink'
   return (

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { undoKey } from '../project/history'
 import { WEEKDAYS } from '../simulation/des/calendar'
 import { DEFAULT_WORKING_HOURS, dayName, hoursADay, toggleDay, withDay, workingHoursIssue, type WorkingHours } from '../utils/working-hours'
 
@@ -6,7 +7,11 @@ const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none disabled:opacity-60'
 
 /** Days, start time and hours a day. Hours are what people change most, so they are typed, not worked out from an end time. */
-export default function WorkingHoursEditor({ value, onChange }: { value: WorkingHours; onChange: (w: WorkingHours) => void }) {
+export default function WorkingHoursEditor({ value, onChange }: {
+  value: WorkingHours
+  /** `box` names the box typed in; it is left out for a one-off choice. */
+  onChange: (w: WorkingHours, box?: string) => void
+}) {
   const hours = hoursADay(value)
   // What is being typed, kept only while it is not a usable length yet.
   const [draft, setDraft] = useState<string | null>(null)
@@ -17,7 +22,7 @@ export default function WorkingHoursEditor({ value, onChange }: { value: Working
     if (text !== '' && h >= 1 / 60 && h <= 24) {
       setDraft(null)
       // A 24-hour day has no start of its own, so a shorter one goes back to the usual start.
-      onChange(withDay(value, hours === 24 ? DEFAULT_WORKING_HOURS.start : value.start, h))
+      onChange(withDay(value, hours === 24 ? DEFAULT_WORKING_HOURS.start : value.start, h), 'hours')
     } else setDraft(text)
   }
 
@@ -42,7 +47,7 @@ export default function WorkingHoursEditor({ value, onChange }: { value: Working
           <span className="block text-xs text-gray-400">Start</span>
           <input
             type="time" className={inputClass} value={value.start} disabled={hours === 24}
-            onChange={(e) => { if (e.target.value) onChange(withDay(value, e.target.value, hours)) }}
+            onChange={(e) => { if (e.target.value) onChange(withDay(value, e.target.value, hours), 'start') }}
           />
         </label>
         <label className="w-24">
@@ -50,6 +55,12 @@ export default function WorkingHoursEditor({ value, onChange }: { value: Working
           <input
             type="number" className={inputClass} min={0} max={24} step="any"
             value={draft ?? +hours.toFixed(2)} onChange={(e) => typeHours(e.target.value)} onBlur={() => setDraft(null)}
+            onKeyDown={(e) => {
+              // Text that is not saved yet is not an edit: undo puts the saved hours back.
+              if (draft === null || undoKey(e) !== 'undo') return
+              e.preventDefault()
+              setDraft(null)
+            }}
           />
         </label>
       </div>

@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
-import { joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, updateNode } from '../canvas/workflow-edit'
-import type { WorkflowNode } from '../types'
+import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, TYPE_NAMES, updateNode } from '../canvas/workflow-edit'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, workingHoursOf, type WorkingHours } from '../utils/working-hours'
@@ -15,12 +14,11 @@ interface InspectorProps {
   mode: 'build' | 'run'
 }
 
-const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
-  input: 'Input',
-  processor: 'Step',
-  junction: 'Junction',
-  endpoint: 'End point',
-}
+/**
+ * Changes a node's settings as one edit. `what` is the setting, as named on screen. `box`
+ * names the box typed in; leave it out for a one-off choice such as a list or a tick box.
+ */
+type SetParams = (what: string, params: Record<string, unknown>, box?: string) => void
 
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
@@ -73,9 +71,13 @@ export default function Inspector({ mode }: InspectorProps) {
   const node = workflow.nodes.find((n) => n.id === selectedNodeId)
   const editable = mode === 'build'
 
-  const setParam = (key: string, value: unknown): void => {
+  const setParams: SetParams = (what, params, box) => {
     if (!node) return
-    setWorkflow(updateNode(useWorkflowStore.getState().workflow, node.id, { params: { [key]: value } }))
+    const current = useWorkflowStore.getState().workflow
+    setWorkflow(updateNode(current, node.id, { params }), {
+      description: `Change ${describeNode(current, node.id)}: ${what}`,
+      box: box && `${node.id} ${box}`,
+    })
   }
   const p = (node?.params ?? {}) as Record<string, unknown>
 
@@ -100,17 +102,18 @@ export default function Inspector({ mode }: InspectorProps) {
             <input
               className={inputClass}
               value={node.label}
-              onChange={(e) =>
-                setWorkflow(updateNode(useWorkflowStore.getState().workflow, node.id, { label: e.target.value }))
-              }
+              onChange={(e) => {
+                const next = updateNode(useWorkflowStore.getState().workflow, node.id, { label: e.target.value })
+                setWorkflow(next, { description: `Rename to ${describeNode(next, node.id)}`, box: `${node.id} name` })
+              }}
             />
           </Field>
 
           {node.type === 'input' && (
             <>
-              <NumberField label="Work arriving" tip={TIPS.workArriving} value={p.demandRate} min={0} onChange={(v) => setParam('demandRate', v)} />
+              <NumberField label="Work arriving" tip={TIPS.workArriving} value={p.demandRate} min={0} onChange={(v) => setParams('work arriving', { demandRate: v }, 'demandRate')} />
               <Field label="Per" tip={TIPS.per}>
-                <select className={inputClass} value={String(p.demandUnit ?? '')} onChange={(e) => setParam('demandUnit', e.target.value)}>
+                <select className={inputClass} value={String(p.demandUnit ?? '')} onChange={(e) => setParams('per hour or day', { demandUnit: e.target.value })}>
                   <option value="hour">hour</option>
                   <option value="day">day</option>
                 </select>
@@ -122,10 +125,16 @@ export default function Inspector({ mode }: InspectorProps) {
           {node.type === 'processor' && (
             <StepFields
               params={p}
-              setParam={setParam}
+              setParams={setParams}
               splits={stepSplits(workflow, node.id)}
-              onSplit={() => setWorkflow(splitStep(useWorkflowStore.getState().workflow, node.id))}
-              onJoin={() => setWorkflow(joinExits(useWorkflowStore.getState().workflow, node.id))}
+              onSplit={() => {
+                const current = useWorkflowStore.getState().workflow
+                setWorkflow(splitStep(current, node.id), { description: `Split the work of ${describeNode(current, node.id)}` })
+              }}
+              onJoin={() => {
+                const current = useWorkflowStore.getState().workflow
+                setWorkflow(joinExits(current, node.id), { description: `Use one exit for ${describeNode(current, node.id)}` })
+              }}
             />
           )}
 
@@ -139,7 +148,8 @@ export default function Inspector({ mode }: InspectorProps) {
               type="button"
               className="w-full rounded border border-red-700 px-2 py-1 text-xs text-red-300 hover:bg-red-900/40"
               onClick={() => {
-                setWorkflow(removeNodes(useWorkflowStore.getState().workflow, [node.id]))
+                const current = useWorkflowStore.getState().workflow
+                setWorkflow(removeNodes(current, [node.id]), { description: `Delete ${describeNode(current, node.id)}` })
                 selectNode(null)
               }}
             >
@@ -152,9 +162,9 @@ export default function Inspector({ mode }: InspectorProps) {
   )
 }
 
-function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
+function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
   params: Record<string, unknown>
-  setParam: (k: string, v: unknown) => void
+  setParams: SetParams
   splits: boolean
   onSplit: () => void
   onJoin: () => void
@@ -168,26 +178,26 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
 
   return (
     <>
-      <NumberField label="People on the step" tip={TIPS.people} value={p.staffCount} step={1} min={1} onChange={(v) => setParam('staffCount', v)} />
-      <StepHours own={p.workingHours as WorkingHours | undefined} onChange={(w) => setParam('workingHours', w)} />
+      <NumberField label="People on the step" tip={TIPS.people} value={p.staffCount} step={1} min={1} onChange={(v) => setParams('people on the step', { staffCount: v }, 'staffCount')} />
+      <StepHours own={p.workingHours as WorkingHours | undefined} onChange={(w, box) => setParams('working hours', { workingHours: w }, box && `workingHours ${box}`)} />
       <CurveEditor
         label="Handle time"
         tip={TIPS.handleTime}
         unit="min"
         curve={stepHandleTimeCurve(p)}
-        onChange={(curve) => {
-          setParam('handleTimeCurve', curve)
+        onChange={(curve, box) => {
           // Keep the average alongside, for the node card and older readers of the file.
-          setParam('meanHandleTime', safeCurveMean(curve))
+          const params = { handleTimeCurve: curve, meanHandleTime: safeCurveMean(curve) }
+          setParams('handle time', params, box && `handleTime ${box}`)
         }}
       />
 
       {splits ? (
         <div className="pt-2 border-t border-gray-700 space-y-2">
           <div className="text-xs text-gray-400">Where finished work goes (%)</div>
-          <NumberField label="In good order (IGO)" tip={TIPS.inGoodOrder} value={igo} min={0} onChange={(v) => setParam('igoRate', percentToRate(v))} />
-          <NumberField label="Not in good order (NIGO)" tip={TIPS.notInGoodOrder} value={nigo} min={0} onChange={(v) => setParam('nigoRate', percentToRate(v))} />
-          <NumberField label="Escalated" tip={TIPS.escalated} value={esc} min={0} onChange={(v) => setParam('escalationRate', percentToRate(v))} />
+          <NumberField label="In good order (IGO)" tip={TIPS.inGoodOrder} value={igo} min={0} onChange={(v) => setParams('in good order', { igoRate: percentToRate(v) }, 'igoRate')} />
+          <NumberField label="Not in good order (NIGO)" tip={TIPS.notInGoodOrder} value={nigo} min={0} onChange={(v) => setParams('not in good order', { nigoRate: percentToRate(v) }, 'nigoRate')} />
+          <NumberField label="Escalated" tip={TIPS.escalated} value={esc} min={0} onChange={(v) => setParams('escalated', { escalationRate: percentToRate(v) }, 'escalationRate')} />
           <div className={`text-xs ${totalOk ? 'text-gray-400' : 'text-red-400 font-semibold'}`}>
             Total {Number.isFinite(total) ? +total.toFixed(4) : '—'}% {totalOk ? '' : '(must be exactly 100%)'}
           </div>
@@ -207,14 +217,14 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
         tip={TIPS.overload}
         value={p.failThreshold}
         min={0}
-        onChange={(v) => setParam('failThreshold', v)}
+        onChange={(v) => setParams('overload', { failThreshold: v }, 'failThreshold')}
       />
     </>
   )
 }
 
 /** A step works the shared hours unless it is given its own. */
-function StepHours({ own, onChange }: { own: WorkingHours | undefined; onChange: (w: WorkingHours | undefined) => void }) {
+function StepHours({ own, onChange }: { own: WorkingHours | undefined; onChange: (w: WorkingHours | undefined, box?: string) => void }) {
   const shared = workingHoursOf(useWorkflowStore((s) => s.workflow.settings))
   return (
     <div className="space-y-2">
@@ -248,9 +258,12 @@ function RunSettings({ editable }: { editable: boolean }) {
         </div>
         <WorkingHoursEditor
           value={workingHoursOf(settings)}
-          onChange={(workingHours) => {
+          onChange={(workingHours, box) => {
             const w = useWorkflowStore.getState().workflow
-            setWorkflow({ ...w, settings: { ...w.settings, workingHours } })
+            setWorkflow(
+              { ...w, settings: { ...w.settings, workingHours } },
+              { description: 'Change the shared working hours', box: box && `shared workingHours ${box}` },
+            )
           }}
         />
         <p className="text-[11px] text-gray-500">Used by every step that does not have its own.</p>
@@ -263,7 +276,10 @@ function RunSettings({ editable }: { editable: boolean }) {
         min={0}
         onChange={(v) => {
           const w = useWorkflowStore.getState().workflow
-          setWorkflow({ ...w, settings: { ...w.settings, shrinkagePercent: v } })
+          setWorkflow(
+            { ...w, settings: { ...w.settings, shrinkagePercent: v } },
+            { description: 'Change shrinkage', box: 'shrinkage' },
+          )
         }}
       />
       {issue && <p className="text-xs text-red-400">{issue}</p>}

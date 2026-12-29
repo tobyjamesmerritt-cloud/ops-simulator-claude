@@ -60,6 +60,27 @@ export const IN_PORTS: Record<WorkflowNode['type'], readonly Connection['toPort'
   endpoint: ['claims'],
 }
 
+/** What a node is called on screen. */
+export const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
+  input: 'Input',
+  processor: 'Step',
+  junction: 'Junction',
+  endpoint: 'End point',
+}
+
+/** A node in an edit's description, e.g. `step “Review”`. */
+export function describeNode(workflow: Workflow, id: string): string {
+  const node = workflow.nodes.find((n) => n.id === id)
+  return node ? `${TYPE_NAMES[node.type].toLowerCase()} “${node.label || node.id}”` : id
+}
+
+/** Nodes and lines in an edit's description. The lines of a node are not mentioned. */
+export function describeItems(workflow: Workflow, nodeIds: readonly string[], lineIds: readonly string[] = []): string {
+  if (nodeIds.length === 1) return describeNode(workflow, nodeIds[0])
+  if (nodeIds.length > 1) return `${nodeIds.length} boxes`
+  return lineIds.length === 1 ? 'a line' : `${lineIds.length} lines`
+}
+
 /** A node id not used in the workflow yet, e.g. "step-3". */
 export function nextNodeId(workflow: Workflow, type: WorkflowNode['type']): string {
   const prefix = type === 'processor' ? 'step' : type === 'endpoint' ? 'end' : type

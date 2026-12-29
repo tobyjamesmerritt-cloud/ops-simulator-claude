@@ -13,7 +13,7 @@ import {
   type Node,
   type Edge,
   type NodeChange,
-  type EdgeChange,
+  type OnDelete,
   type IsValidConnection,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -25,7 +25,7 @@ import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import LineMenu from './LineMenu'
-import { addNode, connect, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
+import { addNode, connect, describeItems, describeNode, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
 const NODE_TYPES = {
   input: InputNode,
@@ -59,6 +59,8 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
   const lastLoad = useRef(loadRevision)
   /** The line whose end is being dragged, so its own port does not count as used. */
   const movingLineId = useRef<string | null>(null)
+  /** True during a drag. A move without one came from the arrow keys. */
+  const dragging = useRef(false)
 
   // Copy the workflow into React Flow, keeping what React Flow measured and selected.
   useEffect(() => {
@@ -85,27 +87,37 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
     (changes: NodeChange[]) => {
       onNodesChange(changes)
       let next = useWorkflowStore.getState().workflow
-      const removed: string[] = []
+      const moved: string[] = []
       for (const c of changes) {
-        if (c.type === 'position' && c.position && c.dragging === false) next = moveNode(next, c.id, c.position)
-        if (c.type === 'remove') removed.push(c.id)
+        if (c.type !== 'position' || !c.position) continue
+        if (c.dragging) {
+          dragging.current = true
+          continue
+        }
+        next = moveNode(next, c.id, c.position)
+        moved.push(c.id)
       }
-      if (removed.length) {
-        next = removeNodes(next, removed)
-        if (removed.includes(useWorkflowStore.getState().selectedNodeId ?? '')) selectNode(null)
-      }
-      if (next !== useWorkflowStore.getState().workflow) setWorkflow(next)
+      if (!moved.length) return
+      // Each drag is an edit. Arrow-key nudges in a row are one.
+      const box = dragging.current ? undefined : `move ${moved.join(' ')}`
+      dragging.current = false
+      setWorkflow(next, { description: `Move ${describeItems(next, moved)}`, box })
     },
-    [onNodesChange, setWorkflow, selectNode],
+    [onNodesChange, setWorkflow],
   )
 
-  const handleEdgesChange = useCallback(
-    (changes: EdgeChange[]) => {
-      onEdgesChange(changes)
-      const removed = changes.filter((c) => c.type === 'remove').map((c) => c.id)
-      if (removed.length) setWorkflow(removeConnections(useWorkflowStore.getState().workflow, removed))
+  // The Delete key. Nodes and lines arrive together here, so that they are one edit.
+  const onDelete = useCallback<OnDelete>(
+    ({ nodes: goneNodes, edges: goneEdges }) => {
+      const { workflow: current, selectedNodeId } = useWorkflowStore.getState()
+      const nodeIds = goneNodes.map((n) => n.id)
+      const lineIds = goneEdges.map((e) => e.id)
+      if (selectedNodeId !== null && nodeIds.includes(selectedNodeId)) selectNode(null)
+      setWorkflow(removeConnections(removeNodes(current, nodeIds), lineIds), {
+        description: `Delete ${describeItems(current, nodeIds, lineIds)}`,
+      })
     },
-    [onEdgesChange, setWorkflow],
+    [setWorkflow, selectNode],
   )
 
   const isValidConnection = useCallback<IsValidConnection>(
@@ -134,7 +146,7 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
         return
       }
       setConnectError(null)
-      setWorkflow(result.workflow)
+      setWorkflow(result.workflow, { description: 'Move a line' })
     },
     [setWorkflow],
   )
@@ -153,7 +165,9 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
         return
       }
       setConnectError(null)
-      setWorkflow(result.workflow)
+      setWorkflow(result.workflow, {
+        description: `Connect ${describeNode(result.workflow, params.source)} to ${describeNode(result.workflow, params.target)}`,
+      })
     },
     [setWorkflow],
   )
@@ -186,7 +200,7 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
       event.preventDefault()
       const position = screenToFlowPosition({ x: event.clientX, y: event.clientY })
       const { workflow: next, id } = addNode(useWorkflowStore.getState().workflow, type, position)
-      setWorkflow(next)
+      setWorkflow(next, { description: `Add ${describeNode(next, id)}` })
       selectNode(id)
     },
     [screenToFlowPosition, setWorkflow, selectNode],
@@ -199,7 +213,8 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
         nodes={nodes}
         edges={edges}
         onNodesChange={handleNodesChange}
-        onEdgesChange={handleEdgesChange}
+        onEdgesChange={onEdgesChange}
+        onDelete={onDelete}
         onConnect={build ? onConnect : undefined}
         isValidConnection={isValidConnection}
         edgesReconnectable={build}
@@ -229,7 +244,7 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
           x={lineMenu.x}
           y={lineMenu.y}
           onDelete={() => {
-            setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]))
+            setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' })
             closeLineMenu()
           }}
           onClose={closeLineMenu}
