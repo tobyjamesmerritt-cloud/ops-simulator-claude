@@ -21,6 +21,9 @@ export const TIPS = {
 
   startDate: 'The first day of the run. It decides which days are weekends. For now, the average amount of new work is the same every day, whatever the weekday or season.',
 
+  typical: 'Half of the items take this long or less.',
+  slow: '1 item in 10 takes this long or longer. It must be longer than the typical time.',
+  typicalSlowUnit: 'Changing this keeps the numbers you typed. A day is one working day of this step, so work that takes 2 days uses 2 full days of one person. If you change the working hours later, times already entered keep their old day length.',
   spread: 'How much the time varies. 0.5 means a typical item is within about half the average either way.',
 
   busy: 'Share of available time spent working. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',

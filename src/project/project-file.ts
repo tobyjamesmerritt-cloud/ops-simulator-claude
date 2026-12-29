@@ -143,6 +143,11 @@ function shapeProblems(file: Json): string[] {
       if (!ok) bad(at, 'needs bins, each with from, to and share as numbers')
     } else {
       for (const p of info.params) number(value, p, at)
+      if (info.type === 'lognormal' && value.typicalSlow !== undefined) {
+        const entry = value.typicalSlow
+        if (!isObject(entry)) bad(`${at}.typicalSlow`, 'must be an object')
+        else for (const p of ['typical', 'slow', 'unitMinutes']) number(entry, p, `${at}.typicalSlow`)
+      }
     }
   }
   const shift = (s: unknown, where: string): void => {

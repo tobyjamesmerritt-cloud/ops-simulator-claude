@@ -20,12 +20,23 @@ export interface HistogramBin {
   share: number
 }
 
+/**
+ * A long-tail curve as a person describes it: half of draws are `typical` or less, and 1 in
+ * 10 are `slow` or more. Kept as typed; one unit of either number is `unitMinutes` minutes.
+ */
+export interface TypicalSlow {
+  typical: number
+  slow: number
+  unitMinutes: number
+}
+
 export type CurveSpec =
   | { type: 'constant'; value: number }
   | { type: 'uniform'; min: number; max: number }
   | { type: 'exponential'; mean: number }
   | { type: 'triangular'; min: number; mode: number; max: number }
-  | { type: 'lognormal'; mean: number; cv: number }
+  /** Draws use `mean` and `cv`. `typicalSlow` is there when they were worked out from that pair. */
+  | { type: 'lognormal'; mean: number; cv: number; typicalSlow?: TypicalSlow }
   | { type: 'histogram'; bins: HistogramBin[] }
 
 export type CurveType = CurveSpec['type']
@@ -51,6 +62,45 @@ export const CURVE_LIBRARY: readonly CurveInfo[] = [
 export const CURVE_TYPES: readonly CurveType[] = CURVE_LIBRARY.map((c) => c.type)
 
 const SHARE_TOLERANCE = 1e-9
+
+/** The standard normal value that 90% of draws fall below. */
+const Z90 = 1.2815515655446004
+
+/** The long-tail curve with the given 50% and 90% points. Its settings are NaN when no curve fits. */
+export function lognormalFromTypicalSlow(entry: TypicalSlow): Extract<CurveSpec, { type: 'lognormal' }> {
+  const { typical, slow, unitMinutes } = entry
+  const fits = typical > 0 && slow > typical && unitMinutes > 0
+  const sigma = fits ? Math.log(slow / typical) / Z90 : NaN
+  return {
+    type: 'lognormal',
+    mean: typical * unitMinutes * Math.exp((sigma * sigma) / 2),
+    cv: Math.sqrt(Math.expm1(sigma * sigma)),
+    typicalSlow: entry,
+  }
+}
+
+/** The 50% and 90% points of a long-tail curve, in minutes. */
+export function lognormalPoints(mean: number, cv: number): { typical: number; slow: number } {
+  const sigma2 = Math.log1p(cv * cv)
+  const typical = mean * Math.exp(-sigma2 / 2)
+  return { typical, slow: typical * Math.exp(Z90 * Math.sqrt(sigma2)) }
+}
+
+/** What is wrong with a long-tail curve that was entered as typical and slow, or null. */
+function typicalSlowProblem(c: Record<string, unknown>): string | null {
+  const entry = c.typicalSlow as Partial<TypicalSlow> | null
+  if (typeof entry !== 'object' || entry === null) return 'typical and slow must be given together'
+  const { typical, slow, unitMinutes } = entry
+  if (!isNum(typical) || typical <= 0) return 'the typical time must be a number above 0'
+  if (!isNum(slow)) return 'the slow time must be a number'
+  if (slow <= typical) return `the slow time (${slow}) must be longer than the typical time (${typical})`
+  if (!isNum(unitMinutes) || unitMinutes <= 0) return 'the time unit must be a number of minutes above 0'
+  const { mean, cv } = lognormalFromTypicalSlow({ typical, slow, unitMinutes })
+  if (!isNum(mean) || !isNum(cv)) return 'the slow time is too far above the typical time'
+  const same = (a: unknown, b: number): boolean => isNum(a) && Math.abs(a - b) <= 1e-6 * b
+  if (!same(c.mean, mean) || !same(c.cv, cv)) return 'the average and spread do not match the typical and slow times; enter the times again'
+  return null
+}
 
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 
@@ -101,6 +151,11 @@ export function validateCurve(spec: unknown, path: string): ValidationIssue[] {
       break
     }
     case 'lognormal':
+      if (c.typicalSlow !== undefined) {
+        const problem = typicalSlowProblem(c)
+        if (problem) bad('', problem)
+        break
+      }
       num('mean', (n) => n > 0, 'a number above 0')
       num('cv', (n) => n > 0, 'a number above 0')
       break
