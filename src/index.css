@@ -84,6 +84,8 @@ html, body, #root {
   --xy-edge-stroke: rgb(var(--gray-500));
   --xy-edge-stroke-selected: rgb(var(--blue-400));
 }
+/* Extra work on its way outside, in the colour of its dot. */
+.react-flow .react-flow__edge.overflow-line { --xy-edge-stroke: rgb(var(--purple-400)); }
 
 /*
  * Connection dots. The dot is drawn at 10px (React Flow's default is 6px), and an unseen

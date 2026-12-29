@@ -50,9 +50,15 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
 | `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`) |
-| `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time |
+| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `newWorkLimit` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
+
+`newWorkLimit` on a step is the most new work it takes: `perPerson`, `per` (`"day"` or `"week"`), `whenFull` and
+`costPerItem` (dollars). `whenFull` is what happens to the rest: `"shareOut"` (taken anyway), `"hold"` (waits in the step
+before) or `"sendOutside"` (leaves by `overflow`, the purple dot, which only this choice uses). A step with
+`outside: true` is work done by others, such as a vendor: only its handle time counts, around the clock, and any
+people, hours, times by work type or limit are not used.
 
 ## Future states
 Each has an `id`, a `name` and `changes`: a list of differences from the current state, each with a

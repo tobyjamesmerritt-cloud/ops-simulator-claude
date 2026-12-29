@@ -2,6 +2,7 @@
 export const TIPS = {
   input: 'Where work comes in. Set how much arrives, then draw a line to the step that receives it.',
   step: 'A place where people work on each item. Set how many people there are and how long one item takes.',
+  outsideStep: 'Work done by others, such as a vendor. They are never short of people: each item just takes the time you set, nights and weekends included.',
   endPoint: 'Where finished work leaves. Every route through the map must reach one.',
 
   name: 'What this box is called on the map and in the results.',
@@ -18,6 +19,9 @@ export const TIPS = {
   escalated: 'Share that needs someone more senior or specialised. It leaves by the red dot.',
   overload:
     'How much waiting work is too much. With 10, the step is flagged once the work waiting reaches 10 times what arrives in a day. A step that gets more work than it can do is flagged either way.',
+  newWorkLimit: 'The most new work people can take. Work that comes back to the step is not new and is always taken. Work that arrives after hours counts towards the next working day.',
+  whenFull: 'What happens to new work once the limit for the day or week is reached.',
+  timeOutside: 'How long an item is away, from being sent until it is done. A day is 24 hours here.',
   shrinkage: 'Of the time you pay for, the part people are not available to work. 10% means about 54 minutes of a 9-hour day.',
 
   workTypeShare: 'How much of all the work is of this type. All types together must total exactly 100%.',
@@ -38,6 +42,7 @@ export const TIPS = {
   meanWait: 'Average time items waited at this step before someone started them, counting nights and days off. Items still waiting are not counted.',
   newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works. Rework that comes back, or waiting for the next shift to start, makes it longer.',
   backlogAtEnd: 'Items waiting at this step when the run stopped.',
-  openAtEnd: 'Items not finished when the day ended: waiting at a step or being worked on.',
+  openAtEnd: 'Items not finished when the day ended: waiting at a step, held before a full step, or being worked on.',
+  heldTime: 'Average time held items waited to be let in. Items still held are not counted, so when the pile grows the real wait is longer.',
   overloaded: 'Yes when, in at least half of the runs, more work arrives than the step can do or its backlog passes the limit set on it. Daily numbers are averages over every day, days off included. Fixing an earlier step can send more work to later ones.',
 } as const

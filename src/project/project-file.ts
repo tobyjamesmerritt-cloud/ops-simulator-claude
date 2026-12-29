@@ -14,6 +14,7 @@ import { IN_PORTS, OUT_PORTS } from '../canvas/workflow-edit'
 import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
 import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
+import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
 import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
@@ -211,6 +212,18 @@ function shapeProblems(file: Json): string[] {
       }
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
+      if (node.params.outside !== undefined && typeof node.params.outside !== 'boolean') bad(at, 'needs outside as true or false')
+      const limit = node.params.newWorkLimit
+      if (limit !== undefined) {
+        const where = `${at}.newWorkLimit`
+        if (!isObject(limit)) bad(where, 'must be an object')
+        else {
+          number(limit, 'perPerson', where)
+          number(limit, 'costPerItem', where)
+          if (limit.per !== 'day' && limit.per !== 'week') bad(where, 'needs per as day or week')
+          if (!WHEN_FULL_CHOICES.some((c) => c.id === limit.whenFull)) bad(where, `needs whenFull as ${WHEN_FULL_CHOICES.map((c) => c.id).join(', ')}`)
+        }
+      }
       const times = node.params.timeByType
       if (times === undefined) return
       if (!isObject(times)) { bad(`${at}.timeByType`, 'must be an object'); return }

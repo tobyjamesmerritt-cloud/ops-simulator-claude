@@ -11,6 +11,8 @@
  *                without one, `meanHandleTime` minutes with the "flat"/"bell" shape.
  *                Finished work is split IGO / NIGO / escalate.
  *                NIGO back to a step is marked as rework.
+ *                A limit on new work (SIM-117) becomes the engine's intake limit, for all
+ *                its people together. An outside step has no limit on people.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
  * - work types -> the engine's types, with the same mix at every input. A step takes its
@@ -20,11 +22,13 @@
  * setting the engine does not use yet is a warning. The canvas is claims-flavoured
  * (port names), so this lives outside src/simulation, which stays generic.
  */
-import type { Connection, StepTime, Workflow, WorkflowNode } from '../types'
+import type { Connection, NewWorkLimit, StepTime, WhenFull, Workflow, WorkflowNode } from '../types'
+import { parseClock } from '../simulation/des/calendar'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
-import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig, type StepTypeOverride } from '../simulation/des/network'
-import { STEP_OUTPUTS, describeOutput } from './step-outputs'
+import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type WhenFull as EngineWhenFull } from '../simulation/des/network'
+import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
+import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, oneTouch, timeIssues, workTypeIssues, workTypeName, type EngineType } from './work-types'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
@@ -44,7 +48,7 @@ const SHARE_TOLERANCE = 1e-9
 /** Which ports each node type may use, and which node types may receive work. */
 const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
   input: ['claims'],
-  processor: ['igo', 'nigo', 'escalate'],
+  processor: ['igo', 'nigo', 'escalate', 'overflow'],
   junction: ['merged'],
   endpoint: [],
 }
@@ -56,7 +60,17 @@ export interface CompileIssue {
   /** Node or connection id the issue is about; empty for the whole workflow. */
   id: string
   message: string
+  /** The app can put this right: `fixOverflow` on the step with this id. */
+  fixOverflow?: true
 }
+
+/** A step's limit on new work, as set and for the whole step. */
+export interface StepLimit extends NewWorkLimit {
+  /** New items the step takes in a day or week. */
+  count: number
+}
+
+const ENGINE_WHEN_FULL: Record<WhenFull, EngineWhenFull> = { shareOut: 'accept', hold: 'hold', sendOutside: 'divert' }
 
 export interface CompileResult {
   /** The engine model; null when there are errors. */
@@ -73,6 +87,10 @@ export interface CompileResult {
   shrinkagePercent: number
   /** Hours each step works, by step id (SIM-112). */
   workingHours: Record<string, WorkingHours>
+  /** Steps with a limit on new work, by step id (SIM-117). */
+  limits: Record<string, StepLimit>
+  /** Ids of the steps whose work is done by others. */
+  outside: string[]
 }
 
 type Params = Record<string, unknown>
@@ -94,6 +112,8 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   const overloadMultiple: Record<string, number> = {}
   const labels: Record<string, string> = {}
   const workingHours: Record<string, WorkingHours> = {}
+  const limits: Record<string, StepLimit> = {}
+  const outsideSteps: string[] = []
   const defaultHours = workingHoursOf(workflow.settings ?? ({} as Workflow['settings']))
   const err = (id: string, message: string): void => { errors.push({ id, message }) }
 
@@ -191,8 +211,10 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       const dist = p?.handleTimeDist
       // A handle-time curve from the library (SIM-41) replaces the older average + shape.
       const curve = p?.handleTimeCurve
+      const outside = isOutside(n)
+      if (outside) outsideSteps.push(n.id)
       let ok = true
-      if (!(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
+      if (!outside && !(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
         err(n.id, `Step "${name}": "People on the step" must be a whole number, 1 or more.`); ok = false
       }
       if (curve !== undefined) {
@@ -206,7 +228,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       }
 
       const times = (p?.timeByType ?? {}) as Record<string, StepTime>
-      for (const t of workTypes) {
+      for (const t of outside ? [] : workTypes) {
         const time = times[t.id]
         if (time === undefined || time === 'touch') continue
         const issues = timeIssues(time)
@@ -216,8 +238,8 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
 
       const ownHours = p?.workingHours as WorkingHours | undefined
       const hours = ownHours ?? defaultHours
-      workingHours[n.id] = hours
-      const hoursIssue = workingHoursIssue(hours)
+      if (!outside) workingHours[n.id] = hours
+      const hoursIssue = outside ? null : workingHoursIssue(hours)
       if (hoursIssue) {
         // The shared setting is reported once, below.
         if (ownHours) err(n.id, `Step "${name}": ${hoursIssue}`)
@@ -274,6 +296,41 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         routes.push(port === 'nigo' && toStep ? { to, share, rework: true } : { to, share })
       }
 
+      const limit = outside ? undefined : (p?.newWorkLimit as NewWorkLimit | undefined)
+      const purple = lineFrom('overflow')
+      let intakeLimit: IntakeLimit | undefined
+      if (limit) {
+        const people = staff ?? NaN
+        const issues = newWorkLimitIssues(limit, people)
+        // Without a number of people there is no limit to check; that is reported above.
+        for (const message of people >= 1 ? issues : []) err(n.id, `Step "${name}": ${message}`)
+        if (issues.length) ok = false
+        let divertTo: string | undefined
+        if (limit.whenFull === 'sendOutside') {
+          const problem = overflowProblem(workflow, n.id)
+          if (problem) errors.push({ id: n.id, message: `Step "${name}": ${problem}`, fixOverflow: true })
+          divertTo = (purple && resolveTarget(purple.toNode, purple.id)) ?? undefined
+          if (divertTo === undefined) ok = false
+          else if (nodes.get(divertTo)?.type === 'endpoint') {
+            warnings.push({ id: purple!.id, message: `Step "${name}": extra work goes straight to an end point, so it counts as finished at once and the average time looks better than it is. Send it to an outside step to count the time it takes.` })
+          }
+        }
+        if (ok) {
+          limits[n.id] = { ...limit, count: stepLimit(limit, people) }
+          intakeLimit = {
+            count: limits[n.id].count,
+            per: limit.per,
+            whenFull: ENGINE_WHEN_FULL[limit.whenFull],
+            // A shift that runs past midnight is one working day.
+            dayStart: isAroundTheClock(hours) ? 0 : parseClock(hours.start),
+            ...(divertTo !== undefined ? { divertTo, costPerItem: limit.costPerItem } : {}),
+          }
+        }
+      }
+      if (purple && limit?.whenFull !== 'sendOutside') {
+        warnings.push({ id: purple.id, message: `Step "${name}": the ${describeOutput(OVERFLOW_OUTPUT)}, has a line, but the step does not send extra work outside, so nothing goes down it.` })
+      }
+
       const multiplier = num(p, 'reworkMultiplier')
       if (multiplier !== undefined && multiplier !== 1) {
         warnings.push({ id: n.id, message: `"${name}": rework multiplier ${multiplier} is not used yet; rework takes the normal handle time` })
@@ -287,7 +344,9 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         const service: Sampler = curve !== undefined
           ? curveFromSpec(curve as CurveSpec, `${n.id}.handleTimeCurve`)
           : dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
-        const staffing = isAroundTheClock(hours)
+        const staffing = outside
+          ? { unlimited: true }
+          : isAroundTheClock(hours)
           ? { servers: staff! }
           : { shifts: [{ name: 'Working hours', ...hours, headcount: staff! }] }
         const byType: Record<string, StepTypeOverride> = {}
@@ -299,10 +358,10 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
             }
             continue
           }
-          const time = t.workType && times[t.workType.id]
-          if (time !== undefined) byType[t.id] = { service: time === 'touch' ? oneTouch(t.workType!) : curveFromSpec(time, `${n.id}.timeByType`) }
+          const time = !outside && t.workType && times[t.workType.id]
+          if (time) byType[t.id] = { service: time === 'touch' ? oneTouch(t.workType!) : curveFromSpec(time, `${n.id}.timeByType`) }
         }
-        steps.push({ id: n.id, ...staffing, service, routes, ...(Object.keys(byType).length > 0 ? { byType } : {}) })
+        steps.push({ id: n.id, ...staffing, service, routes, ...(intakeLimit ? { intakeLimit } : {}), ...(Object.keys(byType).length > 0 ? { byType } : {}) })
       }
     }
   }
@@ -310,7 +369,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'Add an input, so that work arrives.')
   if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'Add an end point, so that work can finish.')
 
-  const usesDefaultHours = workflow.nodes.some((n) => n.type === 'processor' && !(n.params as Params | undefined)?.workingHours)
+  const usesDefaultHours = workflow.nodes.some((n) => n.type === 'processor' && !isOutside(n) && !(n.params as Params | undefined)?.workingHours)
   const defaultHoursIssue = usesDefaultHours ? workingHoursIssue(defaultHours) : null
   if (defaultHoursIssue) err('', `Working hours for every step: ${defaultHoursIssue}`)
 
@@ -349,7 +408,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     }
   }
   if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, limits, outside: outsideSteps }
 }
 
 /** The step or end point chosen for work closed without payment. No choice means the map's only one. */

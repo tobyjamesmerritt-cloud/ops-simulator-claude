@@ -180,6 +180,10 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
   overload: StepOverloadSummary
   /** Backlog at the end of each day, as a range across runs. */
   backlogByDay: Range[]
+  /** Items held before the step at the end of each day. Only for a step whose limit holds work. */
+  heldByDay?: Range[]
+  /** Those held at the end of the run, by the source or step they came from. */
+  heldFrom?: Record<string, Range>
 }
 
 export interface NetworkSummary {
@@ -240,6 +244,19 @@ function rangesByIndex(series: number[][]): Range[] {
   const out: Range[] = []
   for (let i = 0; i < len; i++) out.push(rangeOf(series.map((s) => (i < s.length ? s[i] : NaN))))
   return out
+}
+
+/** Work held before a step: how much at the end of each day, and where it was at the end of the run. */
+function heldSummary(runs: ReplicationRun[], id: string): Pick<StepSummary, 'heldByDay' | 'heldFrom'> {
+  const from = runs.map((r) => r.result.heldFrom?.[id] ?? {})
+  const origins = [...new Set(from.flatMap((f) => Object.keys(f)))].sort()
+  return {
+    heldByDay: rangesByIndex(runs.map(({ result }) => {
+      const tl = result.timeline as NetworkTimeline
+      return dayEndPeriods(tl.periodEnd).map((i) => tl.steps[id].heldAtEnd![i])
+    })),
+    heldFrom: Object.fromEntries(origins.map((o) => [o, rangeOf(from.map((f) => f[o] ?? 0))])),
+  }
 }
 
 function resolveSettings(cfg: ReplicationConfig) {
@@ -308,6 +325,7 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
         minutesToClear: rangeOf(ov.map((o) => o.minutesToClear)),
       },
       backlogByDay: rangesByIndex(ov.map((o) => o.backlogByDay)),
+      ...(s.intakeLimit?.whenFull === 'hold' ? heldSummary(runs, s.id) : {}),
     }
   }
 

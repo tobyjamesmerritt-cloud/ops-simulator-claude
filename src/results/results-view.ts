@@ -9,6 +9,8 @@ import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
 import { buildDaysView, type DaysView } from './day-view'
 import { describePeriod } from '../utils/run-period'
+import type { StepLimit } from '../utils/compile-workflow'
+import { whenFullLabel } from '../utils/new-work-limit'
 import { describeWorkingHours } from '../utils/working-hours'
 
 const MINUTES_PER_HOUR = 60
@@ -32,6 +34,20 @@ export interface StepRow {
   overload: OverloadCell
 }
 
+/** What a step's limit on new work did (SIM-117). */
+export interface LimitRow {
+  id: string
+  label: string
+  /** e.g. "8 a day (2 each)". */
+  limit: string
+  /** The choice made for when everyone is full, as named in the inspector. */
+  whenFull: string
+  offered: RangeCell
+  taken: RangeCell
+  /** Work over the limit, held or sent outside, depending on the choice. */
+  extra: TotalsRow[]
+}
+
 export interface OverloadCell {
   /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
   level: 'no' | 'sometimes' | 'yes'
@@ -47,7 +63,13 @@ export interface TotalsRow {
 }
 
 export type ResultsView =
-  | { kind: 'invalid'; errors: string[]; warnings: string[] }
+  | {
+      kind: 'invalid'
+      errors: string[]
+      /** For each error, the step the app can connect to a vendor to put it right; null for the rest. */
+      fixes: (string | null)[]
+      warnings: string[]
+    }
   | {
       kind: 'done'
       headline: string
@@ -59,6 +81,8 @@ export type ResultsView =
       /** What the average times leave out, when a step is overloaded; empty otherwise. */
       caution: string
       steps: StepRow[]
+      /** One row for each step with a limit on new work. */
+      limits: LimitRow[]
       /** The same run, day by day. */
       days: DaysView
       warnings: string[]
@@ -70,6 +94,11 @@ const oneDp = new Intl.NumberFormat('en', { maximumFractionDigits: 1 })
 
 export function formatCount(v: number): string {
   return Number.isFinite(v) ? whole.format(v) : '–'
+}
+
+/** Whole dollars, e.g. "$15,750". */
+export function formatMoney(v: number): string {
+  return Number.isFinite(v) ? `$${whole.format(v)}` : '–'
 }
 
 export function formatPercent(share: number): string {
@@ -132,7 +161,41 @@ function newItemWaitCell(r: Range, replications: number): RangeCell {
   return { ...cell, spread: [cell.spread, `nobody working in ${missing} of ${replications} runs`].filter(Boolean).join('; ') }
 }
 
-export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>): string {
+/** One plain sentence for each step whose limit was passed in a typical run. */
+function limitSentences(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit>): string[] {
+  return Object.entries(limits).flatMap(([id, limit]) => {
+    const s = summary.steps[id]
+    const name = label(labels, id)
+    const some = (r: Range): boolean => Math.round(r.p50) > 0
+    if (limit.whenFull === 'shareOut') return some(s.overLimit) ? [`${name} took ${formatCount(s.overLimit.p50)} over its limit.`] : []
+    if (limit.whenFull === 'hold') return some(s.heldAtEnd) ? [`${formatCount(s.heldAtEnd.p50)} were still held because ${name} was full.`] : []
+    return some(s.diverted) ? [`${name} sent ${formatCount(s.diverted.p50)} outside, at a cost of ${formatMoney(s.divertedCost.p50)}.`] : []
+  })
+}
+
+function limitRow(summary: NetworkSummary, labels: Record<string, string>, id: string, limit: StepLimit): LimitRow {
+  const s = summary.steps[id]
+  const count = (text: string, r: Range): TotalsRow => ({ label: text, value: rangeCell(r, formatCount) })
+  const extra: TotalsRow[] =
+    limit.whenFull === 'shareOut' ? [count('Over the limit', s.overLimit)]
+    : limit.whenFull === 'sendOutside' ? [count('Sent outside', s.diverted), { label: 'Cost', value: rangeCell(s.divertedCost, formatMoney) }]
+    : [
+        count('Held at some point', s.held),
+        { label: 'Mean time held', value: rangeCell(s.meanHeldTime, formatDuration) },
+        ...Object.entries(s.heldFrom ?? {}).map(([from, r]) => count(`Held at end, at ${label(labels, from)}`, r)),
+      ]
+  return {
+    id,
+    label: label(labels, id),
+    limit: `${formatCount(limit.count)} a ${limit.per} (${+limit.perPerson.toFixed(2)} each)`,
+    whenFull: whenFullLabel(limit.whenFull),
+    offered: rangeCell(s.newOffered, formatCount),
+    taken: rangeCell(s.newTaken, formatCount),
+    extra,
+  }
+}
+
+export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}): string {
   const arrived = formatCount(summary.arrived.p50)
   const open = formatCount(summary.workInProgressAtEnd.p50)
   // Medians are not additive, so the headline gives no "finished" total; each exit has its own row.
@@ -141,8 +204,9 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
     Object.keys(summary.steps).filter((id) => overloadCell(summary, id).level === level).map((id) => label(labels, id)).join(', ')
   const over = named('yes')
   const sometimes = named('sometimes')
-  if (!over && !sometimes) return `${base} No step was overloaded.`
-  return [base, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
+  const limited = limitSentences(summary, labels, limits)
+  if (!over && !sometimes) return [base, ...limited, 'No step was overloaded.'].join(' ')
+  return [base, ...limited, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
 }
 
 /** Who works when, less shrinkage, and how the run starts. Steps with other hours are named. */
@@ -163,6 +227,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     return {
       kind: 'invalid',
       errors: outcome.errors.map((e) => e.message),
+      fixes: outcome.errors.map((e) => (e.fixOverflow ? e.id : null)),
       warnings: outcome.warnings.map((w) => w.message),
     }
   }
@@ -174,7 +239,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     { label: 'Time in the shop (mean, finished items)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) },
     { label: 'Rework per item', value: rangeCell(summary.meanReworkPerItem, (v) => oneDp.format(v)) },
   ]
-  const steps: StepRow[] = Object.entries(summary.steps).map(([id, s]) => ({
+  const steps: StepRow[] = Object.entries(summary.steps).filter(([id]) => !outcome.outside.includes(id)).map(([id, s]) => ({
     id,
     label: label(labels, id),
     utilisation: rangeCell(s.utilisation, formatPercent),
@@ -183,17 +248,25 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
     overload: overloadCell(summary, id),
   }))
+  const held = Object.keys(outcome.limits).some((id) => Math.round(summary.steps[id].heldAtEnd.p50) > 0)
+  const overloaded = steps.some((s) => s.overload.level === 'yes')
+  const caution = overloaded || held
+    ? [
+        `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished.`,
+        overloaded && '"New item would wait" shows the least that an item arriving at the end of the run would face.',
+        held && 'Waits at a step do not include time held before it.',
+      ].filter(Boolean).join(' ')
+    : ''
   return {
     kind: 'done',
-    headline: buildHeadline(summary, labels),
+    headline: buildHeadline(summary, labels, outcome.limits),
     period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
     assumptions: buildAssumptions(outcome),
     totals,
-    caution: steps.some((s) => s.overload.level === 'yes')
-      ? `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished. "New item would wait" shows the least that an item arriving at the end of the run would face.`
-      : '',
+    caution,
     steps,
-    days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep),
+    limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
+    days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),
     warnings: outcome.warnings.map((w) => w.message),
     replications: summary.replications,
   }

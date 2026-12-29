@@ -45,6 +45,12 @@ export default function App() {
     else run()
   }
 
+  /** After a Fix it button in the results: back to Build, where the change shows and can be undone. */
+  const showFix = (): void => {
+    resetRun()
+    setMode('build')
+  }
+
   const newWorkflow = (): void => {
     const current = useWorkflowStore.getState().workflow
     const empty = current.nodes.length === 0 && !current.workTypes?.length && !current.closedWithoutPayment
@@ -158,7 +164,7 @@ export default function App() {
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
             <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} />
-            <ResultsPanel />
+            <ResultsPanel onFixed={showFix} />
           </div>
           {mode !== 'work types' && <Inspector mode={mode} />}
         </div>

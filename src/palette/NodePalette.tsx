@@ -8,6 +8,7 @@ import { useWorkflowStore } from '../store/workflowStore'
 const COLOURS: Record<PaletteNodeType, string> = {
   input: 'border-blue-600 text-blue-300',
   processor: 'border-yellow-600 text-yellow-300',
+  outside: 'border-purple-600 text-purple-400',
   endpoint: 'border-green-700 text-green-300',
 }
 
@@ -32,7 +33,7 @@ function useAddNodeAtCentre(): (type: PaletteNodeType) => void {
   )
 }
 
-const TIP_OF: Record<PaletteNodeType, string> = { input: TIPS.input, processor: TIPS.step, endpoint: TIPS.endPoint }
+const TIP_OF: Record<PaletteNodeType, string> = { input: TIPS.input, processor: TIPS.step, outside: TIPS.outsideStep, endpoint: TIPS.endPoint }
 
 /** Build-mode palette: drag a node onto the canvas, or click to add it in the middle. */
 export default function NodePalette() {
