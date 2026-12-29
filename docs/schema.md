@@ -73,7 +73,7 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 
 ## What a run uses today
 A run uses `currentState` and `settings` only. Teams (SIM-53), work types (SIM-54) and future states
-(SIM-81) have a place in the file but no screen yet. The app says so when it opens a file with teams or work types.
+(SIM-81) have a place in the file but no screen yet. The engine can already run work types (SIM-52); SIM-54 connects the two. The app says so when it opens a file with teams or work types.
 
 ## Opening a file
 1. **Read.** Text that is not JSON, or JSON that is not a project, is refused.
