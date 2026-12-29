@@ -24,6 +24,8 @@ export interface Workflow {
     granularity: 'minute' | 'hour' | 'day'
     speed: 1 | 2 | 5 | 10 | 50
     runDuration: number
+    /** Calendar date the run starts on, "YYYY-MM-DD" (SIM-58). Optional so older files still open. */
+    startDate?: string
     /**
      * Paid time not available for work, as a percentage (SIM-45). Optional so files saved
      * before it still open; missing means DEFAULT_SHRINKAGE_PERCENT.

@@ -15,6 +15,7 @@ import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
 import { CURVE_LIBRARY, validateCurve } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { compileWorkflow } from '../utils/compile-workflow'
+import { isRealDate } from '../utils/run-period'
 import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
 import { currentWorkflow, DEFAULT_PROJECT_NAME, type Project } from './project'
 
@@ -215,6 +216,7 @@ function shapeProblems(file: Json): string[] {
     if (!['minute', 'hour', 'day'].includes(s.granularity as string)) bad('settings', 'needs granularity as minute, hour or day')
     if (!(isNumber(s.runDuration) && Number.isFinite(s.runDuration) && s.runDuration > 0)) bad('settings', 'needs runDuration as a number above 0')
     number(s, 'speed', 'settings')
+    if (s.startDate !== undefined && !isRealDate(s.startDate)) bad('settings', 'needs startDate as a real date, "YYYY-MM-DD"')
     if (s.shrinkagePercent !== undefined) number(s, 'shrinkagePercent', 'settings')
   }
   return out

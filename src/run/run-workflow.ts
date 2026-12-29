@@ -57,12 +57,15 @@ export type RunOutcome =
       chunks: number
       /** Shrinkage percentage the run assumed (SIM-45). */
       shrinkagePercent: number
+      /** The period the run covered. No start date in projects that never chose one. */
+      period: { startDate?: string; minutes: number }
     }
 
 /** Engine settings for a compiled workflow: run length from the canvas, overload rule per step. */
 function replicationConfig(workflow: Workflow, options: RunOptions, overloadMultipleByStep: Record<string, number>): ReplicationConfig {
   return {
     duration: runLengthMinutes(workflow.settings),
+    startDate: workflow.settings.startDate,
     replications: options.replications ?? DEFAULT_REPLICATIONS,
     baseSeed: options.baseSeed ?? 1,
     overloadMultipleByStep,
@@ -143,5 +146,6 @@ export async function runWorkflow(
     labels: compiled.labels,
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,
+    period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }

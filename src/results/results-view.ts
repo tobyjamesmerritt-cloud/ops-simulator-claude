@@ -7,6 +7,7 @@
  */
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
+import { describePeriod } from '../utils/run-period'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
@@ -48,6 +49,8 @@ export type ResultsView =
   | {
       kind: 'done'
       headline: string
+      /** The days the run covered and how often it was repeated. */
+      period: string
       /** What the run assumed, in plain language, e.g. the shrinkage used. */
       assumptions: string
       totals: TotalsRow[]
@@ -166,7 +169,8 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
   return {
     kind: 'done',
     headline: buildHeadline(summary, labels),
-    assumptions: `Assumes ${outcome.shrinkagePercent}% shrinkage (paid time not available for work).`,
+    period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
+    assumptions: `Assumes people are on duty 24 hours a day, 7 days a week, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work), and that no work is waiting at the start. Real days will look worse.`,
     totals,
     caution: steps.some((s) => s.overload.level === 'yes')
       ? `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished. "New item would wait" shows the least that an item arriving at the end of the run would face.`
