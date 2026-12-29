@@ -68,12 +68,13 @@ export function curveForChoice(choice: CurveChoice, from: CurveSpec | null): Cur
   const longTail = from?.type === 'lognormal' && Number.isFinite(mean) ? from : null
   if (choice === 'typicalSlow') {
     const { mean: m, cv } = longTail ?? (curveWithMean('lognormal', mean) as Extract<CurveSpec, { type: 'lognormal' }>)
-    const points = lognormalPoints(m, cv)
-    const short = (n: number): number => Number(n.toPrecision(3))
-    // A very narrow curve needs all its digits, or the two times would round to the same number.
-    const { typical, slow } = short(points.slow) > short(points.typical)
-      ? { typical: short(points.typical), slow: short(points.slow) }
-      : points
+    const { typical, slow } = lognormalPoints(m, cv)
+    // The shortest numbers that keep the spread within 1%.
+    for (let digits = 3; digits <= 15; digits++) {
+      const short = (n: number): number => Number(n.toPrecision(digits))
+      const curve = lognormalFromTypicalSlow({ typical: short(typical), slow: short(slow), unitMinutes: 1 })
+      if (Math.abs(curve.cv - cv) <= cv * 0.01) return curve
+    }
     return lognormalFromTypicalSlow({ typical, slow, unitMinutes: 1 })
   }
   if (choice === 'lognormal' && longTail) return { type: 'lognormal', mean: longTail.mean, cv: longTail.cv }

@@ -73,6 +73,11 @@ describe('the picker', () => {
     }
   })
 
+  it.each([0.0001, 0.004, 0.01, 0.5, 1, 3])('keeps the spread of a long-tail curve with cv %d', (cv) => {
+    const c = curveForChoice('typicalSlow', { type: 'lognormal', mean: 10, cv }) as Extract<CurveSpec, { type: 'lognormal' }>
+    expect(Math.abs(c.cv / cv - 1)).toBeLessThanOrEqual(0.01)
+  })
+
   it('offers minutes, hours and days, and keeps the day length a time was entered with', () => {
     expect(unitOptions(480, 1).map(unitName)).toEqual(['minutes', 'hours', 'days of 8 hours'])
     expect(unitOptions(450, 480).map(unitName)).toEqual(['minutes', 'hours', 'days of 7.5 hours', 'days of 8 hours'])
@@ -80,11 +85,12 @@ describe('the picker', () => {
   })
 
   it('the preview reaches past the slow time and stays within its box', () => {
-    for (const [typical, slow] of [[12, 40], [5, 5.1], [1, 5000]]) {
+    for (const [typical, slow] of [[12, 40], [5, 5.1], [12, 12.0001], [1, 5000]]) {
       const { end, heights } = previewShape({ typical, slow, unitMinutes: 1 })
       expect(end).toBeGreaterThan(slow)
       expect(heights.every((p) => p.height >= 0 && p.height <= 1)).toBe(true)
-      expect(Math.max(...heights.map((p) => p.height))).toBe(1)
+      expect(Math.max(...heights.map((p) => p.height))).toBeCloseTo(1, 9)
+      expect(heights.filter((p) => p.height > 0.05).length).toBeGreaterThan(8)
     }
   })
 })

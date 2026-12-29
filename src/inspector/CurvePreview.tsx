@@ -14,14 +14,15 @@ const TAIL = 1.3
 export function previewShape({ typical, slow }: TypicalSlow): { end: number; heights: { at: number; height: number }[] } {
   const { cv } = lognormalFromTypicalSlow({ typical, slow, unitMinutes: 1 })
   const sigma2 = Math.log1p(cv * cv)
+  const sigma = Math.sqrt(sigma2)
   const end = slow * TAIL
-  const density = (x: number): number => Math.exp(-((Math.log(x / typical)) ** 2) / (2 * sigma2)) / x
-  const raw = Array.from({ length: POINTS }, (_, i) => {
-    const at = (end * (i + 1)) / POINTS
-    return { at, height: density(at) }
-  })
-  const top = Math.max(...raw.map((p) => p.height))
-  return { end, heights: [{ at: 0, height: 0 }, ...raw.map((p) => ({ at: p.at, height: p.height / top }))] }
+  const peak = typical * Math.exp(-sigma2)
+  const height = (x: number): number => Math.exp(-(Math.log(x / peak) ** 2) / (2 * sigma2))
+  const even = Array.from({ length: POINTS }, (_, i) => (end * (i + 1)) / POINTS)
+  // Extra points around the peak, so that a very narrow curve still shows its shape.
+  const nearPeak = Array.from({ length: 33 }, (_, i) => peak * Math.exp(((i - 16) / 4) * sigma))
+  const xs = [...even, ...nearPeak].filter((x) => x <= end).sort((a, b) => a - b)
+  return { end, heights: [{ at: 0, height: 0 }, ...xs.map((at) => ({ at, height: height(at) }))] }
 }
 
 /** The shape of a typical-and-slow curve, with both times marked. */
