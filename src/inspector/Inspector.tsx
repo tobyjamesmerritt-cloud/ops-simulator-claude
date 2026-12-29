@@ -4,7 +4,9 @@ import { joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSp
 import type { WorkflowNode } from '../types'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
+import { describeWorkingHours, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import CurveEditor from './CurveEditor'
+import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
@@ -167,6 +169,7 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
   return (
     <>
       <NumberField label="People on the step" tip={TIPS.people} value={p.staffCount} step={1} min={1} onChange={(v) => setParam('staffCount', v)} />
+      <StepHours own={p.workingHours as WorkingHours | undefined} onChange={(w) => setParam('workingHours', w)} />
       <CurveEditor
         label="Handle time"
         tip={TIPS.handleTime}
@@ -210,6 +213,25 @@ function StepFields({ params: p, setParam, splits, onSplit, onJoin }: {
   )
 }
 
+/** A step works the shared hours unless it is given its own. */
+function StepHours({ own, onChange }: { own: WorkingHours | undefined; onChange: (w: WorkingHours | undefined) => void }) {
+  const shared = workingHoursOf(useWorkflowStore((s) => s.workflow.settings))
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <label className="flex items-center gap-2 text-xs text-gray-400">
+          <input type="checkbox" checked={own !== undefined} onChange={(e) => onChange(e.target.checked ? shared : undefined)} />
+          Own working hours
+        </label>
+        <Tip text={TIPS.ownHours} />
+      </div>
+      {own
+        ? <WorkingHoursEditor value={own} onChange={onChange} />
+        : <p className="text-[11px] text-gray-500">Same as every step: {describeWorkingHours(shared)}.</p>}
+    </div>
+  )
+}
+
 /** Settings for the whole simulation, saved in the project file. */
 function RunSettings({ editable }: { editable: boolean }) {
   const settings = useWorkflowStore((s) => s.workflow.settings)
@@ -220,6 +242,19 @@ function RunSettings({ editable }: { editable: boolean }) {
   return (
     <fieldset disabled={!editable} className="pt-2 border-t border-gray-700 space-y-2">
       <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Simulation settings</div>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-xs text-gray-400">
+          Working hours <Tip text={TIPS.workingHours} />
+        </div>
+        <WorkingHoursEditor
+          value={workingHoursOf(settings)}
+          onChange={(workingHours) => {
+            const w = useWorkflowStore.getState().workflow
+            setWorkflow({ ...w, settings: { ...w.settings, workingHours } })
+          }}
+        />
+        <p className="text-[11px] text-gray-500">Used by every step that does not have its own.</p>
+      </div>
       <NumberField
         label="Shrinkage (%)"
         tip={TIPS.shrinkage}

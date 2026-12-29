@@ -81,7 +81,8 @@ describe('version 1.0 files', () => {
     expect(p.currentState).toEqual({ nodes: v1Example.nodes, connections: v1Example.connections })
     expect(p.settings).toEqual(v1Example.settings)
     expect([p.teams, p.workTypes, p.futureStates]).toEqual([[], [], []])
-    expect(projectNotices(p)).toEqual([])
+    // Nothing to fix, but the hours people work are new since that version (SIM-112).
+    expect(projectNotices(p)).toEqual([expect.stringMatching(/saved before working hours .* 8 hours a day, Mon to Fri/)])
   })
 
   it('give the same results as before the change', async () => {
@@ -126,6 +127,8 @@ describe('a bad file is refused and the message says why', () => {
     ['a connection to a missing step', (f) => { f.currentState.connections[0].toNode = 'ghost' }, /goes to "ghost", which is not on the map/],
     ['a connection from a wrong port', (f) => { f.currentState.connections[0].fromPort = 'igo' }, /by "igo", which an input does not have/],
     ['a future state with no changes list', (f) => { delete f.futureStates[0].changes }, /futureStates\[1\] needs a list of changes/],
+    ['working hours with no end', (f) => { delete f.settings.workingHours.end }, /settings\.workingHours needs a start and a different end/],
+    ['a step with working hours on an unknown day', (f) => { f.currentState.nodes[1].params.workingHours = { days: ['Monday'], start: '09:00', end: '17:00' } }, /workingHours needs days from mon/],
     ['settings with a run length of 0', (f) => { f.settings.runDuration = 0 }, /runDuration as a number above 0/],
   ])('%s', (_name, edit, message) => {
     expect(refusal(edit)).toMatch(message)

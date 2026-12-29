@@ -1,3 +1,4 @@
+import type { TeamShift } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -31,6 +32,8 @@ export interface Workflow {
      * before it still open; missing means DEFAULT_SHRINKAGE_PERCENT.
      */
     shrinkagePercent?: number
+    /** When people work, for every step without its own hours (SIM-112). Missing means DEFAULT_WORKING_HOURS. */
+    workingHours?: TeamShift
   }
 }
 
@@ -49,6 +52,8 @@ export interface ProcessorParams {
    * it replaces meanHandleTime + handleTimeDist, and meanHandleTime is kept as its average.
    */
   handleTimeCurve?: CurveSpec
+  /** This step's own working hours (SIM-112). Missing means it uses the ones in the settings. */
+  workingHours?: TeamShift
 }
 
 export interface InputParams {
