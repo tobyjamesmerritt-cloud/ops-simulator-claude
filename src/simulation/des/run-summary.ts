@@ -196,6 +196,10 @@ export interface NetworkSummary {
   failureDemand: { [K in keyof FailureDemandSummary]: Range }
   /** Items open at the end of each day, as a range across runs. */
   openByDay: Range[]
+  /** Items created by all sources on each day, as a range across runs. */
+  arrivedByDay: Range[]
+  /** Items that left through any exit on each day, as a range across runs. */
+  exitedByDay: Range[]
   steps: Record<string, StepSummary>
   /** Steps overloaded in at least one run, in model order. */
   stepsOverloadedInAnyRun: string[]
@@ -313,6 +317,14 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
     return dayEndPeriods(tl.periodEnd).map((i) => tl.openAtEnd[i])
   })
 
+  // Flows per day: replications record daily periods, so each period is one day.
+  const totalByDay = (series: (tl: NetworkTimeline) => Record<string, number[]>): Range[] =>
+    rangesByIndex(runs.map(({ result }) => {
+      const tl = result.timeline as NetworkTimeline
+      const all = Object.values(series(tl))
+      return tl.periodEnd.map((_, i) => all.reduce((sum, s) => sum + s[i], 0))
+    }))
+
   const pick = (f: (r: NetworkResult) => number): Range => rangeOf(runs.map((r) => f(r.result)))
   return {
     replications,
@@ -332,6 +344,8 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
       meanContactsPerItem: pick((r) => r.failureDemand.meanContactsPerItem),
     },
     openByDay: rangesByIndex(openByDayPerRun),
+    arrivedByDay: totalByDay((tl) => tl.arrivedBySource),
+    exitedByDay: totalByDay((tl) => tl.exited),
     steps,
     stepsOverloadedInAnyRun,
   }

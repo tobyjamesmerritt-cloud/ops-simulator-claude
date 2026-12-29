@@ -2,6 +2,10 @@ import { useMemo } from 'react'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
+import DayChart from './DayChart'
+import type { DaysView } from './day-view'
+import { useResultsChoice } from './results-choice'
+import ResultsSwitch from './ResultsSwitch'
 import { buildResultsView, type RangeCell } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
@@ -15,6 +19,51 @@ function Cell({ c }: { c: RangeCell }) {
   )
 }
 
+/** How each day went: a sentence, the chart, and the numbers behind it. */
+function Days({ days }: { days: DaysView }) {
+  return (
+    <div className="space-y-2">
+      <p className="text-ink">{days.story}</p>
+      {days.rows.length > 1 && (
+        <div>
+          <div className="flex flex-wrap items-baseline gap-x-4 text-xs text-gray-400">
+            <span className="font-semibold text-ink">Open work at the end of each day</span>
+            <span>Line: median. Blue band: P10–P90 spread.{days.rows.some((r) => r.dayOff) && ' Grey: nobody at work.'}</span>
+          </div>
+          <DayChart rows={days.rows} />
+        </div>
+      )}
+      <div className="overflow-x-auto">
+        <table className="text-xs w-full whitespace-nowrap">
+          <thead className="text-gray-400 text-left">
+            <tr>
+              <th className="font-normal pr-4">Day</th>
+              <th className="font-normal pr-4">Arrived</th>
+              <th className="font-normal pr-4">Finished</th>
+              <th className="font-normal pr-4">Open at end <Tip text={TIPS.openAtEnd} /></th>
+              {days.steps.map((s) => <th key={s.id} className="font-normal pr-4">Waiting: {s.label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {days.rows.map((r) => (
+              <tr key={r.day} className={`border-t border-gray-700 ${r.dayOff ? 'bg-gray-700/50' : ''}`}>
+                <td className="pr-4 py-1 text-ink">
+                  {r.day}{r.date && ` · ${r.date}`}
+                  {r.partDay && <span className="text-gray-500"> (part day)</span>}
+                </td>
+                <td className="pr-4"><Cell c={r.arrived} /></td>
+                <td className="pr-4"><Cell c={r.finished} /></td>
+                <td className="pr-4"><Cell c={r.open} /></td>
+                {r.waiting.map((c, i) => <td key={days.steps[i].id} className="pr-4"><Cell c={c} /></td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 /** Run progress, cancel, and the results of the last run as ranges (P50 with P10–P90). */
 export default function ResultsPanel() {
   const phase = useRunStore((s) => s.phase)
@@ -23,12 +72,14 @@ export default function ResultsPanel() {
   const outcome = useRunStore((s) => s.outcome)
   const message = useRunStore((s) => s.message)
   const cancel = useRunStore((s) => s.cancel)
+  const choice = useResultsChoice((s) => s.choice)
+  const choose = useResultsChoice((s) => s.choose)
   const view = useMemo(() => (outcome ? buildResultsView(outcome) : null), [outcome])
 
   if (phase === 'idle') return null
 
   return (
-    <section className="shrink-0 max-h-[45%] overflow-y-auto bg-gray-800 border-t border-gray-700 px-4 py-3 text-sm">
+    <section className="shrink-0 max-h-[55%] overflow-y-auto bg-gray-800 border-t border-gray-700 px-4 py-3 text-sm">
       {phase === 'running' && (
         <div className="flex items-center gap-3">
           <span className="text-gray-300">
@@ -57,11 +108,16 @@ export default function ResultsPanel() {
 
       {view?.kind === 'done' && (
         <div className="space-y-3">
-          <div>
-            <p className="font-semibold text-ink">{view.period}</p>
-            <p className="text-ink">{view.headline}</p>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="font-semibold text-ink">{view.period}</p>
+              <p className="text-ink">{view.headline}</p>
+            </div>
+            <ResultsSwitch choice={choice} choose={choose} />
           </div>
           <p className="text-xs text-gray-400">{view.assumptions}</p>
+          {choice === 'days' && <Days days={view.days} />}
+          {choice === 'end' && <>
           <div className="flex gap-6 flex-wrap text-xs">
             {view.totals.map((t, i) => (
               <div key={i}>
@@ -98,6 +154,7 @@ export default function ResultsPanel() {
               ))}
             </tbody>
           </table>
+          </>}
           <p className="text-gray-500 text-[11px]">
             Median of {view.replications} runs, with the P10–P90 spread in brackets.
           </p>
