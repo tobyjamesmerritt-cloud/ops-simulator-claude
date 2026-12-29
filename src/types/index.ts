@@ -12,7 +12,8 @@ export interface WorkflowNode {
 export interface Connection {
   id: string
   fromNode: string
-  fromPort: 'igo' | 'nigo' | 'escalate' | 'claims' | 'merged'
+  /** `overflow` is the purple dot: new work a full step sends outside (SIM-117). */
+  fromPort: 'igo' | 'nigo' | 'escalate' | 'overflow' | 'claims' | 'merged'
   toNode: string
   toPort: 'claims' | 'flowA' | 'flowB'
 }
@@ -43,6 +44,18 @@ export interface Workflow {
 /** "touch": one touch of the work type, from its touch time and touches. Or a curve in minutes. */
 export type StepTime = 'touch' | CurveSpec
 
+/** What happens to new work when everyone on a step has reached the limit (SIM-117). */
+export type WhenFull = 'shareOut' | 'hold' | 'sendOutside'
+
+/** The most new work a step takes, for each person on it. */
+export interface NewWorkLimit {
+  perPerson: number
+  per: 'day' | 'week'
+  whenFull: WhenFull
+  /** Cost of each item sent outside. Kept, but not used, with the other choices. */
+  costPerItem: number
+}
+
 export interface ProcessorParams {
   staffCount: number
   ratePerStaff: number
@@ -62,6 +75,13 @@ export interface ProcessorParams {
   timeByType?: Record<string, StepTime>
   /** This step's own working hours (SIM-112). Missing means it uses the ones in the settings. */
   workingHours?: TeamShift
+  /** Missing means the step takes all the work it gets. */
+  newWorkLimit?: NewWorkLimit
+  /**
+   * The work is done by others, such as a vendor (SIM-117). They are never short of people,
+   * so only the handle time counts, around the clock; the people and hours are not used.
+   */
+  outside?: boolean
 }
 
 /**

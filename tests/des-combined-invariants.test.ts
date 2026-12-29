@@ -161,7 +161,7 @@ function expectInvariants(r: NetworkResult, cfg: NetworkRunConfig): void {
 }
 
 /** Means that are NaN by contract when there were no such items. */
-const NAN_ALLOWED = new Set(['meanWaitRework', 'meanWaitFirstPass'])
+const NAN_ALLOWED = new Set(['meanWaitRework', 'meanWaitFirstPass', 'meanHeldTime'])
 
 function expectSaneNumbers(value: unknown, path: string): void {
   if (typeof value === 'number') {

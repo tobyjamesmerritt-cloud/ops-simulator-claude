@@ -5,17 +5,20 @@
  *
  * Every function returns a new workflow and leaves its input untouched.
  */
+import { lognormalFromTypicalSlow } from '../simulation/des/curves'
+import { sendsOutside } from '../utils/new-work-limit'
 import type { Connection, InputParams, ProcessorParams, Workflow, WorkflowNode } from '../types'
 
 /** Drag-and-drop data type for palette items, so the canvas ignores other drops. */
 export const PALETTE_DRAG_TYPE = 'application/x-ops-sim-node'
 
-/** Node types the palette can add. Junctions still load from files but are not offered. */
-export type PaletteNodeType = 'input' | 'processor' | 'endpoint'
+/** What the palette can add. An outside step is a step whose work is done by others. Junctions still load from files but are not offered. */
+export type PaletteNodeType = 'input' | 'processor' | 'outside' | 'endpoint'
 
 export const PALETTE_ITEMS: readonly { type: PaletteNodeType; label: string; hint: string }[] = [
   { type: 'input', label: 'Input', hint: 'Where work arrives' },
   { type: 'processor', label: 'Step', hint: 'People doing the work' },
+  { type: 'outside', label: 'Outside step', hint: 'Work a vendor does' },
   { type: 'endpoint', label: 'End point', hint: 'Where work leaves' },
 ]
 
@@ -40,16 +43,26 @@ export const NEW_STEP_PARAMS: ProcessorParams = {
   failThreshold: 10,
 }
 
+/**
+ * Starting settings for an outside step. The time is a guess: half are back within 5 days and
+ * 9 in 10 within 10, in days of 24 hours.
+ */
+export function newOutsideParams(): Pick<ProcessorParams, 'outside' | 'handleTimeCurve' | 'meanHandleTime' | 'igoRate' | 'nigoRate' | 'escalationRate'> {
+  const handleTimeCurve = lognormalFromTypicalSlow({ typical: 5, slow: 10, unitMinutes: 1440 })
+  return { outside: true, handleTimeCurve, meanHandleTime: handleTimeCurve.mean, igoRate: 1, nigoRate: 0, escalationRate: 0 }
+}
+
 const DEFAULT_LABELS: Record<PaletteNodeType, string> = {
   input: 'New input',
   processor: 'New step',
+  outside: 'New outside step',
   endpoint: 'End point',
 }
 
 /** Which source ports may feed which target ports (typed connections, hard constraint 6). */
 export const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]> = {
   input: ['claims'],
-  processor: ['igo', 'nigo', 'escalate'],
+  processor: ['igo', 'nigo', 'escalate', 'overflow'],
   junction: ['merged'],
   endpoint: [],
 }
@@ -82,7 +95,7 @@ export function describeItems(workflow: Workflow, nodeIds: readonly string[], li
 }
 
 /** A node id not used in the workflow yet, e.g. "step-3". */
-export function nextNodeId(workflow: Workflow, type: WorkflowNode['type']): string {
+export function nextNodeId(workflow: Workflow, type: WorkflowNode['type'] | PaletteNodeType): string {
   const prefix = type === 'processor' ? 'step' : type === 'endpoint' ? 'end' : type
   const used = new Set(workflow.nodes.map((n) => n.id))
   for (let i = 1; ; i++) {
@@ -93,9 +106,10 @@ export function nextNodeId(workflow: Workflow, type: WorkflowNode['type']): stri
 
 export function addNode(workflow: Workflow, type: PaletteNodeType, position: { x: number; y: number }): { workflow: Workflow; id: string } {
   const id = nextNodeId(workflow, type)
-  const node: WorkflowNode = { id, type, position: { ...position }, label: DEFAULT_LABELS[type] }
+  const node: WorkflowNode = { id, type: type === 'outside' ? 'processor' : type, position: { ...position }, label: DEFAULT_LABELS[type] }
   if (type === 'input') node.params = { ...NEW_INPUT_PARAMS }
   if (type === 'processor') node.params = { ...NEW_STEP_PARAMS }
+  if (type === 'outside') node.params = { ...newOutsideParams() }
   return { workflow: { ...workflow, nodes: [...workflow.nodes, node] }, id }
 }
 
@@ -148,7 +162,7 @@ export function removeConnections(workflow: Workflow, ids: readonly string[]): W
 export function stepSplits(workflow: Workflow, stepId: string): boolean {
   const p = workflow.nodes.find((n) => n.id === stepId)?.params as Partial<ProcessorParams> | undefined
   const allInOne = p?.igoRate === 1 && !p.nigoRate && !p.escalationRate
-  return !allInOne || workflow.connections.some((c) => c.fromNode === stepId && c.fromPort !== 'igo')
+  return !allInOne || workflow.connections.some((c) => c.fromNode === stepId && c.fromPort !== 'igo' && c.fromPort !== 'overflow')
 }
 
 /** Starting shares when a step begins to split. Visible and editable in the inspector. */
@@ -161,10 +175,11 @@ export function splitStep(workflow: Workflow, stepId: string): Workflow {
 
 /**
  * Sends all of a step's work by one exit again. Keeps the "in good order" line, or, when
- * there is none, the first other line, and removes the rest.
+ * there is none, the first other line, and removes the rest. The purple line is not
+ * finished work, so it stays.
  */
 export function joinExits(workflow: Workflow, stepId: string): Workflow {
-  const lines = workflow.connections.filter((c) => c.fromNode === stepId)
+  const lines = workflow.connections.filter((c) => c.fromNode === stepId && c.fromPort !== 'overflow')
   const keep = lines.find((c) => c.fromPort === 'igo') ?? lines[0]
   const one = updateNode(
     removeConnections(workflow, lines.filter((c) => c !== keep).map((c) => c.id)),
@@ -190,6 +205,9 @@ export function connect(workflow: Workflow, fromNode: string, fromPort: string, 
   if (fromNode === toNode) return { ok: false, reason: 'a node cannot connect to itself' }
   if (!(OUT_PORTS[from.type] as readonly string[]).includes(fromPort)) {
     return { ok: false, reason: `a ${from.type} cannot send work from "${fromPort}"` }
+  }
+  if (fromPort === 'overflow' && !sendsOutside(from)) {
+    return { ok: false, reason: 'that step does not send work outside when it is full' }
   }
   if (!(IN_PORTS[to.type] as readonly string[]).includes(toPort)) {
     return { ok: false, reason: `a ${to.type} cannot receive work on "${toPort}"` }

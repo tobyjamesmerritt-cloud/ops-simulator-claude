@@ -26,6 +26,8 @@ export interface DayRow {
   open: RangeCell
   /** Items waiting at each step at the end of the day, in the order of `DaysView.steps`. */
   waiting: RangeCell[]
+  /** Items held before each full step at the end of the day, in the order of `DaysView.held`. */
+  held: RangeCell[]
   /** Figures for the chart: open at the end of the day. */
   openRange: Pick<Range, 'p10' | 'p50' | 'p90'>
 }
@@ -33,6 +35,8 @@ export interface DayRow {
 export interface DaysView {
   story: string
   steps: { id: string; label: string }[]
+  /** The steps whose limit holds new work (SIM-117). */
+  held: { id: string; label: string }[]
   rows: DayRow[]
 }
 
@@ -41,11 +45,14 @@ export function buildDaysView(
   labels: Record<string, string>,
   period: { startDate?: string; minutes: number },
   hoursByStep: Record<string, WorkingHours>,
+  /** Steps done by others. Nothing ever waits there. */
+  outside: readonly string[] = [],
 ): DaysView {
   const { startDate, minutes } = period
   // The engine starts a run with no date on a Monday.
   const firstWeekday = startDate === undefined ? 0 : weekOffsetOfDate(startDate) / MINUTES_PER_DAY
-  const steps = Object.keys(summary.steps).map((id) => ({ id, label: labels[id] || id }))
+  const steps = Object.keys(summary.steps).filter((id) => !outside.includes(id)).map((id) => ({ id, label: labels[id] || id }))
+  const held = steps.filter((s) => summary.steps[s.id].heldByDay)
   const hours = Object.values(hoursByStep)
   const rows = summary.openByDay.map((open, i): DayRow => {
     const weekday = WEEKDAYS[(firstWeekday + i) % DAYS_PER_WEEK]
@@ -58,10 +65,11 @@ export function buildDaysView(
       finished: rangeCell(summary.exitedByDay[i], formatCount),
       open: rangeCell(open, formatCount),
       waiting: steps.map((s) => rangeCell(summary.steps[s.id].backlogByDay[i], formatCount)),
+      held: held.map((s) => rangeCell(summary.steps[s.id].heldByDay![i], formatCount)),
       openRange: { p10: open.p10, p50: open.p50, p90: open.p90 },
     }
   })
-  return { story: buildStory(summary, rows, steps), steps, rows }
+  return { story: buildStory(summary, rows, steps), steps, held, rows }
 }
 
 const items = (open: string): string => `${open} ${open === '1' ? 'item' : 'items'} open`

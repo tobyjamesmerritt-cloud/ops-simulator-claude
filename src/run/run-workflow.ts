@@ -14,7 +14,7 @@
  */
 import type { ArrivalShape, Workflow } from '../types'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
-import { compileWorkflow, runLengthMinutes, type CompileIssue } from '../utils/compile-workflow'
+import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
 import {
   DEFAULT_REPLICATIONS,
   runReplication,
@@ -60,6 +60,10 @@ export type RunOutcome =
       shrinkagePercent: number
       /** Hours worked: the shared setting, and what each step used (SIM-112). */
       workingHours: { shared: WorkingHours; byStep: Record<string, WorkingHours> }
+      /** Limits on new work, by step id (SIM-117). */
+      limits: Record<string, StepLimit>
+      /** Ids of the steps whose work is done by others. */
+      outside: string[]
       /** Inputs whose arrivals follow a shape, by input id (SIM-63). The rest arrive evenly. */
       arrivalShapes: Record<string, ArrivalShape>
       /** Whether any input arrives evenly, day and night. */
@@ -161,6 +165,8 @@ export async function runWorkflow(
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,
     workingHours: { shared: workingHoursOf(workflow.settings), byStep: compiled.workingHours },
+    limits: compiled.limits,
+    outside: compiled.outside,
     period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }

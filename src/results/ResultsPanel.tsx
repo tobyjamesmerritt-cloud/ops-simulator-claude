@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { useFixOverflow } from '../canvas/use-fix-overflow'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
@@ -6,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type RangeCell } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -41,6 +42,7 @@ function Days({ days }: { days: DaysView }) {
               <th className="font-normal pr-4">Arrived</th>
               <th className="font-normal pr-4">Finished</th>
               <th className="font-normal pr-4">Open at end <Tip text={TIPS.openAtEnd} /></th>
+              {days.held.map((s) => <th key={`held ${s.id}`} className="font-normal pr-4">Held: {s.label} full</th>)}
               {days.steps.map((s) => <th key={s.id} className="font-normal pr-4">Waiting: {s.label}</th>)}
             </tr>
           </thead>
@@ -54,6 +56,7 @@ function Days({ days }: { days: DaysView }) {
                 <td className="pr-4"><Cell c={r.arrived} /></td>
                 <td className="pr-4"><Cell c={r.finished} /></td>
                 <td className="pr-4"><Cell c={r.open} /></td>
+                {r.held.map((c, i) => <td key={`held ${days.held[i].id}`} className="pr-4"><Cell c={c} /></td>)}
                 {r.waiting.map((c, i) => <td key={days.steps[i].id} className="pr-4"><Cell c={c} /></td>)}
               </tr>
             ))}
@@ -64,8 +67,43 @@ function Days({ days }: { days: DaysView }) {
   )
 }
 
+/** New work against each step's limit, and what happened to the rest (SIM-117). */
+function Limits({ rows }: { rows: LimitRow[] }) {
+  return (
+    <table className="text-xs w-full">
+      <thead className="text-gray-400 text-left">
+        <tr>
+          <th className="font-normal pr-4">Limit on new work</th>
+          <th className="font-normal pr-4">Limit</th>
+          <th className="font-normal pr-4">New work</th>
+          <th className="font-normal pr-4">Taken</th>
+          <th className="font-normal">When everyone is full</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} className="border-t border-gray-700 align-top">
+            <td className="pr-4 py-1 text-ink">{r.label}</td>
+            <td className="pr-4 py-1 text-ink">{r.limit}</td>
+            <td className="pr-4 py-1"><Cell c={r.offered} /></td>
+            <td className="pr-4 py-1"><Cell c={r.taken} /></td>
+            <td className="py-1">
+              <div className="text-ink">{r.whenFull}</div>
+              <div className="flex flex-wrap gap-x-4 text-gray-400">
+                {r.extra.map((x) => <span key={x.label}>{x.label}: <Cell c={x.value} /></span>)}
+                {r.extra.some((x) => x.label === 'Mean time held') && <Tip text={TIPS.heldTime} />}
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 /** Run progress, cancel, and the results of the last run as ranges (P50 with P10–P90). */
-export default function ResultsPanel() {
+export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
+  const fixOverflow = useFixOverflow()
   const phase = useRunStore((s) => s.phase)
   const done = useRunStore((s) => s.done)
   const total = useRunStore((s) => s.total)
@@ -101,7 +139,19 @@ export default function ResultsPanel() {
         <div>
           <p className="text-red-400 font-medium mb-1">This map can’t run yet. To fix it:</p>
           <ul className="list-disc ml-5 text-red-300 space-y-0.5">
-            {view.errors.map((e, i) => <li key={i}>{e}</li>)}
+            {view.errors.map((e, i) => {
+              const stepId = view.fixes[i]
+              return (
+                <li key={i}>
+                  {e}
+                  {stepId !== null && (
+                    <button type="button" onClick={() => { fixOverflow(stepId); onFixed() }} className="ml-2 rounded bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-700">
+                      Fix it
+                    </button>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
@@ -154,6 +204,7 @@ export default function ResultsPanel() {
               ))}
             </tbody>
           </table>
+          {view.limits.length > 0 && <Limits rows={view.limits} />}
           </>}
           <p className="text-gray-500 text-[11px]">
             Median of {view.replications} runs, with the P10–P90 spread in brackets.

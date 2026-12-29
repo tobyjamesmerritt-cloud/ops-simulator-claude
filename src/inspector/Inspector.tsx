@@ -4,9 +4,11 @@ import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { describeShape } from '../utils/arrival-shape'
-import type { ArrivalShape, StepTime } from '../types'
+import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
+import { isOutside } from '../utils/new-work-limit'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
+import NewWorkLimitFields from './NewWorkLimitFields'
 import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
@@ -58,7 +60,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
       {node && (
         <fieldset disabled={!editable} className="space-y-3">
           <div className="text-xs text-gray-400">
-            {TYPE_NAMES[node.type]} <span className="font-mono text-gray-500">· {node.id}</span>
+            {isOutside(node) ? 'Outside step' : TYPE_NAMES[node.type]} <span className="font-mono text-gray-500">· {node.id}</span>
           </div>
 
           <Field label="Name" tip={TIPS.name}>
@@ -88,8 +90,23 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
             </>
           )}
 
-          {node.type === 'processor' && (
+          {isOutside(node) && (
+            <>
+              <CurveEditor
+                label="Time away"
+                tip={TIPS.timeOutside}
+                unit="min"
+                dayMinutes={1440}
+                curve={stepHandleTimeCurve(p)}
+                onChange={(curve, box) => setParams('time away', { handleTimeCurve: curve, meanHandleTime: safeCurveMean(curve) }, box && `handleTime ${box}`)}
+              />
+              <p className="text-[11px] text-gray-500">Starts with a default. The cost is set on the step that sends the work here.</p>
+            </>
+          )}
+
+          {node.type === 'processor' && !isOutside(node) && (
             <StepFields
+              id={node.id}
               params={p}
               setParams={setParams}
               splits={stepSplits(workflow, node.id)}
@@ -128,7 +145,8 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   )
 }
 
-function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
+function StepFields({ id, params: p, setParams, splits, onSplit, onJoin }: {
+  id: string
   params: Record<string, unknown>
   setParams: SetParams
   splits: boolean
@@ -165,6 +183,8 @@ function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
         times={p.timeByType as Record<string, StepTime> | undefined}
         onChange={(workType, timeByType, box) => setParams(`time for ${workType}`, { timeByType }, box && `timeByType ${box}`)}
       />
+
+      <NewWorkLimitFields stepId={id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={typeof p.staffCount === 'number' ? p.staffCount : NaN} />
 
       {splits ? (
         <div className="pt-2 border-t border-gray-700 space-y-2">
