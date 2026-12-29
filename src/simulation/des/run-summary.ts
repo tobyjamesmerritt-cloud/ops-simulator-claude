@@ -10,7 +10,7 @@
  *   not those in an external wait).
  * - Daily intake: the step's average arrivals per day from the start of the run up to and
  *   including that day (first pass and rework), so one quiet or busy day does not flip it.
- * - Falling behind: over the whole run, more work arrived at the step than its people could
+ * - Falling behind: since work first reached the step, more work arrived at the step than its people could
  *   do. The backlog rule is late to notice this (a step 40% short takes weeks to pile up
  *   10 days of work), so it is reported as well. Starting inventory is not counted as
  *   arriving, so a step that is working off an old backlog is not falling behind.
@@ -35,15 +35,16 @@ export interface StepOverload {
   firstDay: number | null
   /** Highest backlog / daily intake seen on any day (0 if the step never had work). */
   peakRatio: number
-  /** More work arrived over the whole run than the step could do, so work was left waiting. */
+  /** More work arrived, since work first reached the step, than the step could do, so work was left waiting. */
   fallingBehind: boolean
-  /** Average arrivals per day over the whole run (first pass and rework). */
+  /** Average arrivals per day since work first reached the step (first pass and rework). */
   arrivedPerDay: number
   /** Items the step could do per day, at its average handle time; NaN if it started none. */
   canDoPerDay: number
   /**
    * Minutes to work through the backlog left at the end of the run at the pace of the run:
-   * about how long an item arriving then would wait. NaN if the pace is unknown.
+   * about the least an item arriving then would wait. Rework that comes back to the step
+   * and is served first adds to it. NaN if the pace is unknown.
    */
   minutesToClear: number
   /** Backlog at the end of each day. */
@@ -67,16 +68,22 @@ function assertMultiple(multiple: number): void {
 
 const total = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
 
-/** Work arriving at a step against the work it could do, over the whole run. */
-function workBalance(st: StepTimeline, days: number): Pick<StepOverload, 'fallingBehind' | 'arrivedPerDay' | 'canDoPerDay' | 'minutesToClear'> {
+/**
+ * Work arriving at a step against the work it could do, from the first period in which
+ * work reached it (a step fed by a slow one may get nothing for days) to the end.
+ */
+function workBalance(st: StepTimeline, periodEnd: number[]): Pick<StepOverload, 'fallingBehind' | 'arrivedPerDay' | 'canDoPerDay' | 'minutesToClear'> {
+  const first = Math.max(0, st.arrived.findIndex((n) => n > 0))
+  const days = ((periodEnd[periodEnd.length - 1] ?? 0) - (first > 0 ? periodEnd[first - 1] : 0)) / DAY
   const arrived = total(st.arrived)
   const started = total(st.started)
   const waiting = st.waitingAtEnd[st.waitingAtEnd.length - 1] ?? 0
   const handle = total(st.handleMinutes)
-  const canDo = handle > 0 ? (total(st.workableMinutes) * started) / handle : NaN
+  const workable = total(st.workableMinutes.slice(first))
+  const canDo = handle > 0 ? (workable * started) / handle : NaN
   return {
-    // A step that never started anything has no pace; work left waiting there is behind.
-    fallingBehind: waiting > 0 && arrived > 0 && (started === 0 || arrived > canDo),
+    // With nobody there at all, there is no pace; work left waiting is behind.
+    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || arrived > canDo),
     arrivedPerDay: arrived / days,
     canDoPerDay: canDo / days,
     minutesToClear: waiting === 0 ? 0 : canDo > 0 ? (waiting / canDo) * days * DAY : NaN,
@@ -99,10 +106,9 @@ export function detectOverload(
   }
   const dayEnds = dayEndPeriods(timeline.periodEnd)
 
-  const days = (timeline.periodEnd[timeline.periodEnd.length - 1] ?? 0) / DAY
   const out: Record<string, StepOverload> = {}
   for (const [id, st] of Object.entries(timeline.steps)) {
-    const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, ...workBalance(st, days), backlogByDay: [], intakeByDay: [] }
+    const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, ...workBalance(st, timeline.periodEnd), backlogByDay: [], intakeByDay: [] }
     let cumArrived = 0
     let p = 0
     dayEnds.forEach((end, day) => {

@@ -125,6 +125,8 @@ describe('results view: built from a run', () => {
     }
     expect(cell(3)).toEqual({ level: 'sometimes', text: 'At times', detail: 'falling behind in 3 of 8 runs' })
     expect(cell(4).level).toBe('yes')
+    // Median arrivals below median capacity (3 people for 200 a day): no contradictory numbers.
+    expect(cell(4).text).toBe('Yes: about as much arrives as it can do')
   })
 })
 

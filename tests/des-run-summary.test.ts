@@ -96,6 +96,23 @@ describe('overload rule (one run)', () => {
     expect(detectOverload(runNetwork(healthy, { duration: 60 * DAY, seed: 3, bucketMinutes: DAY }).timeline!).a.fallingBehind).toBe(false)
   })
 
+  it('SIM-114: a step that work reaches late is judged from then on', () => {
+    // The first step takes 8 days an item, so a gets nothing for 8 days, then 144 a day against 72.
+    const m: NetworkModel = {
+      ...overloaded,
+      steps: [
+        { id: 'slow', servers: 2000, service: constant(8 * DAY), routes: [{ to: 'a', share: 100 }] },
+        overloaded.steps[0],
+      ],
+      sources: [{ id: 'in', interarrival: constant(10), routes: [{ to: 'slow', share: 100 }] }],
+    }
+    const { a } = detectOverload(runNetwork(m, { duration: 12 * DAY, seed: 1, bucketMinutes: DAY }).timeline!)
+    // Over all 12 days only 48 a day arrived, which would look fine.
+    expect(a.arrivedPerDay).toBeCloseTo(144, -1)
+    expect(a.canDoPerDay).toBeCloseTo(72, 6)
+    expect(a.fallingBehind).toBe(true)
+  })
+
   it('SIM-114: working off a starting backlog is not falling behind', () => {
     const m: NetworkModel = {
       ...overloaded,

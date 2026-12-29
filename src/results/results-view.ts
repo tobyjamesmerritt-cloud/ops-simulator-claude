@@ -30,7 +30,7 @@ export interface StepRow {
 }
 
 export interface OverloadCell {
-  /** 'yes': in most runs, or the backlog limit was passed. 'sometimes': in a minority of runs. */
+  /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
   level: 'no' | 'sometimes' | 'yes'
   /** e.g. "Yes: 182 arrive a day, it can do 131". */
   text: string
@@ -92,30 +92,37 @@ function label(labels: Record<string, string>, id: string): string {
 const perDay = (v: number): string => (v < 100 ? oneDp : whole).format(v)
 
 /**
- * A step is overloaded when its backlog passed the limit set on it, or when more work
- * arrived than it could do in at least half of the runs. A smaller share of runs is chance
- * (a busy fortnight, someone away) and is shown as "at times".
+ * A step is overloaded when, in at least half of the runs, more work arrived than it could
+ * do or its backlog passed the limit set on it. A smaller share of runs is chance (a busy
+ * fortnight, someone away) and is shown as "at times".
  */
 export function overloadCell(summary: NetworkSummary, id: string): OverloadCell {
   const o = summary.steps[id].overload
   const n = summary.replications
   const behind = o.runsFallingBehind
-  const mostlyBehind = behind > 0 && behind >= n / 2
-  // The engine counts days from 0; people count from 1.
-  const limit = o.runsOverloaded > 0
-    ? `backlog limit passed in ${o.runsOverloaded} of ${n} runs, from day ${formatCount(o.firstDay.p50 + 1)}`
-    : ''
-  if (mostlyBehind) {
-    const canDo = o.canDoPerDay.n ? perDay(o.canDoPerDay.p50) : '0'
-    return {
-      level: 'yes',
-      text: `Yes: ${perDay(o.arrivedPerDay.p50)} arrive a day, it can do ${canDo}`,
-      detail: [`falling behind in ${behind} of ${n} runs`, limit].filter(Boolean).join('; '),
-    }
+  const detail = [
+    behind > 0 ? `falling behind in ${behind} of ${n} runs` : '',
+    // The engine counts days from 0; people count from 1.
+    o.runsOverloaded > 0 ? `backlog limit passed in ${o.runsOverloaded} of ${n} runs, from day ${formatCount(o.firstDay.p50 + 1)}` : '',
+  ].filter(Boolean).join('; ')
+  if (!detail) return { level: 'no', text: 'No', detail }
+  if (behind >= n / 2) {
+    const canDo = o.canDoPerDay.n ? o.canDoPerDay.p50 : 0
+    // Near the break-even point the two medians can come out equal or the other way round.
+    const text = o.arrivedPerDay.p50 > canDo && perDay(o.arrivedPerDay.p50) !== perDay(canDo)
+      ? `Yes: ${perDay(o.arrivedPerDay.p50)} arrive a day, it can do ${perDay(canDo)}`
+      : 'Yes: about as much arrives as it can do'
+    return { level: 'yes', text, detail }
   }
-  if (limit) return { level: 'yes', text: 'Yes', detail: limit }
-  if (behind > 0) return { level: 'sometimes', text: 'At times', detail: `falling behind in ${behind} of ${n} runs` }
-  return { level: 'no', text: 'No', detail: '' }
+  return o.runsOverloaded >= n / 2 ? { level: 'yes', text: 'Yes', detail } : { level: 'sometimes', text: 'At times', detail }
+}
+
+/** The runs in which nobody worked have no wait to give; say so rather than drop them. */
+function newItemWaitCell(r: Range, replications: number): RangeCell {
+  const cell = rangeCell(r, formatDuration)
+  const missing = replications - r.n
+  if (missing === 0) return cell
+  return { ...cell, spread: [cell.spread, `nobody working in ${missing} of ${replications} runs`].filter(Boolean).join('; ') }
 }
 
 export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>): string {
@@ -123,10 +130,12 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
   const open = formatCount(summary.workInProgressAtEnd.p50)
   // Medians are not additive, so the headline gives no "finished" total; each exit has its own row.
   const base = `About ${arrived} items arrived and ${open} were still open at the end (medians of ${summary.replications} runs).`
-  const over = Object.keys(summary.steps).filter((id) => overloadCell(summary, id).level === 'yes')
-  if (over.length === 0) return `${base} No step was overloaded.`
-  const names = over.map((id) => label(labels, id)).join(', ')
-  return `${base} Overloaded: ${names}.`
+  const named = (level: OverloadCell['level']): string =>
+    Object.keys(summary.steps).filter((id) => overloadCell(summary, id).level === level).map((id) => label(labels, id)).join(', ')
+  const over = named('yes')
+  const sometimes = named('sometimes')
+  if (!over && !sometimes) return `${base} No step was overloaded.`
+  return [base, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
 }
 
 export function buildResultsView(outcome: RunOutcome): ResultsView {
@@ -151,7 +160,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     utilisation: rangeCell(s.utilisation, formatPercent),
     meanWait: rangeCell(s.meanWait, formatDuration),
     backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
-    newItemWait: rangeCell(s.overload.minutesToClear, formatDuration),
+    newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
     overload: overloadCell(summary, id),
   }))
   return {
@@ -160,7 +169,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     assumptions: `Assumes ${outcome.shrinkagePercent}% shrinkage (paid time not available for work).`,
     totals,
     caution: steps.some((s) => s.overload.level === 'yes')
-      ? `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished. "New item would wait" shows what someone arriving at the end of the run would face.`
+      ? `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished. "New item would wait" shows the least that an item arriving at the end of the run would face.`
       : '',
     steps,
     warnings: outcome.warnings.map((w) => w.message),

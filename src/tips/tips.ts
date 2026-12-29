@@ -21,7 +21,7 @@ export const TIPS = {
 
   busy: 'Share of available time spent working. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',
   meanWait: 'Average time items waited at this step before someone started them. Items still waiting are not counted.',
-  newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works.',
+  newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works. Rework that comes back makes it longer.',
   backlogAtEnd: 'Items waiting at this step when the run stopped.',
-  overloaded: 'Yes when more work arrives than the step can do, or when its backlog passes the limit set on the step. Fixing an earlier step can send more work to later ones.',
+  overloaded: 'Yes when, in at least half of the runs, more work arrives than the step can do or its backlog passes the limit set on it. Fixing an earlier step can send more work to later ones.',
 } as const

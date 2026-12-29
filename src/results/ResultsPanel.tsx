@@ -74,7 +74,7 @@ export default function ResultsPanel() {
                 <th className="font-normal pr-4">Step</th>
                 <th className="font-normal pr-4">Busy <Tip text={TIPS.busy} /></th>
                 <th className="font-normal pr-4">Mean wait <Tip text={TIPS.meanWait} /></th>
-                <th className="font-normal pr-4">New item would wait <Tip text={TIPS.newItemWait} /></th>
+                <th className="font-normal pr-4">New item would wait at least <Tip text={TIPS.newItemWait} /></th>
                 <th className="font-normal pr-4">Backlog at end <Tip text={TIPS.backlogAtEnd} /></th>
                 <th className="font-normal">Overloaded <Tip text={TIPS.overloaded} /></th>
               </tr>
