@@ -5,6 +5,7 @@
  * Every figure is a range over the replications (CLAUDE.md constraint 3): shown as the
  * median with the P10–P90 spread, never a single run.
  */
+import { describeShape } from '../utils/arrival-shape'
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
 import { buildDaysView, type DaysView } from './day-view'
@@ -154,8 +155,11 @@ function buildAssumptions(outcome: Extract<RunOutcome, { status: 'done' }>): str
     .filter((s) => s.hours !== usual)
     .map((s) => `${label(outcome.labels, s.id)} (${s.hours})`)
   const except = own.length ? `, except ${own.join('; ')}` : ''
+  const shaped = Object.entries(outcome.arrivalShapes)
+    .map(([id, shape]) => `New work at “${label(outcome.labels, id)}” ${describeShape(shape)} `)
+  const even = !outcome.hasEvenArrivals ? '' : `${shaped.length ? 'Other new' : 'New'} work arrives at any hour, nights and weekends included. `
   return `Assumes people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work). ` +
-    'New work arrives at any hour, nights and weekends included. The run starts with no work waiting, so the first days look better than usual.'
+    `${shaped.join('')}${even}The run starts with no work waiting, so the first days look better than usual.`
 }
 
 export function buildResultsView(outcome: RunOutcome): ResultsView {

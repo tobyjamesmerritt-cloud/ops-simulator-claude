@@ -12,7 +12,7 @@
  *
  * This lives outside src/simulation because it uses the canvas compiler.
  */
-import type { Workflow } from '../types'
+import type { ArrivalShape, Workflow } from '../types'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue } from '../utils/compile-workflow'
 import {
@@ -60,6 +60,10 @@ export type RunOutcome =
       shrinkagePercent: number
       /** Hours worked: the shared setting, and what each step used (SIM-112). */
       workingHours: { shared: WorkingHours; byStep: Record<string, WorkingHours> }
+      /** Inputs whose arrivals follow a shape, by input id (SIM-63). The rest arrive evenly. */
+      arrivalShapes: Record<string, ArrivalShape>
+      /** Whether any input arrives evenly, day and night. */
+      hasEvenArrivals: boolean
       /** The period the run covered. No start date in projects that never chose one. */
       period: { startDate?: string; minutes: number }
     }
@@ -142,8 +146,15 @@ export async function runWorkflow(
       return runs
     }),
   )
+  const inputs = workflow.nodes.filter((n) => n.type === 'input')
+  const shapes = inputs.flatMap((n) => {
+    const shape = n.params?.arrivalShape as ArrivalShape | undefined
+    return shape?.hourly || shape?.weekly ? [[n.id, shape] as const] : []
+  })
   return {
     status: 'done',
+    arrivalShapes: Object.fromEntries(shapes),
+    hasEvenArrivals: shapes.length < inputs.length,
     summary: summariseReplications(compiled.model, cfg, results.flat()),
     warnings: compiled.warnings,
     labels: compiled.labels,

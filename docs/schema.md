@@ -49,7 +49,7 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
-| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`) |
+| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly |
 | `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |

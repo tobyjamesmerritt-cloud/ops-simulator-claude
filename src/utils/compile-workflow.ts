@@ -4,7 +4,8 @@
  * is what the Run button runs.
  *
  * Mapping:
- * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day.
+ * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day,
+ *                spread evenly or by its `arrivalShape` (hour of day, weekday; SIM-63).
  * - processor -> step: `staffCount` workers, on duty during the step's own working hours
  *                or else the ones in the settings (SIM-112). Handle time is the step's
  *                `handleTimeCurve` (any curve from the library, SIM-41) or, in files
@@ -20,10 +21,11 @@
  * setting the engine does not use yet is a warning. The canvas is claims-flavoured
  * (port names), so this lives outside src/simulation, which stays generic.
  */
-import type { Connection, StepTime, Workflow, WorkflowNode } from '../types'
+import type { ArrivalShape, Connection, StepTime, Workflow, WorkflowNode } from '../types'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig, type StepTypeOverride } from '../simulation/des/network'
+import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, oneTouch, timeIssues, workTypeIssues, workTypeName, type EngineType } from './work-types'
@@ -176,13 +178,19 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       if (num(p, 'startTime')) {
         warnings.push({ id: n.id, message: `"${name}": start time is not used yet; arrivals start at time 0` })
       }
+      const shape = (p?.arrivalShape ?? {}) as ArrivalShape
+      const shapeIssues = SHAPE_KINDS.flatMap((kind) => (shape[kind] && shapeIssue(kind, shape[kind])) || [])
+      for (const message of shapeIssues) err(n.id, `Input "${name}": ${message}`)
       const conn = outgoing.get(n.id)?.[0]
       if (!conn) err(n.id, `Input "${name}" has no line. Drag from its blue dot to the step that receives the work.`)
       const to = conn ? resolveTarget(conn.toNode, conn.id) : null
       if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
-      if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to) {
+      if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to && shapeIssues.length === 0) {
         const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
-        sources.push({ id: n.id, interarrival: exponential(1 / perMinute), ...mix, routes: [{ to, share: 100 }] })
+        const arrivals = shape.hourly || shape.weekly
+          ? { pattern: { perDay: averagePerDay(p), hourly: shape.hourly, weekly: shape.weekly } }
+          : { interarrival: exponential(1 / perMinute) }
+        sources.push({ id: n.id, ...arrivals, ...mix, routes: [{ to, share: 100 }] })
       }
     } else if (n.type === 'processor') {
       labels[n.id] = name
