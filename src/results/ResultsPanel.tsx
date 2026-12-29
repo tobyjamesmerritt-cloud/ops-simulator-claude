@@ -116,7 +116,6 @@ export default function ResultsPanel() {
             <ResultsSwitch choice={choice} choose={choose} />
           </div>
           <p className="text-xs text-gray-400">{view.assumptions}</p>
-          {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           {choice === 'days' && <Days days={view.days} />}
           {choice === 'end' && <>
           <div className="flex gap-6 flex-wrap text-xs">
@@ -127,6 +126,7 @@ export default function ResultsPanel() {
               </div>
             ))}
           </div>
+          {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>
