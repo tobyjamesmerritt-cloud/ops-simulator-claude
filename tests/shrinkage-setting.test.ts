@@ -88,6 +88,6 @@ describe('shrinkage setting (SIM-45)', () => {
   it('results say what shrinkage was assumed', async () => {
     const o = await runWorkflow(wf(), { replications: 3, baseSeed: 1 }, inThreadExecutor)
     const v = buildResultsView(o)
-    expect(v.kind === 'done' && v.assumptions).toBe('Assumes 10% shrinkage (paid time not available for work).')
+    expect(v.kind === 'done' && v.assumptions).toContain('less 10% shrinkage (paid time not available for work)')
   })
 })

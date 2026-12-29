@@ -6,6 +6,8 @@ import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import Inspector from './inspector/Inspector'
 import ResultsPanel from './results/ResultsPanel'
+import RunDialog from './run/RunDialog'
+import { compileWorkflow } from './utils/compile-workflow'
 import { useWorkflowStore } from './store/workflowStore'
 import { useRunStore } from './store/runStore'
 import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
@@ -19,6 +21,7 @@ type AppMode = 'build' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
+  const [choosingPeriod, setChoosingPeriod] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
   const [notices, setNotices] = useState<string[]>([])
   const loadProject = useWorkflowStore((s) => s.loadProject)
@@ -29,8 +32,15 @@ export default function App() {
   const running = useRunStore((s) => s.phase === 'running')
 
   const run = (): void => {
+    setChoosingPeriod(false)
     setMode('run')
     void startRun(useWorkflowStore.getState().workflow)
+  }
+
+  /** Asks for the period first. A map that can't run says why straight away instead. */
+  const askToRun = (): void => {
+    if (compileWorkflow(useWorkflowStore.getState().workflow).model) setChoosingPeriod(true)
+    else run()
   }
 
   const newWorkflow = (): void => {
@@ -111,13 +121,13 @@ export default function App() {
             Build
           </button>
           <button
-            onClick={run}
+            onClick={askToRun}
             disabled={running}
             className={`px-3 py-1 rounded text-sm font-medium transition-colors disabled:opacity-60 ${
               mode === 'run' ? 'bg-green-700 text-white' : 'bg-gray-700 hover:bg-gray-600'
             }`}
           >
-            {running ? 'Running…' : '▶ Run'}
+            {running ? 'Running…' : '▶ Run…'}
           </button>
         </div>
       </header>
@@ -127,6 +137,7 @@ export default function App() {
       {notices.length > 0 && (
         <Banner tone="notice" title="Opened. Worth knowing before you run it:" items={notices} onClose={() => setNotices([])} />
       )}
+      {choosingPeriod && <RunDialog onStart={run} onClose={() => setChoosingPeriod(false)} />}
       <ReactFlowProvider>
         <div className="flex flex-1 overflow-hidden">
           {mode === 'build' && <NodePalette />}
