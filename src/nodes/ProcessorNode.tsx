@@ -27,6 +27,9 @@ export default function ProcessorNode({ id, data, selected }: NodeProps<Processo
       <div className="text-xs text-gray-400 mt-1">
         {p ? `${Number.isFinite(p.staffCount) ? p.staffCount : '?'} ${p.staffCount === 1 ? 'person' : 'people'} · ${Number.isFinite(p.meanHandleTime) ? `avg ${Math.round(p.meanHandleTime * 10) / 10}` : '?'} min each` : 'unconfigured'}
       </div>
+      {p?.timeByType && Object.keys(p.timeByType).length > 0 && (
+        <div className="text-xs text-gray-400">Some work types take their own time</div>
+      )}
       {!rateValid && (
         <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>
       )}

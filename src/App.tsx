@@ -6,6 +6,7 @@ import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import Inspector from './inspector/Inspector'
 import ResultsPanel from './results/ResultsPanel'
+import WorkTypesScreen from './work-types/WorkTypesScreen'
 import RunDialog from './run/RunDialog'
 import { compileWorkflow } from './utils/compile-workflow'
 import { useWorkflowStore } from './store/workflowStore'
@@ -18,7 +19,7 @@ import simpleExample from '../examples/simple.project.json'
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-type AppMode = 'build' | 'run'
+type AppMode = 'build' | 'work types' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
@@ -46,7 +47,8 @@ export default function App() {
 
   const newWorkflow = (): void => {
     const current = useWorkflowStore.getState().workflow
-    if (current.nodes.length > 0 && !window.confirm('Start a new project? Anything not saved is lost.')) return
+    const empty = current.nodes.length === 0 && !current.workTypes?.length && !current.closedWithoutPayment
+    if (!empty && !window.confirm('Start a new project? Anything not saved is lost.')) return
     resetRun()
     loadProject(emptyProject(current.settings))
     setFileError(null)
@@ -81,6 +83,7 @@ export default function App() {
       resetRun()
       loadProject(project)
       setNotices(projectNotices(project))
+      setMode('build')
     } catch (e) {
       // The project already on screen stays as it was.
       setFileError(`Couldn’t open that file: ${messageOf(e)}`)
@@ -110,7 +113,7 @@ export default function App() {
           onChange={(e) => setProjectName(e.target.value)}
           className="w-56 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
         />
-        <UndoButtons enabled={mode === 'build' && !choosingPeriod} />
+        <UndoButtons enabled={mode !== 'run' && !choosingPeriod} />
         <div className="flex gap-2 ml-auto shrink-0">
           <TipsButton />
           <ThemeButton />
@@ -121,6 +124,14 @@ export default function App() {
             }`}
           >
             Build
+          </button>
+          <button
+            onClick={() => setMode('work types')}
+            className={`px-3 py-1 rounded text-sm font-medium transition-colors ${
+              mode === 'work types' ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'
+            }`}
+          >
+            Work types
           </button>
           <button
             onClick={askToRun}
@@ -140,14 +151,16 @@ export default function App() {
         <Banner tone="notice" title="Opened. Worth knowing before you run it:" items={notices} onClose={() => setNotices([])} />
       )}
       {choosingPeriod && <RunDialog onStart={run} onClose={() => setChoosingPeriod(false)} />}
+      {mode === 'work types' && <WorkTypesScreen />}
       <ReactFlowProvider>
-        <div className="flex flex-1 overflow-hidden">
+        {/* Hidden, not removed, so the map keeps its zoom and position. As in Run, its keys are off. */}
+        <div className={mode === 'work types' ? 'hidden' : 'flex flex-1 overflow-hidden'}>
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
-            <Canvas mode={mode} onOpenExample={openExample} />
+            <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} />
             <ResultsPanel />
           </div>
-          <Inspector mode={mode} />
+          {mode !== 'work types' && <Inspector mode={mode} />}
         </div>
       </ReactFlowProvider>
     </div>

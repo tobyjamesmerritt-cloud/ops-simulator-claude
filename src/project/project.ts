@@ -40,6 +40,23 @@ export interface WorkType {
   touches: number
   /** Hands-on minutes for the whole piece of work, as a curve. */
   touchTime: CurveSpec
+  /**
+   * When this work should be closed, in days from the start. An aim to compare results
+   * with; a run never uses it. NaN is an empty box.
+   */
+  target?: { halfClosedDays: number; mostClosedDays: number }
+}
+
+/** Work that ends early, after one touch with a time of its own. Taken equally from every work type. */
+export interface ClosedWithoutPayment {
+  /** Percent of all volume. */
+  sharePercent: number
+  /** Hands-on minutes to close it. */
+  touchTime: CurveSpec
+  /** Step that closes it. Empty means the map's only step. */
+  stepId: string
+  /** End point it leaves by. Empty means the map's only end point. */
+  endId: string
 }
 
 /** The value stream map. An object, so stages and milestones can sit beside the steps later. */
@@ -71,6 +88,8 @@ export interface Project {
   name: string
   teams: Team[]
   workTypes: WorkType[]
+  /** Optional so older files still open; missing means no work closes early. */
+  closedWithoutPayment?: ClosedWithoutPayment
   currentState: ProjectMap
   futureStates: FutureState[]
   /** Run settings, shared by every state so that comparisons are like for like. */
@@ -88,19 +107,24 @@ export function emptyProject(settings: Workflow['settings']): Project {
   }
 }
 
-/** The part of the project that the map editor and the run use: the current state and the settings. */
+/** The part of the project that the map editor and the run use: the current state, the work types and the settings. */
 export function currentWorkflow(project: Project): Workflow {
   return {
     nodes: project.currentState.nodes,
     connections: project.currentState.connections,
+    ...(project.workTypes.length > 0 && { workTypes: project.workTypes }),
+    ...(project.closedWithoutPayment && { closedWithoutPayment: project.closedWithoutPayment }),
     settings: project.settings,
   }
 }
 
-/** Puts an edited current state and settings back, leaving the rest of the project alone. */
+/** Puts an edited current state, work types and settings back, leaving the rest of the project alone. */
 export function withCurrentWorkflow(project: Project, workflow: Workflow): Project {
+  const { closedWithoutPayment: _old, ...rest } = project
   return {
-    ...project,
+    ...rest,
+    workTypes: workflow.workTypes ?? project.workTypes,
+    ...(workflow.closedWithoutPayment && { closedWithoutPayment: workflow.closedWithoutPayment }),
     currentState: { ...project.currentState, nodes: workflow.nodes, connections: workflow.connections },
     settings: workflow.settings,
   }

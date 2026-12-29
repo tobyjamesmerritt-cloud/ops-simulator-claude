@@ -8,6 +8,7 @@ import { emptyProject, type Project } from '../src/project/project'
 import { useWorkflowStore } from '../src/store/workflowStore'
 import type { Workflow } from '../src/types'
 import { withPeriod } from '../src/utils/run-period'
+import { addWorkType, NEW_CLOSED_WITHOUT_PAYMENT, removeWorkType, setClosedWithoutPayment, updateWorkType } from '../src/utils/work-types'
 import { AROUND_THE_CLOCK } from '../src/utils/working-hours'
 
 const store = () => useWorkflowStore.getState()
@@ -45,6 +46,11 @@ const EVERY_KIND: readonly [string, () => void][] = [
   ['change the shared hours', () => edit((w) => ({ ...w, settings: { ...w.settings, workingHours: AROUND_THE_CLOCK } }))],
   ['change shrinkage', () => edit((w) => ({ ...w, settings: { ...w.settings, shrinkagePercent: 20 } }))],
   ['change the run period', () => edit((w) => ({ ...w, settings: withPeriod(w.settings, '2027-01-04', 14) }))],
+  ['add a work type', () => edit(addWorkType)],
+  ['change a work type', () => edit((w) => updateWorkType(w, 'type-1', { touches: 2 }))],
+  ['give a step a time for it', () => edit((w) => updateNode(w, 'step-1', { params: { timeByType: { 'type-1': 'touch' } } }))],
+  ['turn on closed without payment', () => edit((w) => setClosedWithoutPayment(w, { ...NEW_CLOSED_WITHOUT_PAYMENT, stepId: 'step-1' }))],
+  ['remove a work type', () => edit((w) => removeWorkType(w, 'type-1'))],
   ['rename the project', () => store().setProjectName('Auto')],
   ['delete a line', () => edit((w) => removeConnections(w, [w.connections[0].id]))],
   ['delete a step and its lines', () => edit((w) => removeNodes(w, ['step-1']))],

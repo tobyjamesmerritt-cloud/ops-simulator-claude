@@ -12,11 +12,12 @@
  */
 import { IN_PORTS, OUT_PORTS } from '../canvas/workflow-edit'
 import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
-import { CURVE_LIBRARY, validateCurve } from '../simulation/des/curves'
+import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
+import { workTypeIssues } from '../utils/work-types'
 import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
 import { currentWorkflow, DEFAULT_PROJECT_NAME, type Project } from './project'
 
@@ -165,12 +166,27 @@ function shapeProblems(file: Json): string[] {
     team.shifts.forEach((s: unknown, i) => shift(s, `${at}.shifts[${i + 1}]`))
   })
 
-  list(file.workTypes, 'workTypes', (type, at) => {
+  const workTypeIds = list(file.workTypes, 'workTypes', (type, at) => {
     text(type, 'name', at)
     number(type, 'sharePercent', at)
     number(type, 'touches', at)
     curve(type.touchTime, `${at}.touchTime`)
+    if (type.target === undefined) return
+    if (!isObject(type.target)) { bad(at, 'has a target that is not an object'); return }
+    number(type.target, 'halfClosedDays', `${at}.target`)
+    number(type.target, 'mostClosedDays', `${at}.target`)
   })
+
+  const closed = file.closedWithoutPayment
+  if (closed !== undefined) {
+    if (!isObject(closed)) bad('closedWithoutPayment', 'must be an object')
+    else {
+      number(closed, 'sharePercent', 'closedWithoutPayment')
+      curve(closed.touchTime, 'closedWithoutPayment.touchTime')
+      text(closed, 'stepId', 'closedWithoutPayment')
+      text(closed, 'endId', 'closedWithoutPayment')
+    }
+  }
 
   const map = file.currentState
   if (!isObject(map)) bad('currentState', 'must be an object with nodes and connections')
@@ -190,6 +206,13 @@ function shapeProblems(file: Json): string[] {
       }
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
+      const times = node.params.timeByType
+      if (times === undefined) return
+      if (!isObject(times)) { bad(`${at}.timeByType`, 'must be an object'); return }
+      for (const [typeId, time] of Object.entries(times)) {
+        if (!workTypeIds.has(typeId)) bad(`${at}.timeByType`, `names "${typeId}", which is not a work type`)
+        else if (time !== 'touch') curve(time, `${at}.timeByType.${typeId}`)
+      }
     })
     list(map.connections, 'currentState.connections', (c, at) => {
       const end = (idKey: string, portKey: string, ports: typeof OUT_PORTS | typeof IN_PORTS, verb: string): void => {
@@ -234,6 +257,7 @@ export function projectNotices(project: Project): string[] {
   const { nodes } = project.currentState
   // A new, empty map is not a mistake.
   if (nodes.length > 0) out.push(...compileWorkflow(currentWorkflow(project)).errors.map((e) => e.message))
+  else out.push(...workTypeIssues(project.workTypes, project.closedWithoutPayment))
 
   if (project.settings.workingHours === undefined && nodes.some((n) => n.type === 'processor')) {
     out.push(`this file was saved before working hours were added, when people worked around the clock; steps now work ${describeWorkingHours(DEFAULT_WORKING_HOURS)}, so results will differ. You can change this under Simulation settings`)
@@ -244,17 +268,7 @@ export function projectNotices(project: Project): string[] {
     const issue = shrinkagePercentIssue(t.shrinkagePercent)
     if (issue) out.push(`team "${t.name}": ${issue}`)
   }
-  for (const w of project.workTypes) {
-    if (!(w.sharePercent >= 0 && w.sharePercent <= 100)) out.push(`work type "${w.name}": share must be between 0% and 100%`)
-    if (!(w.touches > 0 && Number.isFinite(w.touches))) out.push(`work type "${w.name}": touches must be more than 0`)
-    out.push(...validateCurve(w.touchTime, 'touch time').map((i) => `work type "${w.name}": ${i.message}`))
-  }
-  if (project.workTypes.length > 0) {
-    const total = project.workTypes.reduce((sum, w) => sum + w.sharePercent, 0)
-    if (!(Math.abs(total - 100) <= 1e-9)) out.push(`work type shares must total 100% (got ${+total.toFixed(6)}%)`)
-  }
 
   if (project.teams.length > 0) out.push('teams are kept in the file, but a run does not use them yet; each step uses its own people number')
-  if (project.workTypes.length > 0) out.push('work types are kept in the file, but a run does not use them yet; all work is treated alike')
   return out
 }

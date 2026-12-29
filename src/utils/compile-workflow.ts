@@ -13,17 +13,20 @@
  *                NIGO back to a step is marked as rework.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
+ * - work types -> the engine's types, with the same mix at every input. A step takes its
+ *                handle time for each, unless `timeByType` says otherwise (SIM-54).
  *
  * Nothing is defaulted silently: a missing or inconsistent setting is an error, and a
  * setting the engine does not use yet is a warning. The canvas is claims-flavoured
  * (port names), so this lives outside src/simulation, which stays generic.
  */
-import type { Connection, Workflow, WorkflowNode } from '../types'
+import type { Connection, StepTime, Workflow, WorkflowNode } from '../types'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
-import { shrinkageWarnings, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig } from '../simulation/des/network'
+import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type StepConfig, type StepTypeOverride } from '../simulation/des/network'
 import { STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
+import { engineTypes, oneTouch, timeIssues, workTypeIssues, workTypeName, type EngineType } from './work-types'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -138,6 +141,19 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     }
   }
 
+  const workTypes = workflow.workTypes ?? []
+  const closed = workflow.closedWithoutPayment
+  const typeIssues = workTypeIssues(workTypes, closed)
+  for (const message of typeIssues) err('', message)
+  const types = typeIssues.length === 0 ? engineTypes(workTypes, closed) : []
+  const mix = types.length > 0 ? { mix: types.map((t) => ({ type: t.id, share: t.share })) } : {}
+  const closing = types.some((t) => t.closes)
+    ? {
+        step: closingNode(workflow, 'processor', closed!.stepId, 'step that closes it', err),
+        end: closingNode(workflow, 'endpoint', closed!.endId, 'end point it leaves by', err),
+      }
+    : null
+
   const sources: SourceConfig[] = []
   const steps: StepConfig[] = []
   const exits: string[] = []
@@ -166,7 +182,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
       if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to) {
         const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
-        sources.push({ id: n.id, interarrival: exponential(1 / perMinute), routes: [{ to, share: 100 }] })
+        sources.push({ id: n.id, interarrival: exponential(1 / perMinute), ...mix, routes: [{ to, share: 100 }] })
       }
     } else if (n.type === 'processor') {
       labels[n.id] = name
@@ -187,6 +203,15 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       } else {
         if (!(mean !== undefined && mean > 0)) { err(n.id, `Step "${name}": the average handle time must be more than 0 minutes.`); ok = false }
         if (dist !== 'flat' && dist !== 'bell') { err(n.id, `"${name}": handle time shape must be "flat" or "bell"`); ok = false }
+      }
+
+      const times = (p?.timeByType ?? {}) as Record<string, StepTime>
+      for (const t of workTypes) {
+        const time = times[t.id]
+        if (time === undefined || time === 'touch') continue
+        const issues = timeIssues(time)
+        for (const message of issues) err(n.id, `Step "${name}", time for "${workTypeName(t)}": ${message}.`)
+        if (issues.length) ok = false
       }
 
       const ownHours = p?.workingHours as WorkingHours | undefined
@@ -265,7 +290,19 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         const staffing = isAroundTheClock(hours)
           ? { servers: staff! }
           : { shifts: [{ name: 'Working hours', ...hours, headcount: staff! }] }
-        steps.push({ id: n.id, ...staffing, service, routes })
+        const byType: Record<string, StepTypeOverride> = {}
+        for (const t of types) {
+          if (t.closes && closing?.step === n.id && closing.end) {
+            byType[t.id] = {
+              service: curveFromSpec(closed!.touchTime, 'closedWithoutPayment.touchTime'),
+              routes: [{ to: closing.end, share: 100 }],
+            }
+            continue
+          }
+          const time = t.workType && times[t.workType.id]
+          if (time !== undefined) byType[t.id] = { service: time === 'touch' ? oneTouch(t.workType!) : curveFromSpec(time, `${n.id}.timeByType`) }
+        }
+        steps.push({ id: n.id, ...staffing, service, routes, ...(Object.keys(byType).length > 0 ? { byType } : {}) })
       }
     }
   }
@@ -281,9 +318,10 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
   if (shrinkageIssue) err('', shrinkageIssue)
 
+  const parts = { sources, steps, exits, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
   const model: NetworkModel = shrinkageIssue
-    ? { sources, steps, exits }
-    : { sources, steps, exits, defaultShrinkage: shrinkageFromPercent(shrinkagePercent) }
+    ? parts
+    : { ...parts, defaultShrinkage: shrinkageFromPercent(shrinkagePercent) }
   if (errors.length === 0) {
     // Final check by the engine itself (e.g. work that can never reach an end point).
     for (const issue of validateNetwork(model)) {
@@ -310,5 +348,65 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       })
     }
   }
+  if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
   return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours }
+}
+
+/** The step or end point chosen for work closed without payment. No choice means the map's only one. */
+function closingNode(
+  workflow: Workflow, type: 'processor' | 'endpoint', chosen: string, what: string, err: (id: string, message: string) => void,
+): string | null {
+  const all = workflow.nodes.filter((n) => n.type === type)
+  // A map without any is reported on its own.
+  if (all.length === 0) return null
+  const node = chosen === '' ? (all.length === 1 ? all[0] : undefined) : all.find((n) => n.id === chosen)
+  if (!node) err('', `Closed without payment: choose the ${what}, on the Work types screen.`)
+  return node?.id ?? null
+}
+
+/**
+ * Work types whose touches on the map do not add up to the touches they were given, so that a
+ * run would do more or less than their touch time. Work that comes back counts as a touch again.
+ */
+function touchWarnings(workflow: Workflow, model: NetworkModel, types: readonly EngineType[]): CompileIssue[] {
+  const regular = types.filter((t) => t.workType && !t.closes && t.share > 0)
+  if (regular.length === 0) return []
+  const usesTouch = (stepId: string, typeId: string): boolean => {
+    const times = workflow.nodes.find((n) => n.id === stepId)?.params?.timeByType as Record<string, StepTime> | undefined
+    return times?.[typeId] === 'touch'
+  }
+  const unused = regular.filter((t) => !model.steps.some((s) => usesTouch(s.id, t.workType!.id)))
+  const out: CompileIssue[] = unused.map((t) => ({
+    id: '',
+    message: `Work type "${workTypeName(t.workType!)}": no step uses its touch time, so its touches and touch time do not affect this run. To use them, select a step and set its time for this work type to "One touch".`,
+  }))
+
+  // Average touches = visits to those steps, divided by arrivals, both per day.
+  const meanInterarrival: Record<string, number> = {}
+  let arrivals = 0
+  for (const n of workflow.nodes) {
+    if (n.type !== 'input') continue
+    const perDay = (num(n.params, 'demandRate') ?? 0) * (n.params?.demandUnit === 'hour' ? 24 : 1)
+    meanInterarrival[n.id] = 1 / perDay
+    arrivals += perDay
+  }
+  let rates: ReturnType<typeof trafficRatesByType>
+  try {
+    rates = trafficRatesByType(model, meanInterarrival)
+  } catch {
+    // Work that goes round almost without end has no steady rate to compare with.
+    return out
+  }
+  for (const t of regular) {
+    if (unused.includes(t)) continue
+    const visits = rates.find((r) => r.type === t.id)!.rates
+    const type = t.workType!
+    const onMap = model.steps.reduce((sum, s) => sum + (usesTouch(s.id, type.id) ? visits[s.id] : 0), 0) / ((arrivals * t.share) / 100)
+    if (Math.abs(onMap - type.touches) <= 0.05 * type.touches) continue
+    out.push({
+      id: '',
+      message: `Work type "${workTypeName(type)}" has ${+type.touches.toFixed(2)} touches, but on this map it gets about ${+onMap.toFixed(2)} on average, so people spend ${onMap < type.touches ? 'less' : 'more'} than its touch time on it. Steps set to "One touch" count, and so does work that comes back.`,
+    })
+  }
+  return out
 }

@@ -14,6 +14,7 @@ future states (REQ-064). It is JSON text, saved as `<project name>.project.json`
 | `name` | text | Project name, also used as the file name. |
 | `teams` | list | See below. May be empty. |
 | `workTypes` | list | See below. May be empty. |
+| `closedWithoutPayment` | object | Optional. See below. |
 | `currentState` | object | The map as the operation runs today. |
 | `futureStates` | list | What-ifs beside the current state. May be empty. |
 | `settings` | object | Run settings, shared by every state so that comparisons are like for like. |
@@ -35,6 +36,11 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 | `sharePercent` | number | Share of volume. All work types together total exactly 100. |
 | `touches` | number | Times someone works on it, on average. |
 | `touchTime` | curve | Hands-on minutes for the whole piece of work. |
+| `target` | object | Optional. `halfClosedDays` and `mostClosedDays` (90%): days by which the work should be closed. Kept to compare results with; a run never uses it. |
+
+`closedWithoutPayment` is work that ends early, the same share of every work type: `sharePercent` of all
+volume, `touchTime` (a curve in minutes), `stepId` (the step that closes it) and `endId` (the end point it
+leaves by). An empty id means the only one on the map. Until that step the work is treated like the rest.
 
 ## Current state
 - `nodes`: the boxes. Each has `id`, `type`, `position` (`x`, `y`), `label` and `params`.
@@ -44,7 +50,7 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
 | `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`) |
-| `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings |
+| `processor` | `igo`, `nigo`, `escalate` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 
@@ -72,8 +78,8 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 | `histogram` | `bins`: a list of `from`, `to` and `share`; shares total exactly 100 |
 
 ## What a run uses today
-A run uses `currentState` and `settings` only. Teams (SIM-53), work types (SIM-54) and future states
-(SIM-81) have a place in the file but no screen yet. The engine can already run work types (SIM-52); SIM-54 connects the two. The app says so when it opens a file with teams or work types.
+A run uses `currentState`, `workTypes`, `closedWithoutPayment` and `settings`. Teams (SIM-53) and future states
+(SIM-81) have a place in the file but no screen yet. The app says so when it opens a file with teams.
 
 ## Opening a file
 1. **Read.** Text that is not JSON, or JSON that is not a project, is refused.

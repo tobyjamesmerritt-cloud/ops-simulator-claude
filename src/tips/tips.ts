@@ -12,12 +12,20 @@ export const TIPS = {
   workingHours: 'When people are at work. Work that arrives outside these hours waits until the next working day starts.',
   ownHours: 'Give this step different hours from the rest, for example longer days to clear a backlog.',
   handleTime: 'Hands-on time for one person to do one item. Real work varies, so pick the curve that looks most like yours.',
+  timeByType: 'Work types can take a different time at this step. One touch is the touch time of the work type, divided by its touches.',
   inGoodOrder: 'Share of finished work that is complete and correct. It leaves by the green dot.',
   notInGoodOrder: 'Share that is incomplete or wrong, such as a missing document. It leaves by the amber dot, often back to an earlier step.',
   escalated: 'Share that needs someone more senior or specialised. It leaves by the red dot.',
   overload:
     'How much waiting work is too much. With 10, the step is flagged once the work waiting reaches 10 times what arrives in a day. A step that gets more work than it can do is flagged either way.',
   shrinkage: 'Of the time you pay for, the part people are not available to work. 10% means about 54 minutes of a 9-hour day.',
+
+  workTypeShare: 'How much of all the work is of this type. All types together must total exactly 100%.',
+  touches: 'How many times someone works on it from start to finish, on average.',
+  touchTime: 'Hands-on time for the whole piece of work, all touches together.',
+  target: 'When you want this work to be closed. Results do not compare with it yet, and it never changes a run.',
+  closedWithoutPayment: 'Work that ends early, such as a claim that turns out not to be covered. It is the same share of every work type.',
+  closedAtStep: 'Work closed without payment is treated like the rest until it gets here. This step closes it, in the time set below.',
 
   startDate: 'The first day of the run. It decides which days are weekends. For now, the average amount of new work is the same every day, whatever the weekday or season.',
 

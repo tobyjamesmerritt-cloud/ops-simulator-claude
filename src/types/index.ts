@@ -1,4 +1,4 @@
-import type { TeamShift } from '../project/project'
+import type { ClosedWithoutPayment, TeamShift, WorkType } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -17,10 +17,13 @@ export interface Connection {
   toPort: 'claims' | 'flowA' | 'flowB'
 }
 
-/** One map with its run settings: what the editor changes and a run needs. Saved inside a Project (src/project). */
+/** One map with its work types and run settings: what the editor changes and a run needs. Saved inside a Project (src/project). */
 export interface Workflow {
   nodes: WorkflowNode[]
   connections: Connection[]
+  /** Missing or empty: all work is alike. */
+  workTypes?: WorkType[]
+  closedWithoutPayment?: ClosedWithoutPayment
   settings: {
     granularity: 'minute' | 'hour' | 'day'
     speed: 1 | 2 | 5 | 10 | 50
@@ -37,6 +40,9 @@ export interface Workflow {
   }
 }
 
+/** "touch": one touch of the work type, from its touch time and touches. Or a curve in minutes. */
+export type StepTime = 'touch' | CurveSpec
+
 export interface ProcessorParams {
   staffCount: number
   ratePerStaff: number
@@ -52,6 +58,8 @@ export interface ProcessorParams {
    * it replaces meanHandleTime + handleTimeDist, and meanHandleTime is kept as its average.
    */
   handleTimeCurve?: CurveSpec
+  /** Handle time for some work types, by work type id (SIM-54). A type not listed takes the step's handle time. */
+  timeByType?: Record<string, StepTime>
   /** This step's own working hours (SIM-112). Missing means it uses the ones in the settings. */
   workingHours?: TeamShift
 }
