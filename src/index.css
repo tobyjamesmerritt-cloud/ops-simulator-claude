@@ -27,6 +27,8 @@
   --blue-300: 29 78 216;
   --blue-400: 29 78 216;
   --purple-400: 126 34 206;
+  /* The line in a chart. */
+  --series-1: 37 125 224;
 }
 
 /* The Tailwind originals, except gray-500, which is lighter so that small grey text is readable. */
@@ -54,6 +56,7 @@
   --blue-300: 147 197 253;
   --blue-400: 96 165 250;
   --purple-400: 192 132 252;
+  --series-1: 51 140 237;
 }
 
 *, *::before, *::after { box-sizing: border-box; }

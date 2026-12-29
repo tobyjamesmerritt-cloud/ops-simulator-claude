@@ -7,6 +7,7 @@
  */
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
+import { buildDaysView, type DaysView } from './day-view'
 import { describePeriod } from '../utils/run-period'
 import { describeWorkingHours } from '../utils/working-hours'
 
@@ -46,6 +47,8 @@ export type ResultsView =
       assumptions: string
       totals: TotalsRow[]
       steps: StepRow[]
+      /** The same run, day by day. */
+      days: DaysView
       warnings: string[]
       replications: number
     }
@@ -143,6 +146,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     assumptions: buildAssumptions(outcome),
     totals,
     steps,
+    days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep),
     warnings: outcome.warnings.map((w) => w.message),
     replications: summary.replications,
   }

@@ -26,5 +26,6 @@ export const TIPS = {
   busy: 'Share of available time spent working. The closer to 100%, the longer the queues.',
   meanWait: 'Average time an item waits at this step before someone starts it, counting nights and days off.',
   backlogAtEnd: 'Items waiting at this step when the run stopped.',
+  openAtEnd: 'Items not finished when the day ended: waiting at a step or being worked on.',
   overloaded: 'In how many runs the backlog passed the limit set on the step, and from which day.',
 } as const

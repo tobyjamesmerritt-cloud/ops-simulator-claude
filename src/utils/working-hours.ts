@@ -52,6 +52,15 @@ export function isAroundTheClock(w: WorkingHours): boolean {
   return w.days.length === WEEKDAYS.length && hoursADay(w) === 24
 }
 
+/** True when people are at work at some point on this day, also when the shift began the evening before. */
+export function worksOn(w: WorkingHours, day: Weekday): boolean {
+  if (w.days.includes(day)) return true
+  const start = parseClock(w.start) ?? 0
+  const pastMidnight = start + hoursADay(w) * 60 > MINUTES_PER_DAY
+  const dayBefore = WEEKDAYS[(WEEKDAYS.indexOf(day) + WEEKDAYS.length - 1) % WEEKDAYS.length]
+  return pastMidnight && w.days.includes(dayBefore)
+}
+
 export const dayName = (d: Weekday): string => d[0].toUpperCase() + d.slice(1)
 
 function describeDays(days: readonly Weekday[]): string {

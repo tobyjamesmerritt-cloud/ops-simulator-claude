@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
+import { useResultsChoice } from '../results/results-choice'
+import ResultsSwitch from '../results/ResultsSwitch'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import {
@@ -18,6 +20,7 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
   const [settings] = useState(() => useWorkflowStore.getState().workflow.settings)
   const [startDate, setStartDate] = useState(settings.startDate ?? defaultStartDate())
   const [days, setDays] = useState(runDays(settings))
+  const [choice, setChoice] = useState(() => useResultsChoice.getState().choice)
   const issue = periodIssue(startDate, days)
 
   useEffect(() => { ref.current?.showModal() }, [])
@@ -26,6 +29,7 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
     if (issue) return
     const { workflow, setWorkflow } = useWorkflowStore.getState()
     setWorkflow({ ...workflow, settings: withPeriod(workflow.settings, startDate, days) })
+    useResultsChoice.getState().choose(choice)
     onStart()
   }
 
@@ -66,6 +70,11 @@ export default function RunDialog({ onStart, onClose }: { onStart: () => void; o
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-gray-400">Show in the results</span>
+          <ResultsSwitch choice={choice} choose={setChoice} />
         </div>
 
         <p role="status" className={`text-xs ${issue ? 'text-red-400' : 'text-gray-400'}`}>

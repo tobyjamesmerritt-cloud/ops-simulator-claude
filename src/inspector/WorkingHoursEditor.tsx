@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { WEEKDAYS } from '../simulation/des/calendar'
-import { dayName, hoursADay, toggleDay, withDay, workingHoursIssue, type WorkingHours } from '../utils/working-hours'
+import { DEFAULT_WORKING_HOURS, dayName, hoursADay, toggleDay, withDay, workingHoursIssue, type WorkingHours } from '../utils/working-hours'
 
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none disabled:opacity-60'
@@ -16,7 +16,8 @@ export default function WorkingHoursEditor({ value, onChange }: { value: Working
     const h = Number(text)
     if (text !== '' && h >= 1 / 60 && h <= 24) {
       setDraft(null)
-      onChange(withDay(value, value.start, h))
+      // A 24-hour day has no start of its own, so a shorter one goes back to the usual start.
+      onChange(withDay(value, hours === 24 ? DEFAULT_WORKING_HOURS.start : value.start, h))
     } else setDraft(text)
   }
 
