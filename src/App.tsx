@@ -10,6 +10,7 @@ import RunDialog from './run/RunDialog'
 import { compileWorkflow } from './utils/compile-workflow'
 import { useWorkflowStore } from './store/workflowStore'
 import { useRunStore } from './store/runStore'
+import UndoButtons from './project/UndoButtons'
 import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
 import { parseProject, projectNotices, serializeProject } from './project/project-file'
 import { localFileStorage as storage } from './project/storage'
@@ -109,7 +110,8 @@ export default function App() {
           onChange={(e) => setProjectName(e.target.value)}
           className="w-56 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
         />
-        <div className="flex gap-2 ml-auto">
+        <UndoButtons enabled={mode === 'build' && !choosingPeriod} />
+        <div className="flex gap-2 ml-auto shrink-0">
           <TipsButton />
           <ThemeButton />
           <button

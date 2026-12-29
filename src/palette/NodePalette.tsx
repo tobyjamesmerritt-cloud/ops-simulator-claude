@@ -2,7 +2,7 @@ import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import { useCallback } from 'react'
 import { useReactFlow } from '@xyflow/react'
-import { addNode, PALETTE_DRAG_TYPE, PALETTE_ITEMS, type PaletteNodeType } from '../canvas/workflow-edit'
+import { addNode, describeNode, PALETTE_DRAG_TYPE, PALETTE_ITEMS, type PaletteNodeType } from '../canvas/workflow-edit'
 import { useWorkflowStore } from '../store/workflowStore'
 
 const COLOURS: Record<PaletteNodeType, string> = {
@@ -25,7 +25,7 @@ function useAddNodeAtCentre(): (type: PaletteNodeType) => void {
         ? screenToFlowPosition({ x: pane.left + pane.width / 2 + offset, y: pane.top + pane.height / 2 + offset })
         : { x: offset, y: offset }
       const { workflow: next, id } = addNode(wf, type, centre)
-      setWorkflow(next)
+      setWorkflow(next, { description: `Add ${describeNode(next, id)}` })
       selectNode(id)
     },
     [screenToFlowPosition, setWorkflow, selectNode],

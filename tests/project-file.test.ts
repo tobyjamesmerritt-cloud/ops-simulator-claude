@@ -195,7 +195,7 @@ describe('the store', () => {
     const p = fullProject()
     const store = useWorkflowStore.getState()
     store.loadProject(p)
-    store.setWorkflow(updateNode(useWorkflowStore.getState().workflow, 'triage', { label: 'Sort' }))
+    store.setWorkflow(updateNode(useWorkflowStore.getState().workflow, 'triage', { label: 'Sort' }), { description: 'Rename' })
     store.setProjectName('Renamed')
     const s = useWorkflowStore.getState()
     expect(s.project.currentState.nodes.find((n) => n.id === 'triage')?.label).toBe('Sort')
