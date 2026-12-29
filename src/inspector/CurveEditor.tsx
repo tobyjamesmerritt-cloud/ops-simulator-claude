@@ -1,7 +1,10 @@
-import { CURVE_LIBRARY, type CurveSpec, type CurveType, type HistogramBin } from '../simulation/des/curves'
+import { CURVE_LIBRARY, lognormalFromTypicalSlow, type CurveSpec, type HistogramBin, type TypicalSlow } from '../simulation/des/curves'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
-import { curveProblems, curveWithMean, safeCurveMean } from './curve-edit'
+import {
+  choiceOf, CURVE_CHOICES, curveForChoice, curveProblems, safeCurveMean, typicalSlowOf, unitName, unitOptions, type CurveChoice,
+} from './curve-edit'
+import CurvePreview from './CurvePreview'
 
 const inputClass =
   'w-full rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm text-ink focus:border-blue-500 focus:outline-none'
@@ -27,6 +30,8 @@ export default function CurveEditor(props: {
   label: string
   tip?: string
   unit: string
+  /** Minutes in one "day" when a time is entered in days: the working day of whoever does the work. */
+  dayMinutes: number
   curve: CurveSpec | null
   /** `box` names the box typed in; it is left out for a one-off choice. */
   onChange: (curve: CurveSpec, box?: string) => void
@@ -35,6 +40,8 @@ export default function CurveEditor(props: {
   const info = CURVE_LIBRARY.find((c) => c.type === curve?.type)
   const problems = curve ? curveProblems(curve) : ['pick a curve']
   const mean = curve ? safeCurveMean(curve) : NaN
+  const choice = choiceOf(curve)
+  const entry = typicalSlowOf(curve)
 
   return (
     <div className="space-y-2">
@@ -43,20 +50,25 @@ export default function CurveEditor(props: {
         <span className="block pr-5 text-xs text-gray-400">{props.label}</span>
         <select
           className={inputClass}
-          value={curve?.type ?? ''}
-          onChange={(e) => onChange(curveWithMean(e.target.value as CurveType, Number.isFinite(mean) ? mean : NaN))}
+          value={choice}
+          onChange={(e) => onChange(curveForChoice(e.target.value as CurveChoice, curve))}
         >
           {!curve && <option value="">Choose…</option>}
-          {CURVE_LIBRARY.map((c) => (
-            <option key={c.type} value={c.type}>{c.label}</option>
+          {CURVE_CHOICES.map((c) => (
+            <option key={c.value} value={c.value}>{c.label}</option>
           ))}
         </select>
-        {info && <span className="block text-[11px] text-gray-500 mt-0.5">{info.description}</span>}
+        {curve && <span className="block text-[11px] text-gray-500 mt-0.5">{CURVE_CHOICES.find((c) => c.value === choice)?.description}</span>}
       </label>
       {props.tip && <Tip text={props.tip} className="absolute right-0 top-0" />}
       </div>
 
-      {curve && curve.type !== 'histogram' && (
+      {entry && (
+        <TypicalSlowFields entry={entry} dayMinutes={props.dayMinutes} onChange={(next, box) => onChange(lognormalFromTypicalSlow(next), box)} />
+      )}
+      {entry && problems.length === 0 && <CurvePreview entry={entry} />}
+
+      {curve && !entry && curve.type !== 'histogram' && (
         <div className="grid grid-cols-2 gap-2">
           {(info?.params ?? []).map((key) => (
             <div key={key} className="relative">
@@ -82,12 +94,48 @@ export default function CurveEditor(props: {
 
       {curve?.type === 'histogram' && <HistogramTable unit={unit} bins={curve.bins} onChange={(bins, box) => onChange({ type: 'histogram', bins }, box)} />}
 
-      <div className="text-xs text-gray-400">Average: {fmt(mean)} {unit}</div>
+      <div className="text-xs text-gray-400">Average: {entry ? `${fmt(mean / entry.unitMinutes)} ${unitName(entry.unitMinutes)}` : `${fmt(mean)} ${unit}`}</div>
       {curve && problems.length > 0 && (
         <ul className="text-xs text-red-400 list-disc ml-4">
           {problems.map((p, i) => <li key={i}>{p}</li>)}
         </ul>
       )}
+    </div>
+  )
+}
+
+function TypicalSlowFields({ entry, dayMinutes, onChange }: {
+  entry: TypicalSlow
+  dayMinutes: number
+  onChange: (entry: TypicalSlow, box?: string) => void
+}) {
+  const time = (key: 'typical' | 'slow', label: string, tip: string) => (
+    <div className="relative">
+      <Tip text={tip} className="absolute right-0 top-0" />
+      <label className="block">
+        <span className="text-[11px] text-gray-400">{label}</span>
+        <input
+          type="number" step="any" min={0} className={inputClass} value={shown(entry[key])}
+          onChange={(e) => onChange({ ...entry, [key]: num(e.target.value) }, key)}
+        />
+      </label>
+    </div>
+  )
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2">
+        {time('typical', 'Typical', TIPS.typical)}
+        {time('slow', 'Slow', TIPS.slow)}
+      </div>
+      <div className="relative">
+        <Tip text={TIPS.typicalSlowUnit} className="absolute right-0 top-0" />
+        <label className="block">
+          <span className="text-[11px] text-gray-400">Measured in</span>
+          <select className={inputClass} value={entry.unitMinutes} onChange={(e) => onChange({ ...entry, unitMinutes: Number(e.target.value) })}>
+            {unitOptions(dayMinutes, entry.unitMinutes).map((m) => <option key={m} value={m}>{unitName(m)}</option>)}
+          </select>
+        </label>
+      </div>
     </div>
   )
 }

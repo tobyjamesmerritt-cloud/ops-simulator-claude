@@ -3,7 +3,7 @@ import { useWorkflowStore } from '../store/workflowStore'
 import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, TYPE_NAMES, updateNode } from '../canvas/workflow-edit'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
-import { describeWorkingHours, workingHoursOf, type WorkingHours } from '../utils/working-hours'
+import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import CurveEditor from './CurveEditor'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
@@ -174,6 +174,7 @@ function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
   const nigo = pct('nigoRate')
   const esc = pct('escalationRate')
   const total = igo + nigo + esc
+  const sharedHours = workingHoursOf(useWorkflowStore((s) => s.workflow.settings))
   const totalOk = Number.isFinite(total) && Math.abs(total - 100) < 1e-6
 
   return (
@@ -184,6 +185,7 @@ function StepFields({ params: p, setParams, splits, onSplit, onJoin }: {
         label="Handle time"
         tip={TIPS.handleTime}
         unit="min"
+        dayMinutes={hoursADay((p.workingHours as WorkingHours | undefined) ?? sharedHours) * 60}
         curve={stepHandleTimeCurve(p)}
         onChange={(curve, box) => {
           // Keep the average alongside, for the node card and older readers of the file.
