@@ -26,8 +26,18 @@ export interface StepRow {
   utilisation: RangeCell
   meanWait: RangeCell
   backlogAtEnd: RangeCell
-  /** e.g. "12 of 30 runs, from day 3"; empty when never overloaded. */
-  overload: string
+  /** How long an item arriving at the end of the run would wait here. */
+  newItemWait: RangeCell
+  overload: OverloadCell
+}
+
+export interface OverloadCell {
+  /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
+  level: 'no' | 'sometimes' | 'yes'
+  /** e.g. "Yes: 182 arrive a day, it can do 131". */
+  text: string
+  /** Which runs, and when the backlog limit was passed; empty when there is nothing to add. */
+  detail: string
 }
 
 export interface TotalsRow {
@@ -45,6 +55,8 @@ export type ResultsView =
       /** What the run assumed, in plain language, e.g. the shrinkage used. */
       assumptions: string
       totals: TotalsRow[]
+      /** What the average times leave out, when a step is overloaded; empty otherwise. */
+      caution: string
       steps: StepRow[]
       warnings: string[]
       replications: number
@@ -80,12 +92,41 @@ function label(labels: Record<string, string>, id: string): string {
   return labels[id] || id
 }
 
-function overloadText(summary: NetworkSummary, id: string): string {
+/** Small daily counts keep a decimal, so 22.4 against 21.6 does not read as 22 against 22. */
+const perDay = (v: number): string => (v < 100 ? oneDp : whole).format(v)
+
+/**
+ * A step is overloaded when, in at least half of the runs, more work arrived than it could
+ * do or its backlog passed the limit set on it. A smaller share of runs is chance (a busy
+ * fortnight, someone away) and is shown as "at times".
+ */
+export function overloadCell(summary: NetworkSummary, id: string): OverloadCell {
   const o = summary.steps[id].overload
-  if (o.runsOverloaded === 0) return ''
-  // The engine counts days from 0; people count from 1.
-  const from = o.firstDay.n ? `, from day ${formatCount(o.firstDay.p50 + 1)}` : ''
-  return `${o.runsOverloaded} of ${summary.replications} runs${from}`
+  const n = summary.replications
+  const behind = o.runsFallingBehind
+  const detail = [
+    behind > 0 ? `falling behind in ${behind} of ${n} runs` : '',
+    // The engine counts days from 0; people count from 1.
+    o.runsOverloaded > 0 ? `backlog limit passed in ${o.runsOverloaded} of ${n} runs, from day ${formatCount(o.firstDay.p50 + 1)}` : '',
+  ].filter(Boolean).join('; ')
+  if (!detail) return { level: 'no', text: 'No', detail }
+  if (behind >= n / 2) {
+    const canDo = o.canDoPerDay.n ? o.canDoPerDay.p50 : 0
+    // Near the break-even point the two medians can come out equal or the other way round.
+    const text = o.arrivedPerDay.p50 > canDo && perDay(o.arrivedPerDay.p50) !== perDay(canDo)
+      ? `Yes: ${perDay(o.arrivedPerDay.p50)} arrive a day, it can do ${perDay(canDo)}`
+      : 'Yes: about as much arrives as it can do'
+    return { level: 'yes', text, detail }
+  }
+  return o.runsOverloaded >= n / 2 ? { level: 'yes', text: 'Yes', detail } : { level: 'sometimes', text: 'At times', detail }
+}
+
+/** The runs in which nobody worked have no wait to give; say so rather than drop them. */
+function newItemWaitCell(r: Range, replications: number): RangeCell {
+  const cell = rangeCell(r, formatDuration)
+  const missing = replications - r.n
+  if (missing === 0) return cell
+  return { ...cell, spread: [cell.spread, `nobody working in ${missing} of ${replications} runs`].filter(Boolean).join('; ') }
 }
 
 export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>): string {
@@ -93,10 +134,12 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
   const open = formatCount(summary.workInProgressAtEnd.p50)
   // Medians are not additive, so the headline gives no "finished" total; each exit has its own row.
   const base = `About ${arrived} items arrived and ${open} were still open at the end (medians of ${summary.replications} runs).`
-  const over = summary.stepsOverloadedInAnyRun
-  if (over.length === 0) return `${base} No step was overloaded.`
-  const names = over.map((id) => `${label(labels, id)} (${overloadText(summary, id)})`).join(', ')
-  return `${base} Overloaded: ${names}.`
+  const named = (level: OverloadCell['level']): string =>
+    Object.keys(summary.steps).filter((id) => overloadCell(summary, id).level === level).map((id) => label(labels, id)).join(', ')
+  const over = named('yes')
+  const sometimes = named('sometimes')
+  if (!over && !sometimes) return `${base} No step was overloaded.`
+  return [base, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
 }
 
 /** Who works when, less shrinkage, and how the run starts. Steps with other hours are named. */
@@ -125,7 +168,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     { label: 'Arrived', value: rangeCell(summary.arrived, formatCount) },
     ...Object.entries(summary.exited).map(([id, r]) => ({ label: `Finished: ${label(labels, id)}`, value: rangeCell(r, formatCount) })),
     { label: 'Open at end', value: rangeCell(summary.workInProgressAtEnd, formatCount) },
-    { label: 'Time in the shop (mean)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) },
+    { label: 'Time in the shop (mean, finished items)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) },
     { label: 'Rework per item', value: rangeCell(summary.meanReworkPerItem, (v) => oneDp.format(v)) },
   ]
   const steps: StepRow[] = Object.entries(summary.steps).map(([id, s]) => ({
@@ -134,7 +177,8 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     utilisation: rangeCell(s.utilisation, formatPercent),
     meanWait: rangeCell(s.meanWait, formatDuration),
     backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
-    overload: overloadText(summary, id),
+    newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
+    overload: overloadCell(summary, id),
   }))
   return {
     kind: 'done',
@@ -142,6 +186,9 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
     assumptions: buildAssumptions(outcome),
     totals,
+    caution: steps.some((s) => s.overload.level === 'yes')
+      ? `The average times count only items that got through, so they look better than they are: about ${formatCount(summary.workInProgressAtEnd.p50)} items had not finished. "New item would wait" shows the least that an item arriving at the end of the run would face.`
+      : '',
     steps,
     warnings: outcome.warnings.map((w) => w.message),
     replications: summary.replications,
