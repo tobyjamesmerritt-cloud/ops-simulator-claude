@@ -15,6 +15,7 @@ import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
 import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
+import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
 import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
@@ -162,6 +163,17 @@ function shapeProblems(file: Json): string[] {
     }
   }
 
+  const arrivalShape = (value: unknown, at: string): void => {
+    if (!isObject(value)) { bad(at, 'must be an object'); return }
+    for (const kind of SHAPE_KINDS) {
+      const weights = value[kind]
+      const length = SHAPES[kind].slots.length
+      if (weights !== undefined && !(Array.isArray(weights) && weights.length === length && weights.every(isNumber))) {
+        bad(`${at}.${kind}`, `must be a list of ${length} numbers`)
+      }
+    }
+  }
+
   text(file, 'name', 'the project')
 
   list(file.teams, 'teams', (team, at) => {
@@ -210,6 +222,7 @@ function shapeProblems(file: Json): string[] {
       for (const key of NUMBER_PARAMS[type]) {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
+      if (type === 'input' && node.params.arrivalShape !== undefined) arrivalShape(node.params.arrivalShape, `${at}.arrivalShape`)
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
       if (node.params.outside !== undefined && typeof node.params.outside !== 'boolean') bad(at, 'needs outside as true or false')

@@ -7,7 +7,9 @@ export const TIPS = {
 
   name: 'What this box is called on the map and in the results.',
   workArriving: 'The average number of new items per hour or per day. The run varies it at random around this average.',
-  per: 'Whether the number above is for one hour or one day. A day is 24 hours.',
+  per: 'Whether the number is for one hour or one day. An hourly number is the average over all 24 hours, so 10 an hour is 240 a day.',
+  arrivalsByHour: 'Off, work arrives at the same rate day and night. On, set how busy each hour is. An hour with 0 gets no new work.',
+  arrivalsByWeekday: 'Off, every day gets the same amount. On, set how busy each weekday is. The total for the week stays the same.',
 
   people: 'How many people work on this step at the same time, during its working hours.',
   workingHours: 'When people are at work. Work that arrives outside these hours waits until the next working day starts.',
@@ -31,7 +33,7 @@ export const TIPS = {
   closedWithoutPayment: 'Work that ends early, such as a claim that turns out not to be covered. It is the same share of every work type.',
   closedAtStep: 'Work closed without payment is treated like the rest until it gets here. This step closes it, in the time set below.',
 
-  startDate: 'The first day of the run. It decides which days are weekends. For now, the average amount of new work is the same every day, whatever the weekday or season.',
+  startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday. Seasons are not included yet.',
 
   typical: 'Half of the items take this long or less.',
   slow: '1 item in 10 takes this long or longer. It must be longer than the typical time.',

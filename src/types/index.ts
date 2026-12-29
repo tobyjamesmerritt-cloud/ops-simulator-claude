@@ -84,9 +84,22 @@ export interface ProcessorParams {
   outside?: boolean
 }
 
+/**
+ * When work arrives, as relative weights that never change the average volume (SIM-63).
+ * A missing part is even.
+ */
+export interface ArrivalShape {
+  /** 24 weights, one per hour of the day, midnight first. */
+  hourly?: number[]
+  /** 7 weights, Monday first. */
+  weekly?: number[]
+}
+
 export interface InputParams {
   demandRate: number
   demandUnit: 'hour' | 'day'
   demandProfile: 'flat'
   startTime: number
+  /** Optional so older files still open; missing means evenly, day and night. */
+  arrivalShape?: ArrivalShape
 }

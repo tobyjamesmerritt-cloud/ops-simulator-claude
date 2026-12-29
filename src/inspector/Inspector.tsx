@@ -3,7 +3,8 @@ import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, spl
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
-import type { NewWorkLimit, StepTime } from '../types'
+import { describeShape } from '../utils/arrival-shape'
+import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { isOutside } from '../utils/new-work-limit'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
@@ -16,6 +17,7 @@ import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
 
 interface InspectorProps {
   mode: 'build' | 'run'
+  onOpenArrivals: () => void
 }
 
 /**
@@ -26,7 +28,7 @@ type SetParams = (what: string, params: Record<string, unknown>, box?: string) =
 
 const exitButtonClass = 'w-full rounded border border-gray-600 px-2 py-1 text-xs text-ink hover:bg-gray-700 disabled:opacity-60'
 
-export default function Inspector({ mode }: InspectorProps) {
+export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
   const workflow = useWorkflowStore((s) => s.workflow)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
@@ -81,7 +83,10 @@ export default function Inspector({ mode }: InspectorProps) {
                   <option value="day">day</option>
                 </select>
               </Field>
-              <p className="text-[11px] text-gray-500">Arrivals are random around this average, spread evenly over 24 hours.</p>
+              <p className="text-[11px] text-gray-500">
+                New work varies at random around this average. It {describeShape(p.arrivalShape as ArrivalShape | undefined)}
+              </p>
+              <button type="button" className={exitButtonClass} onClick={onOpenArrivals}>Set when work arrives</button>
             </>
           )}
 
