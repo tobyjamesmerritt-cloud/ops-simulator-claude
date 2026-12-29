@@ -260,8 +260,21 @@ describe('work types: validation', () => {
     expect(issues((m) => { m.steps[0].byType = { y: { routes: [{ to: 'done', share: 90 }] } } })).toMatch(/steps\[0\]\.byType\.y\.routes: shares must total 100% \(got 90%\)/)
     expect(issues((m) => { m.steps[0].byType = { y: { service: 5 as unknown as Sampler } } })).toMatch(/byType\.y\.service: service must be a sampler/)
     expect(issues((m) => { m.steps[0].byType = { y: { routes: [{ to: 'a', share: 100 }] } } })).toBe('steps[0]: work of type "y" at "a" can never reach an exit')
+    expect(issues((m) => { m.steps[0].byType = { y: null as unknown as object } })).toMatch(/byType\.y: must be an object/)
     expect(issues((m) => { m.steps[0].routes[0].waitByType = { y: constant(1) } })).toMatch(/external wait must go to a step/)
     expect(issues((m) => { m.sources[0].routes[0].waitByType = { y: constant(1) } })).toMatch(/source route cannot have an external wait/)
     expect(issues((m) => { m.steps[0].byType = { y: { routes: [{ to: 'a', share: 50, waitByType: { y: constant(1) } }, { to: 'done', share: 50 }] } } })).toMatch(/use wait/)
+  })
+
+  it('work must be able to finish, but only at the steps its type can get to', () => {
+    // Only y goes on to b, where the shared route goes round for ever and y has its own way out.
+    const split = (m: NetworkModel): void => {
+      m.steps[0].byType = { y: { routes: [{ to: 'b', share: 100 }] } }
+      m.steps.push({ id: 'b', servers: 1, service: constant(1), routes: [{ to: 'b', share: 100 }], byType: { y: { routes: [{ to: 'done', share: 100 }] } } })
+    }
+    expect(issues(split)).toBe('')
+    expect(issues((m) => { split(m); m.startingInventory = [{ at: 'b', count: 1, type: 'x' }] })).toBe('steps[1]: work of type "x" at "b" can never reach an exit')
+    // A step nothing gets to is still checked, as it is without work types.
+    expect(issues((m) => { split(m); delete m.steps[0].byType; delete m.steps[1].byType })).toMatch(/steps\[1\]: work of type "x" at "b" can never/)
   })
 })

@@ -780,6 +780,10 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     for (const [t, own] of Object.entries(s.byType ?? {})) {
       const tp = `${p}.byType.${t}`
       checkType(t, tp)
+      if (typeof own !== 'object' || own === null) {
+        issues.push({ path: tp, message: 'must be an object with service, routes or both' })
+        continue
+      }
       if (own.service !== undefined && typeof own.service !== 'function') issues.push({ path: `${tp}.service`, message: 'service must be a sampler' })
       if (own.routes !== undefined) checkRoutes(own.routes, tp, 'type')
     }
@@ -815,10 +819,13 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     if (typeof fd.contact !== 'function') issues.push({ path: `${p}.contact`, message: 'contact must be a sampler' })
   }
 
-  // Every step must be able to reach an exit; otherwise work is trapped forever. Checked
-  // for each work type at every step, whether or not the type goes there today.
+  // Every step must be able to reach an exit; otherwise work is trapped forever. With
+  // work types, a step is checked for the types that can get there, or for all of them
+  // while nothing can.
   if (issues.length === 0) {
-    for (const type of workTypesOf(model)) {
+    const types = workTypesOf(model)
+    const visitedBy = types.map((type) => stepsVisited(model, type))
+    types.forEach((type, ti) => {
       const routesAt = model.steps.map((s) => stepBehaviour(s, type).routes)
       const canExit = new Set<string>()
       let changed = true
@@ -834,9 +841,10 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       }
       model.steps.forEach((s, i) => {
         if (canExit.has(s.id)) return
+        if (!visitedBy[ti].has(s.id) && visitedBy.some((v) => v.has(s.id))) return
         issues.push({ path: `steps[${i}]`, message: `work ${type === undefined ? '' : `of type "${type}" `}at "${s.id}" can never reach an exit` })
       })
-    }
+    })
   }
   return issues
 }
@@ -869,6 +877,32 @@ function routeTargets(r: Route): string[] {
   if (c.responsePercent > 0) out.push(r.to)
   if (c.responsePercent < 100) out.push(c.giveUpTo)
   return out
+}
+
+/** Steps that work of a type can get to, from the sources and starting inventory that make it. */
+function stepsVisited(model: NetworkModel, type: string | undefined): Set<string> {
+  const byId = new Map(model.steps.map((s) => [s.id, s]))
+  const visited = new Set<string>()
+  const toVisit: string[] = []
+  for (const src of model.sources) {
+    if (mixOf(model, src).some((m) => m.type === type && m.share > 0)) {
+      for (const r of src.routes) if (r.share > 0) toVisit.push(r.to)
+    }
+  }
+  for (const inv of model.startingInventory ?? []) {
+    if (inv.count > 0 && (inv.type ?? model.workTypes?.[0]) === type) toVisit.push(inv.at)
+  }
+  while (toVisit.length > 0) {
+    const step = byId.get(toVisit.pop() as string)
+    if (step === undefined || visited.has(step.id)) continue
+    visited.add(step.id)
+    for (const r of stepBehaviour(step, type).routes) {
+      if (!(r.share > 0)) continue
+      toVisit.push(...routeTargets(r))
+      for (const c of r.spawn?.children ?? []) if (meanChildCount(c) > 0) toVisit.push(c.to)
+    }
+  }
+  return visited
 }
 
 /** Chance a chase loop ends unanswered, and its expected chase contacts per item. */
