@@ -9,6 +9,7 @@ import {
   ABSENCE_SHARE, DEFAULT_SHRINKAGE_PERCENT, shrinkageFromPercent, shrinkagePercentIssue,
 } from '../src/utils/shrinkage-setting'
 import { NO_SHRINKAGE, shrinkageTotals } from '../src/simulation/des/shrinkage'
+import { AROUND_THE_CLOCK } from '../src/utils/working-hours'
 import { reopen } from './fixtures/reopen'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { buildResultsView } from '../src/results/results-view'
@@ -75,8 +76,9 @@ describe('shrinkage setting (SIM-45)', () => {
 
   it('more shrinkage makes the same team busier', async () => {
     const opts = { replications: 6, baseSeed: 7 }
+    // Round the clock, so there is spare time to lose: a flooded step is 100% busy either way.
     const busy = async (p: number): Promise<number> => {
-      const o = await runWorkflow(wf(p), opts, inThreadExecutor)
+      const o = await runWorkflow({ ...wf(p), settings: { ...wf(p).settings, workingHours: AROUND_THE_CLOCK } }, opts, inThreadExecutor)
       if (o.status !== 'done') throw new Error('did not run')
       return o.summary.steps.s.utilisation.p50
     }

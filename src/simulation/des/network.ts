@@ -282,6 +282,13 @@ export interface StepTimeline {
   rosteredMinutes: number[]
   /** Worker-minutes available for work in the period: rostered minus shrinkage. */
   availableMinutes: number[]
+  /**
+   * Worker-minutes that were worked or could have been: available time plus time spent
+   * finishing items after the worker was due off (break, absence or end of shift).
+   */
+  workableMinutes: number[]
+  /** Full handle time of the items first started in the period (`started`), even if they finish later. */
+  handleMinutes: number[]
   /** Total queue wait (minutes) of items whose service started in the period. */
   waitMinutes: number[]
   /** Number of items whose service started in the period. */
@@ -358,9 +365,10 @@ export interface StepResult {
   /** Mean wait for first-pass items only; NaN if none. */
   meanWaitFirstPass: number
   /**
-   * Busy rostered worker-minutes / available worker-minutes after warm-up (0 if none
-   * available). Available time is rostered time minus shrinkage. A worker due a break
-   * finishes the item in hand first, so this can slightly exceed 1 in overload.
+   * Busy rostered worker-minutes / worker-minutes that could be worked, after warm-up (0 if
+   * there were none). A worker due off (break or absence) finishes the item in hand first;
+   * those minutes were worked, so they count on both sides: available + `lateFinishMinutes`.
+   * Never above 1.
    */
   utilisation: number
   /** Busy rostered worker-minutes / rostered (paid) worker-minutes after warm-up. */
@@ -369,6 +377,11 @@ export interface StepResult {
   rosteredMinutes: number
   /** Worker-minutes available for work after warm-up: rostered minus shrinkage. */
   availableMinutes: number
+  /**
+   * Rostered worker-minutes spent finishing an item after the worker was due off (break or
+   * absence), after warm-up. Part of `absenceMinutes` + `offWorkMinutes`, not of `availableMinutes`.
+   */
+  lateFinishMinutes: number
   /** Rostered worker-minutes lost to whole-day absence after warm-up. */
   absenceMinutes: number
   /** Rostered worker-minutes of present workers spent off work (breaks, meetings...) after warm-up. */
@@ -933,6 +946,7 @@ interface StepState {
   busyArea: number
   capacityArea: number
   availableArea: number
+  lateFinishArea: number
   absenceArea: number
   offWorkArea: number
   overrunArea: number
@@ -942,6 +956,8 @@ interface StepState {
   busyAll: number
   capacityAll: number
   availableAll: number
+  workableAll: number
+  handleAll: number
   waitAll: number
   startedAll: number
 }
@@ -1064,6 +1080,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       busyArea: 0,
       capacityArea: 0,
       availableArea: 0,
+      lateFinishArea: 0,
       absenceArea: 0,
       offWorkArea: 0,
       overrunArea: 0,
@@ -1072,6 +1089,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       busyAll: 0,
       capacityAll: 0,
       availableAll: 0,
+      workableAll: 0,
+      handleAll: 0,
       waitAll: 0,
       startedAll: 0,
     }
@@ -1129,14 +1148,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: [],
     steps: Object.fromEntries(model.steps.map((s) => [s.id, {
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
-      busyMinutes: [], rosteredMinutes: [], availableMinutes: [], waitMinutes: [], started: [],
+      busyMinutes: [], rosteredMinutes: [], availableMinutes: [], workableMinutes: [], handleMinutes: [], waitMinutes: [], started: [],
     }])),
     ...(hasSpawn ? { children: { spawned: [], exited: [], waitingForChildrenAtEnd: [] } } : {}),
   }
   const prevChildren = { spawned: 0, exited: 0 }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
-  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, wait: 0, started: 0 }))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, workable: 0, handle: 0, wait: 0, started: 0 }))
   const closePeriod = (t: number): void => {
     const tl = timeline as NetworkTimeline
     tl.periodEnd.push(t)
@@ -1168,9 +1187,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       out.busyMinutes.push(s.busyAll - prev.busy)
       out.rosteredMinutes.push(s.capacityAll - prev.capacity)
       out.availableMinutes.push(s.availableAll - prev.available)
+      out.workableMinutes.push(s.workableAll - prev.workable)
+      out.handleMinutes.push(s.handleAll - prev.handle)
       out.waitMinutes.push(s.waitAll - prev.wait)
       out.started.push(s.startedAll - prev.started)
-      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, wait: s.waitAll, started: s.startedAll }
+      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, workable: s.workableAll, handle: s.handleAll, wait: s.waitAll, started: s.startedAll }
     })
     // Contacts sit in step queues but are not open work items.
     tl.openAtEnd.push(open - fdOpen)
@@ -1184,6 +1205,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.busyAll += s.busy * dtAll
         s.capacityAll += s.rostered * dtAll
         s.availableAll += s.capacity * dtAll
+        s.workableAll += Math.max(s.busy, s.capacity) * dtAll
       }
     }
     const from = Math.max(lastT, warmup)
@@ -1196,6 +1218,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.overrunArea += (s.busy - onRoster) * dt
         s.capacityArea += s.rostered * dt
         s.availableArea += s.capacity * dt
+        s.lateFinishArea += Math.max(0, onRoster - s.capacity) * dt
         s.absenceArea += (s.rostered - s.present) * dt
         s.offWorkArea += s.offWork * dt
         s.numberArea += (s.busy + s.firstPass.length + s.rework.length + s.resume.length) * dt
@@ -1229,6 +1252,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       if (item.contactFor) duration = (fd as FailureDemand).contact(fdRng)
       else duration = item.chaseContact ? (item.chase as { route: Route }).route.chase!.contact(rng) : s.cfg.service(rng)
       item.visitHandle = duration
+      s.handleAll += duration
     }
     item.remaining = undefined
     item.serviceToken++
@@ -1649,10 +1673,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
-      utilisation: s.availableArea > 0 ? s.busyArea / s.availableArea : 0,
+      utilisation: s.availableArea + s.lateFinishArea > 0 ? s.busyArea / (s.availableArea + s.lateFinishArea) : 0,
       utilisationOfRostered: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
       rosteredMinutes: s.capacityArea,
       availableMinutes: s.availableArea,
+      lateFinishMinutes: s.lateFinishArea,
       absenceMinutes: s.absenceArea,
       offWorkMinutes: s.offWorkArea,
       overrunMinutes: s.overrunArea,

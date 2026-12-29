@@ -10,10 +10,14 @@
  *   not those in an external wait).
  * - Daily intake: the step's average arrivals per day from the start of the run up to and
  *   including that day (first pass and rework), so one quiet or busy day does not flip it.
+ * - Falling behind: since work first reached the step, more work arrived at the step than its people could
+ *   do. The backlog rule is late to notice this (a step 40% short takes weeks to pile up
+ *   10 days of work), so it is reported as well. Starting inventory is not counted as
+ *   arriving, so a step that is working off an old backlog is not falling behind.
  *
  * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
  */
-import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult } from './network'
+import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline } from './network'
 import { type Summary } from './replications'
 
 const DAY = 1440
@@ -31,6 +35,18 @@ export interface StepOverload {
   firstDay: number | null
   /** Highest backlog / daily intake seen on any day (0 if the step never had work). */
   peakRatio: number
+  /** More work arrived, since work first reached the step, than the step could do, so work was left waiting. */
+  fallingBehind: boolean
+  /** Average arrivals per day since work first reached the step (first pass and rework). */
+  arrivedPerDay: number
+  /** Items the step could do per day, at its average handle time; NaN if it started none. */
+  canDoPerDay: number
+  /**
+   * Minutes to work through the backlog left at the end of the run at the pace of the run:
+   * about the least an item arriving then would wait. Rework that comes back to the step
+   * and is served first adds to it. NaN if the pace is unknown.
+   */
+  minutesToClear: number
   /** Backlog at the end of each day. */
   backlogByDay: number[]
   /** Daily intake (running average) at the end of each day. */
@@ -48,6 +64,30 @@ export function dayEndPeriods(periodEnd: number[]): number[] {
 
 function assertMultiple(multiple: number): void {
   if (!(Number.isFinite(multiple) && multiple > 0)) throw new Error(`overload multiple must be > 0 (got ${multiple})`)
+}
+
+const total = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+
+/**
+ * Work arriving at a step against the work it could do, from the first period in which
+ * work reached it (a step fed by a slow one may get nothing for days) to the end.
+ */
+function workBalance(st: StepTimeline, periodEnd: number[]): Pick<StepOverload, 'fallingBehind' | 'arrivedPerDay' | 'canDoPerDay' | 'minutesToClear'> {
+  const first = Math.max(0, st.arrived.findIndex((n) => n > 0))
+  const days = ((periodEnd[periodEnd.length - 1] ?? 0) - (first > 0 ? periodEnd[first - 1] : 0)) / DAY
+  const arrived = total(st.arrived)
+  const started = total(st.started)
+  const waiting = st.waitingAtEnd[st.waitingAtEnd.length - 1] ?? 0
+  const handle = total(st.handleMinutes)
+  const workable = total(st.workableMinutes.slice(first))
+  const canDo = handle > 0 ? (workable * started) / handle : NaN
+  return {
+    // With nobody there at all, there is no pace; work left waiting is behind.
+    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || arrived > canDo),
+    arrivedPerDay: arrived / days,
+    canDoPerDay: canDo / days,
+    minutesToClear: waiting === 0 ? 0 : canDo > 0 ? (waiting / canDo) * days * DAY : NaN,
+  }
 }
 
 /**
@@ -68,7 +108,7 @@ export function detectOverload(
 
   const out: Record<string, StepOverload> = {}
   for (const [id, st] of Object.entries(timeline.steps)) {
-    const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, backlogByDay: [], intakeByDay: [] }
+    const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, ...workBalance(st, timeline.periodEnd), backlogByDay: [], intakeByDay: [] }
     let cumArrived = 0
     let p = 0
     dayEnds.forEach((end, day) => {
@@ -129,6 +169,11 @@ export interface StepOverloadSummary {
   /** First overload day, over the runs where it happened (n = runsOverloaded). */
   firstDay: Range
   peakRatio: Range
+  /** Runs in which more work arrived than the step could do. */
+  runsFallingBehind: number
+  arrivedPerDay: Range
+  canDoPerDay: Range
+  minutesToClear: Range
 }
 
 export type StepSummary = { [K in keyof StepResult]: Range } & {
@@ -257,6 +302,10 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
         shareOverloaded: runsOverloaded / replications,
         firstDay: rangeOf(ov.map((o) => (o.firstDay === null ? NaN : o.firstDay))),
         peakRatio: rangeOf(ov.map((o) => o.peakRatio)),
+        runsFallingBehind: ov.filter((o) => o.fallingBehind).length,
+        arrivedPerDay: rangeOf(ov.map((o) => o.arrivedPerDay)),
+        canDoPerDay: rangeOf(ov.map((o) => o.canDoPerDay)),
+        minutesToClear: rangeOf(ov.map((o) => o.minutesToClear)),
       },
       backlogByDay: rangesByIndex(ov.map((o) => o.backlogByDay)),
     }

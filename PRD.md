@@ -44,7 +44,7 @@ The engine's own word for one unit of work is "work item". It is not used on scr
 - Quality: work that is not in good order creates rework.
 - Two work patterns on one map: contact-centre work (minutes, one touch) and case work (days to months, few touches, long outside waits).
 - Starting state: open work already in progress, by step and age.
-- Overload rule: a step is flagged when its backlog reaches N × its daily intake (default N = 10, configurable).
+- Overload rule: a step is flagged when its backlog reaches N × its daily intake (default N = 10, configurable), or when more work arrives than it can do (SIM-114). In at least half of the runs it reads as overloaded; in fewer, "at times".
 - Repeats: default 30. Results are ranges (P10 / P50 / P90).
 - Performance target: one simulated year of a 50-person operation × 30 repeats in under 10 seconds on a mid-range laptop. Runs use Web Workers so the screen stays responsive. See `docs/performance.md`.
 - Comparisons use the same seeds for every state, so a difference comes from the change and not from luck.
