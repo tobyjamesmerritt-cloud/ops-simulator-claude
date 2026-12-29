@@ -22,7 +22,7 @@
 import { MINUTES_PER_DAY } from './calendar'
 import { createRng } from './rng'
 import type { Sampler } from './distributions'
-import { runNetwork, trafficRates, validateNetwork, type NetworkModel, type NetworkResult, type NetworkRunConfig } from './network'
+import { runNetwork, stepBehaviour, trafficRatesByType, validateNetwork, type NetworkModel, type NetworkResult, type NetworkRunConfig } from './network'
 import { summarise, type Summary } from './replications'
 
 /** Which replication result must meet the target: the median run or 9 runs in 10. */
@@ -103,9 +103,11 @@ export function offeredLoads(model: NetworkModel): Record<string, number> {
     // the weekly, monthly and hourly shapes move arrivals around but keep that average.
     meanInterarrival[s.id] = s.pattern !== undefined ? MINUTES_PER_DAY / s.pattern.perDay : estimateMean(s.interarrival as Sampler)
   }
-  const rates = trafficRates(model, meanInterarrival)
-  const out: Record<string, number> = {}
-  for (const s of model.steps) out[s.id] = rates[s.id] * estimateMean(s.service)
+  const out: Record<string, number> = Object.fromEntries(model.steps.map((s) => [s.id, 0]))
+  // Each work type brings its own number of visits and its own handle time.
+  for (const { type, rates } of trafficRatesByType(model, meanInterarrival)) {
+    for (const s of model.steps) out[s.id] += rates[s.id] * estimateMean(stepBehaviour(s, type).service)
+  }
   return out
 }
 

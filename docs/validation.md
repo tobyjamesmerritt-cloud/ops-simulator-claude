@@ -31,6 +31,8 @@ inside the tolerance (worst case 39% of it).
 | Determinism per seed | Station; network; external waits; cut-off; timeline; replications | most `des-*` files |
 | Queue order does not change mean waits | Oldest-first vs first come first served in tandem M/M/3 → M/M/1 | `des-external-wait.test.ts` |
 | Calendar edge cases | Overnight shifts across midnight and the week boundary; weekend with no staff; start on a Saturday; 24/7 roster equals fixed staffing; three 8-hour shifts match M/M/c | `des-calendar.test.ts` |
+| Work types (SIM-52) | Two types on one step against M/G/1 for the mixed handle times; types with their own routes against Jackson theory | `des-validation-work-types.test.ts` |
+| Work types change nothing until they differ | One type, or several that all use the shared values, give results identical to none; conservation per type at every step | `des-work-types.test.ts` |
 | Shift end | Cut-off boundary, hand-on to the first free worker, no work lost | `des-shift-cutoff.test.ts` |
 
 ## Known gaps (next)
