@@ -65,6 +65,33 @@ describe('intake limit (REQ-049)', () => {
     expectConserved(r)
   })
 
+  it('takes work that comes back after being diverted, and charges for it once', () => {
+    const m = shop({ count: 10, per: 'day', whenFull: 'divert', divertTo: 'outside', costPerItem: 50 })
+    m.steps[1] = { ...m.steps[1], service: deterministic(HOUR), routes: [{ to: 'work', share: 100 }] }
+    const r = runNetwork(m, cfg)
+    expect(r.steps.work).toMatchObject({ newOffered: arrivals, newTaken: 50, diverted: arrivals - 50, divertedCost: 50 * (arrivals - 50) })
+    expect(r.steps.work.arrived).toBeGreaterThan(50)
+    expectConserved(r)
+  })
+
+  it('never takes more than the limit with random arrivals, whenever the shift and the run start', () => {
+    // 28 days from any weekday hold 20 working days; a run that starts mid-shift or ends in one adds at most 1.
+    for (const [start, end] of [['14:00', '22:00'], ['18:00', '02:00'], ['22:00', '06:00']]) {
+      const [h] = start.split(':').map(Number)
+      for (const startDate of ['2027-01-05', '2027-01-06']) {
+        for (const whenFull of ['divert', 'accept'] as const) {
+          const m = shop({ count: 10, per: 'day', dayStart: h * HOUR, whenFull, ...(whenFull === 'divert' ? { divertTo: 'outside' } : {}) },
+            { servers: undefined, shifts: [{ name: 'Late', start, end, days: MON_TO_FRI, headcount: 5 }] })
+          m.sources[0] = { ...m.sources[0], interarrival: exponential(20) }
+          const r = runNetwork(m, { duration: 28 * DAY, seed: 3, startDate })
+          const within = r.steps.work.newTaken - r.steps.work.overLimit
+          expect(within).toBeGreaterThanOrEqual(200)
+          expect(within).toBeLessThanOrEqual(210)
+        }
+      }
+    }
+  })
+
   it('diverts the extra to an unlimited step, at a cost per item', () => {
     const r = runNetwork(shop({ count: 10, per: 'day', whenFull: 'divert', divertTo: 'outside', costPerItem: 50 }), cfg)
     expect(r.steps.work).toMatchObject({ newOffered: arrivals, newTaken: 50, arrived: 50, diverted: arrivals - 50, divertedCost: 50 * (arrivals - 50) })

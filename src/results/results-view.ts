@@ -206,7 +206,11 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
   const over = named('yes')
   const sometimes = named('sometimes')
   const limited = limitSentences(summary, labels, limits)
-  if (!over && !sometimes) return [base, ...limited, 'No step was overloaded.'].join(' ')
+  if (!over && !sometimes) {
+    // Work held before a step does not overload it, so "none" would hide a real pile of work.
+    const holding = Object.keys(limits).some((id) => (summary.steps[id]?.heldAtEnd.p50 ?? 0) > 0)
+    return [base, ...limited, ...(holding ? [] : ['No step was overloaded.'])].join(' ')
+  }
   return [base, ...limited, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
 }
 

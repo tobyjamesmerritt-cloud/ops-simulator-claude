@@ -125,6 +125,22 @@ describe('limit on new work: warning and fix', () => {
     expect(compileWorkflow(fixed).errors).toEqual([])
   })
 
+  it('adds a second vendor rather than one that would send the work back or past a step', () => {
+    const outside: NewWorkLimit = { ...NEW_WORK_LIMIT, whenFull: 'sendOutside' }
+    for (const [first, second, target] of [['step-1', 'step-2', 'end-1'], ['step-2', 'step-1', 'step-2']]) {
+      let w = setNewWorkLimit(map(outside), 'step-1', outside)
+      w = fixOverflow(w, first)
+      expect(overflowProblem(w, second)).toMatch(/no vendor on the map sends its work where this step does/)
+      w = fixOverflow(w, second)
+      expect(w.nodes.filter((n) => n.params && 'outside' in n.params).map((n) => n.label)).toEqual(['Vendor', 'Vendor 2'])
+      expect(w.connections.find((c) => c.fromNode === 'outside-2')).toMatchObject({ toNode: target })
+      expect(compileWorkflow(w)).toMatchObject({ errors: [], warnings: [] })
+      // Taking the line away and fixing it again finds the same vendor.
+      const again = fixOverflow({ ...w, connections: w.connections.filter((c) => c.fromNode !== second || c.fromPort !== 'overflow') }, second)
+      expect(again.nodes).toHaveLength(w.nodes.length)
+    }
+  })
+
   it('puts the vendor where no box is', () => {
     const w = addNode(withChoice('sendOutside'), 'endpoint', { x: 460, y: 180 }).workflow
     const { position } = fixOverflow(w, 'step-2').nodes.find((n) => n.id === 'outside-1')!

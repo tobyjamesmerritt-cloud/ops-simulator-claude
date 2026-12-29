@@ -203,7 +203,7 @@ export const WHEN_FULL: readonly WhenFull[] = ['accept', 'hold', 'divert']
  * A limit on the new work a step takes in each working day or week.
  *
  * New work is an item's first arrival at the step. Work that comes back (rework, a wait,
- * a chase loop), starting inventory at the step, chase contacts and status contacts
+ * a chase loop, a return after being diverted), starting inventory at the step, chase contacts and status contacts
  * are not new: the step always takes them and they do not use up the limit.
  *
  * Work arriving while nobody is rostered counts toward the next time somebody is, so a
@@ -1225,8 +1225,8 @@ interface WorkItem {
   closed?: boolean
   /** Source or step the item last came from. */
   from: string
-  /** Steps with an intake limit that have taken this item, by position; it is not new to them. */
-  takenAt?: Set<number>
+  /** Steps with an intake limit that this item has come to, by position; it is not new to them. */
+  seenAt?: Set<number>
   /** Set while the item is held before a full step: how it was arriving, and since when. */
   hold?: { route: Route; afterWait: boolean; since: number }
 }
@@ -1265,8 +1265,12 @@ class IntakeCalendar {
     return at
   }
 
+  /**
+   * Counts from the start of the minute. Shifts and days start on whole minutes, so this is
+   * exact, where a fraction moved to the shift start could land a hair before it: the day before.
+   */
   periodAt(t: number): number {
-    return Math.floor((this.workingTime(t) + this.offset) / this.length)
+    return Math.floor((this.workingTime(Math.floor(t)) + this.offset) / this.length)
   }
 
   /** First moment of work in the period after the one `t` counts toward. */
@@ -1472,7 +1476,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       behaviour: typeIds.map((t) => stepBehaviour(s, t)),
       roster,
       limit: s.intakeLimit && {
-        cfg: s.intakeLimit, period: NaN, used: 0, held: newQueue(),
+        cfg: s.intakeLimit, period: -Infinity, used: 0, held: newQueue(),
         offered: 0, taken: 0, overLimit: 0, heldCount: 0, diverted: 0, heldTimeSum: 0, heldTimeCount: 0,
       },
       calendar: s.intakeLimit && new IntakeCalendar(s.intakeLimit, roster, weekOffsetAtStart),
@@ -1917,8 +1921,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       return
     }
     const l = steps[si].limit
-    if (l !== undefined && !item.takenAt?.has(si)) {
+    if (l !== undefined && !item.seenAt?.has(si)) {
       l.offered++
+      ;(item.seenAt ??= new Set()).add(si)
       startPeriod(si)
       // Work already held goes first, also in a period that has not opened yet.
       const full = l.held.length > 0 || l.used >= l.cfg.count
@@ -1932,11 +1937,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
       if (full && l.cfg.whenFull === 'divert') {
         l.diverted++
+        item.from = steps[si].cfg.id
         enter(item, { to: l.cfg.divertTo as string, share: 0 }, afterWait)
         return
       }
       if (full) l.overLimit++
-      countIn(item, si)
+      countIn(si)
     }
     joinStep(item, si, route, afterWait)
   }
@@ -1946,17 +1952,16 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const s = steps[si]
     const l = s.limit as LimitState
     const period = (s.calendar as IntakeCalendar).periodAt(now)
-    if (period === l.period) return
+    if (period <= l.period) return
     l.period = period
     l.used = 0
   }
 
   /** Uses up one place of the limit. */
-  const countIn = (item: WorkItem, si: number): void => {
+  const countIn = (si: number): void => {
     const l = steps[si].limit as LimitState
     l.used++
     l.taken++
-    ;(item.takenAt ??= new Set()).add(si)
   }
 
   /** A new working day or week: lets in held work, up to the limit. */
@@ -1974,7 +1979,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         l.heldTimeSum += now - since
         l.heldTimeCount++
       }
-      countIn(item, si)
+      countIn(si)
       joinStep(item, si, route, afterWait)
     }
   }
@@ -2071,7 +2076,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         const item: WorkItem = {
           id: nextId++, type, createdAt: -age, enteredStepAt: 0, isRework: false, reworkCount: 0,
           starting: true, serviceToken: 0, serviceEnd: 0, serviceStart: 0, lastUpdate: 0, contacts: 0, from: inv.at,
-          ...(steps[si].limit ? { takenAt: new Set([si]) } : {}),
+          ...(steps[si].limit ? { seenAt: new Set([si]) } : {}),
         }
         start.placed++
         types[type].placed++

@@ -3,7 +3,7 @@
  * new workflow, so one undo takes the whole edit back.
  */
 import type { NewWorkLimit, Workflow } from '../types'
-import { isOutside, NEW_WORK_LIMIT, paramsOf } from '../utils/new-work-limit'
+import { NEW_WORK_LIMIT, paramsOf, vendorFor, vendorTarget } from '../utils/new-work-limit'
 import { addNode, connect, removeConnections, updateNode } from './workflow-edit'
 
 /** Sets or clears a step's limit. The purple line goes when the step no longer sends work outside. */
@@ -27,7 +27,7 @@ function placeBelow(workflow: Workflow, at: { x: number; y: number }): { x: numb
 }
 
 /**
- * Gives extra work somewhere to go: adds a vendor step unless the map has one, connects the
+ * Gives extra work somewhere to go: adds a vendor step unless the map has one that suits, connects the
  * purple dot to it, and sends the vendor's finished work where the step sends its own.
  */
 export function fixOverflow(workflow: Workflow, stepId: string): Workflow {
@@ -35,11 +35,14 @@ export function fixOverflow(workflow: Workflow, stepId: string): Workflow {
   const limit = paramsOf(step).newWorkLimit
   if (!step || !limit) return workflow
   let next = workflow
-  let vendorId = workflow.nodes.find(isOutside)?.id
+  let vendorId = vendorFor(workflow, stepId)?.id
   if (vendorId === undefined) {
     const added = addNode(next, 'outside', placeBelow(next, step.position))
     vendorId = added.id
-    next = updateNode(added.workflow, vendorId, { label: 'Vendor' })
+    const taken = (label: string): boolean => workflow.nodes.some((n) => n.label === label)
+    let label = 'Vendor'
+    for (let k = 2; taken(label); k++) label = `Vendor ${k}`
+    next = updateNode(added.workflow, vendorId, { label })
   }
   if (!(limit.costPerItem >= 0)) next = setNewWorkLimit(next, stepId, { ...limit, costPerItem: NEW_WORK_LIMIT.costPerItem })
   const line = (from: string, port: string, to: string, toPort: string): void => {
@@ -48,10 +51,8 @@ export function fixOverflow(workflow: Workflow, stepId: string): Workflow {
   }
   line(stepId, 'overflow', vendorId, 'claims')
   if (!next.connections.some((c) => c.fromNode === vendorId)) {
-    const own = next.connections.find((c) => c.fromNode === stepId && c.fromPort === 'igo' && c.toNode !== vendorId)
-    const end = next.nodes.find((n) => n.type === 'endpoint')
-    if (own) line(vendorId, 'igo', own.toNode, own.toPort)
-    else if (end) line(vendorId, 'igo', end.id, 'claims')
+    const target = vendorTarget(workflow, stepId)
+    if (target) line(vendorId, 'igo', target.node, target.port)
   }
   return next
 }

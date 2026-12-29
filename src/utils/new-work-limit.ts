@@ -44,6 +44,27 @@ export function newWorkLimitIssues(limit: NewWorkLimit, people: number): string[
   return out
 }
 
+/** Where a step's own finished work goes, else the first end point: a vendor's work should go there too. */
+export function vendorTarget(workflow: Workflow, stepId: string): { node: string; port: string } | undefined {
+  const own = workflow.connections.find((c) => c.fromNode === stepId && c.fromPort === 'igo')
+  if (own) return { node: own.toNode, port: own.toPort }
+  const end = workflow.nodes.find((n) => n.type === 'endpoint')
+  return end && { node: end.id, port: 'claims' }
+}
+
+/**
+ * A vendor already on the map that suits this step: its work goes on to where the step's own
+ * goes, or nowhere yet. Any other would skip steps, or send the work back to this one.
+ */
+export function vendorFor(workflow: Workflow, stepId: string): WorkflowNode | undefined {
+  const target = vendorTarget(workflow, stepId)
+  return workflow.nodes.find((n) => {
+    if (!isOutside(n) || n.id === target?.node) return false
+    const lines = workflow.connections.filter((c) => c.fromNode === n.id)
+    return lines.every((c) => c.toNode === target?.node)
+  })
+}
+
 /**
  * The warning when a step sends work outside and the work has nowhere to go; null when
  * there is no such problem. `fixOverflow` puts it right.
@@ -51,7 +72,10 @@ export function newWorkLimitIssues(limit: NewWorkLimit, people: number): string[
 export function overflowProblem(workflow: Workflow, stepId: string): string | null {
   const step = workflow.nodes.find((n) => n.id === stepId)
   if (!sendsOutside(step) || workflow.connections.some((c) => c.fromNode === stepId && c.fromPort === 'overflow')) return null
-  const vendor = workflow.nodes.find(isOutside)
+  const vendor = vendorFor(workflow, stepId)
+  if (!vendor && workflow.nodes.some(isOutside)) {
+    return 'You’ve chosen to send extra work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'
+  }
   return vendor
     ? `You’ve chosen to send extra work outside, but the purple dot isn’t connected to “${vendor.label || vendor.id}”.`
     : 'You’ve chosen to send extra work outside, but there’s no vendor step to send it to.'
