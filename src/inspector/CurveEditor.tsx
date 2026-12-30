@@ -29,6 +29,10 @@ const fmt = (n: number): string => (Number.isFinite(n) ? String(Math.round(n * 1
 export default function CurveEditor(props: {
   label: string
   tip?: string
+  /** What each choice means for this setting, in place of the general wording. The tip then explains them all. */
+  choiceHelp?: Readonly<Record<CurveChoice, string>>
+  /** Replaces the tip on "Measured in", when a day is not the working day of a step. */
+  unitTip?: string
   unit: string
   /** Minutes in one "day" when a time is entered in days: the working day of whoever does the work. */
   dayMinutes: number
@@ -42,6 +46,7 @@ export default function CurveEditor(props: {
   const mean = curve ? safeCurveMean(curve) : NaN
   const choice = choiceOf(curve)
   const entry = typicalSlowOf(curve)
+  const help = props.choiceHelp
 
   return (
     <div className="space-y-2">
@@ -58,13 +63,13 @@ export default function CurveEditor(props: {
             <option key={c.value} value={c.value}>{c.label}</option>
           ))}
         </select>
-        {curve && <span className="block text-[11px] text-gray-500 mt-0.5">{CURVE_CHOICES.find((c) => c.value === choice)?.description}</span>}
+        {curve && <span className="block text-[11px] text-gray-500 mt-0.5">{help && choice ? help[choice] : CURVE_CHOICES.find((c) => c.value === choice)?.description}</span>}
       </label>
-      {props.tip && <Tip text={props.tip} className="absolute right-0 top-0" />}
+      {props.tip && <Tip text={props.tip} choices={help && CURVE_CHOICES.map((c) => ({ label: c.label, text: help[c.value] }))} className="absolute right-0 top-0" />}
       </div>
 
       {entry && (
-        <TypicalSlowFields entry={entry} dayMinutes={props.dayMinutes} onChange={(next, box) => onChange(lognormalFromTypicalSlow(next), box)} />
+        <TypicalSlowFields entry={entry} dayMinutes={props.dayMinutes} unitTip={props.unitTip} onChange={(next, box) => onChange(lognormalFromTypicalSlow(next), box)} />
       )}
       {entry && problems.length === 0 && <CurvePreview entry={entry} />}
 
@@ -104,9 +109,10 @@ export default function CurveEditor(props: {
   )
 }
 
-function TypicalSlowFields({ entry, dayMinutes, onChange }: {
+function TypicalSlowFields({ entry, dayMinutes, unitTip = TIPS.typicalSlowUnit, onChange }: {
   entry: TypicalSlow
   dayMinutes: number
+  unitTip?: string
   onChange: (entry: TypicalSlow, box?: string) => void
 }) {
   const time = (key: 'typical' | 'slow', label: string, tip: string) => (
@@ -128,7 +134,7 @@ function TypicalSlowFields({ entry, dayMinutes, onChange }: {
         {time('slow', 'Slow', TIPS.slow)}
       </div>
       <div className="relative">
-        <Tip text={TIPS.typicalSlowUnit} className="absolute right-0 top-0" />
+        <Tip text={unitTip} className="absolute right-0 top-0" />
         <label className="block">
           <span className="text-[11px] text-gray-400">Measured in</span>
           <select className={inputClass} value={entry.unitMinutes} onChange={(e) => onChange({ ...entry, unitMinutes: Number(e.target.value) })}>
