@@ -67,7 +67,7 @@ describe('save, close, reopen (REQ-064)', () => {
 
   it('keeps fields this version does not know, for example from a later one', () => {
     const file = JSON.parse(serializeProject(fullProject())) as Raw
-    file.currentState.stages = [{ id: 's1' }]
+    file.currentState.milestones = [{ id: 'm1' }]
     file.teams[0].payPerYear = 78000
     expect(JSON.parse(serializeProject(parseProject(JSON.stringify(file))))).toEqual(file)
   })

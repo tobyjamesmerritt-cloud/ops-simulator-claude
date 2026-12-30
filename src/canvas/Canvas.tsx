@@ -25,6 +25,9 @@ import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import LineMenu from './LineMenu'
+import { addLine, applyDrag, BAND_WORDS, middleOfWidestBand, moveLine, removeLine, renameBand, type BandKind, type LineDrag } from './bands'
+import { BandBar, BandLines, BandNames } from './MapBands'
+import { useLineDrag } from './use-line-drag'
 import { addNode, connect, describeItems, describeNode, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
 
 const NODE_TYPES = {
@@ -206,66 +209,169 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
     [screenToFlowPosition, setWorkflow, selectNode],
   )
 
+  // Stages and swimlanes.
+  const map = useRef<HTMLDivElement>(null)
+  const [naming, setNaming] = useState<{ kind: BandKind; id: string } | null>(null)
+  const [bandMenu, setBandMenu] = useState<{ kind: BandKind; id: string; x: number; y: number } | null>(null)
+  const closeBandMenu = useCallback(() => setBandMenu(null), [])
+
+  const addBandLine = useCallback(
+    (kind: BandKind, at: number) => {
+      const added = addLine(useWorkflowStore.getState().workflow, kind, at)
+      if (!added) {
+        setConnectError('Can’t add a line there: it is too close to another line.')
+        return
+      }
+      setConnectError(null)
+      setWorkflow(added.workflow, { description: `Add a ${BAND_WORDS[kind].one} line` })
+      // Ready to type its name.
+      setNaming({ kind, id: added.id })
+    },
+    [setWorkflow],
+  )
+  const removeBandLine = useCallback(
+    (kind: BandKind, id: string) => {
+      setWorkflow(removeLine(useWorkflowStore.getState().workflow, kind, id), { description: `Delete a ${BAND_WORDS[kind].one} line` })
+    },
+    [setWorkflow],
+  )
+  const onLineDrop = useCallback(
+    (dropped: LineDrag) => {
+      const { kind, id, at } = dropped
+      if (id === null) {
+        if (at !== null) addBandLine(kind, at)
+      } else if (at === null) removeBandLine(kind, id)
+      else setWorkflow(applyDrag(useWorkflowStore.getState().workflow, dropped), { description: `Move a ${BAND_WORDS[kind].one} line` })
+    },
+    [addBandLine, removeBandLine, setWorkflow],
+  )
+  const { drag, start: startLineDrag, dragged } = useLineDrag(map, onLineDrop)
+
+  /** A click on a bar, or Enter while it has focus: no dragging needed. */
+  const addLineInMiddle = (kind: BandKind, click: { detail: number }): void => {
+    const box = map.current?.getBoundingClientRect()
+    // A drag that ends back on the bar also makes a click. One from the keyboard has detail 0.
+    if (!box || (click.detail !== 0 && dragged.current)) return
+    const from = screenToFlowPosition({ x: box.left, y: box.top })
+    const to = screenToFlowPosition({ x: box.right, y: box.bottom })
+    const bands = useWorkflowStore.getState().workflow[kind]
+    addBandLine(kind, kind === 'stages' ? middleOfWidestBand(bands, from.x, to.x) : middleOfWidestBand(bands, from.y, to.y))
+  }
+
   const build = mode === 'build'
+  const divided = drag ? applyDrag(workflow, drag) : workflow
+  const lines = (kind: BandKind) => (
+    <BandLines
+      kind={kind}
+      bands={divided[kind] ?? []}
+      editable={build}
+      onPress={(id, press) => startLineDrag(kind, id, press)}
+      onNudge={(band, by) =>
+        setWorkflow(moveLine(useWorkflowStore.getState().workflow, kind, band.id, (band.from ?? 0) + by), {
+          description: `Move a ${BAND_WORDS[kind].one} line`, box: `line ${band.id}`,
+        })}
+      onRemove={(id) => removeBandLine(kind, id)}
+      onMenu={(id, x, y) => setBandMenu({ kind, id, x, y })}
+    />
+  )
+  const names = (kind: BandKind) => (
+    <BandNames
+      kind={kind}
+      bands={divided[kind] ?? []}
+      editable={build}
+      editing={build && naming?.kind === kind ? naming.id : null}
+      onEdit={(id) => setNaming(id === null ? null : { kind, id })}
+      onRename={(id, name) =>
+        setWorkflow(renameBand(useWorkflowStore.getState().workflow, kind, id, name), { description: `Rename a ${BAND_WORDS[kind].one}` })}
+      belowStages={kind === 'lanes' && divided.stages !== undefined}
+    />
+  )
   return (
-    <div className="relative flex-1 min-h-0">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={handleNodesChange}
-        onEdgesChange={onEdgesChange}
-        onDelete={onDelete}
-        onConnect={build ? onConnect : undefined}
-        isValidConnection={isValidConnection}
-        edgesReconnectable={build}
-        reconnectRadius={12}
-        onReconnect={build ? onReconnect : undefined}
-        onReconnectStart={onReconnectStart}
-        onReconnectEnd={onReconnectEnd}
-        onNodeClick={onNodeClick}
-        onPaneClick={onPaneClick}
-        onEdgeContextMenu={build ? onEdgeContextMenu : undefined}
-        onDragOver={build ? onDragOver : undefined}
-        onDrop={build ? onDrop : undefined}
-        nodeTypes={NODE_TYPES}
-        nodesDraggable={build}
-        nodesConnectable={build}
-        elementsSelectable
-        deleteKeyCode={build ? ['Backspace', 'Delete'] : null}
-        colorMode={theme}
-        maxZoom={1.5}
-      >
-        <Background variant={BackgroundVariant.Dots} color="rgb(var(--gray-600))" />
-        <Controls />
-        <MiniMap nodeColor="rgb(var(--gray-500))" maskColor="rgb(var(--gray-700) / 0.6)" />
-      </ReactFlow>
-      {build && lineMenu && edges.some((e) => e.id === lineMenu.lineId) && (
-        <LineMenu
-          x={lineMenu.x}
-          y={lineMenu.y}
-          onDelete={() => {
-            setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' })
-            closeLineMenu()
-          }}
-          onClose={closeLineMenu}
-        />
+    <div className={`grid flex-1 min-h-0 ${build ? 'grid-cols-[22px_minmax(0,1fr)] grid-rows-[22px_minmax(0,1fr)]' : 'grid-cols-1 grid-rows-1'}`}>
+      {build && (
+        <>
+          <div className="border-b border-r border-gray-600 bg-gray-700" />
+          <BandBar kind="lanes" onPress={(press) => startLineDrag('lanes', null, press)} onAdd={(click) => addLineInMiddle('lanes', click)} />
+          <BandBar kind="stages" onPress={(press) => startLineDrag('stages', null, press)} onAdd={(click) => addLineInMiddle('stages', click)} />
+        </>
       )}
-      {connectError && (
-        <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded bg-red-900/90 px-3 py-1 text-xs text-red-100">
-          {connectError}
+      <div ref={map} className="relative min-h-0 min-w-0">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={onEdgesChange}
+          onDelete={onDelete}
+          onConnect={build ? onConnect : undefined}
+          isValidConnection={isValidConnection}
+          edgesReconnectable={build}
+          reconnectRadius={12}
+          onReconnect={build ? onReconnect : undefined}
+          onReconnectStart={onReconnectStart}
+          onReconnectEnd={onReconnectEnd}
+          onNodeClick={onNodeClick}
+          onPaneClick={onPaneClick}
+          onEdgeContextMenu={build ? onEdgeContextMenu : undefined}
+          onDragOver={build ? onDragOver : undefined}
+          onDrop={build ? onDrop : undefined}
+          nodeTypes={NODE_TYPES}
+          nodesDraggable={build}
+          nodesConnectable={build}
+          elementsSelectable
+          deleteKeyCode={build ? ['Backspace', 'Delete'] : null}
+          colorMode={theme}
+          maxZoom={1.5}
+        >
+          <Background variant={BackgroundVariant.Dots} color="rgb(var(--gray-600))" />
+          {lines('stages')}
+          {lines('lanes')}
+          <Controls />
+          <MiniMap nodeColor="rgb(var(--gray-500))" maskColor="rgb(var(--gray-700) / 0.6)" />
+        </ReactFlow>
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {names('stages')}
+          {names('lanes')}
         </div>
-      )}
-      {build && workflow.nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-gray-500">
-          <p>Drag an Input, a Step and an End point from the left, then connect them.</p>
-          <button
-            onClick={onOpenExample}
-            className="pointer-events-auto rounded bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700"
-          >
-            Open a simple example
-          </button>
-        </div>
-      )}
+        {build && bandMenu && workflow[bandMenu.kind]?.some((b) => b.id === bandMenu.id) && (
+          <LineMenu
+            x={bandMenu.x}
+            y={bandMenu.y}
+            label={`Delete ${BAND_WORDS[bandMenu.kind].one} line`}
+            onDelete={() => {
+              removeBandLine(bandMenu.kind, bandMenu.id)
+              closeBandMenu()
+            }}
+            onClose={closeBandMenu}
+          />
+        )}
+        {build && lineMenu && edges.some((e) => e.id === lineMenu.lineId) && (
+          <LineMenu
+            x={lineMenu.x}
+            y={lineMenu.y}
+            onDelete={() => {
+              setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' })
+              closeLineMenu()
+            }}
+            onClose={closeLineMenu}
+          />
+        )}
+        {connectError && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 rounded bg-red-900/90 px-3 py-1 text-xs text-red-100">
+            {connectError}
+          </div>
+        )}
+        {build && workflow.nodes.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-gray-500">
+            <p>Drag an Input, a Step and an End point from the left, then connect them.</p>
+            <button
+              onClick={onOpenExample}
+              className="pointer-events-auto rounded bg-blue-600 px-3 py-1.5 font-medium text-white hover:bg-blue-700"
+            >
+              Open a simple example
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

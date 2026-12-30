@@ -1,4 +1,4 @@
-import type { ClosedWithoutPayment, TeamShift, WorkType } from '../project/project'
+import type { Band, ClosedWithoutPayment, TeamShift, WorkType } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -22,6 +22,9 @@ export interface Connection {
 export interface Workflow {
   nodes: WorkflowNode[]
   connections: Connection[]
+  /** Stages and swimlanes, for reading the map. A run never uses them (REQ-036, REQ-082). */
+  stages?: Band[]
+  lanes?: Band[]
   /** Missing or empty: all work is alike. */
   workTypes?: WorkType[]
   closedWithoutPayment?: ClosedWithoutPayment
