@@ -54,7 +54,7 @@ describe('one item, by hand', () => {
     expect(wait(t, 'queue')).toBe(0)
   })
 
-  it('time held before a full step is waiting on us, and waiting for child work is apart', () => {
+  it('time held before a full step is waiting on us, and so is a queue at child work', () => {
     const m: NetworkModel = {
       sources: [{ id: 'in', interarrival: constant(100), routes: [{ to: 'a', share: 100 }] }],
       steps: [
@@ -66,9 +66,50 @@ describe('one item, by hand', () => {
     // Two finish: the first at once, the second (made at 200) held until midnight.
     const { timeSplit: t } = runNetwork(m, { duration: DAY + 100, seed: 1 })
     expect(t.finished).toBe(2)
-    expect(t.touch).toBe(10)
+    // 10 minutes at a and 30 on the child.
+    expect(t.touch).toBe(40)
     expect(wait(t, 'queue')).toBe((DAY - 200) / 2)
-    expect(wait(t, 'children')).toBe(30)
+  })
+
+  it('waiting for child work follows the child that ends the wait, for every join rule', () => {
+    const m = (join: 'all' | 'any' | { atLeast: number }): NetworkModel => ({
+      sources: [{ id: 'in', interarrival: once(1), routes: [{ to: 'a', share: 100 }] }],
+      steps: [
+        { id: 'a', servers: 1, service: constant(10), routes: [{ to: 'done', share: 100, spawn: { join, children: [
+          { to: 'x', wait: constant(100), waitingOn: { party: 'client' } },
+          { to: 'x', wait: constant(300), waitingOn: { party: 'supplier' } },
+          { to: 'x', wait: constant(500) },
+        ] } }] },
+        { id: 'x', servers: 1, service: constant(20), routes: [{ to: 'done', share: 100 }] },
+      ],
+      exits: ['done'], ownParty: 'us', defaultShrinkage: NO_SHRINKAGE,
+    })
+    const split = (join: Parameters<typeof m>[0]) => {
+      const r = runNetwork(m(join), { duration: 1000, seed: 1 })
+      expect(total(r.timeSplit)).toBe(r.meanTimeInNetwork)
+      expect(r.timeSplit.touch).toBe(30)
+      return ['client', 'supplier', undefined].map((party) => wait(r.timeSplit, 'outside', party))
+    }
+    expect(split('any')).toEqual([100, 0, 0])
+    expect(split({ atLeast: 2 })).toEqual([0, 300, 0])
+    expect(split('all')).toEqual([0, 0, 500])
+  })
+
+  it('work held before a full outside step waits on whoever does it, also after it was diverted there', () => {
+    const m: NetworkModel = {
+      sources: [{ id: 'in', interarrival: constant(100), routes: [{ to: 'a', share: 100 }] }],
+      steps: [
+        { id: 'a', servers: 1, service: constant(10), intakeLimit: { count: 1, per: 'week', whenFull: 'divert', divertTo: 'garage' }, routes: done },
+        { id: 'garage', unlimited: true, doneBy: { party: 'supplier' }, service: constant(30), intakeLimit: { count: 1, per: 'day', whenFull: 'hold' }, routes: done },
+      ],
+      exits: ['done'], ownParty: 'us', defaultShrinkage: NO_SHRINKAGE,
+    }
+    // Made at 100 (a), 200 (garage) and 300 (held at the garage until midnight).
+    const r = runNetwork(m, { duration: DAY + 40, seed: 1 })
+    expect(r.timeSplit.finished).toBe(3)
+    expect(wait(r.timeSplit, 'queue', 'us')).toBe(0)
+    expect(wait(r.timeSplit, 'outside', 'supplier')).toBeCloseTo((30 + DAY - 300 + 30) / 3)
+    expect(total(r.timeSplit)).toBeCloseTo(r.meanTimeInNetwork)
   })
 })
 
@@ -127,6 +168,13 @@ describe('many items', () => {
     expect(s.timeSplit.touch.mean + s.timeSplit.waiting.mean).toBeCloseTo(s.meanTimeInNetwork.mean, 6)
   })
 
+  it('keeps our queues apart from outside waits without a label when we have no name', () => {
+    const m = shop()
+    delete m.ownParty
+    const { parties } = runReplications(m, { duration: 2 * WEEK, replications: 2 }).timeSplit
+    expect(parties.map((p) => [p.party, p.waits[0].kind])).toEqual([[undefined, 'queue'], ['client', 'outside'], [undefined, 'outside'], ['us', 'outside']])
+  })
+
   it('has no figures when nothing finished', () => {
     const r = runNetwork(shop(), { duration: 1, seed: 1 })
     expect(r.timeSplit.finished).toBe(0)
@@ -166,6 +214,9 @@ describe('checks on labels', () => {
     expect(messages((m) => { m.steps[0].routes[0].waitingOn = { party: '' } })).toEqual(['steps[0].routes[0].waitingOn.party: party must not be empty'])
     expect(messages((m) => { m.steps[1].doneBy = { party: 'x', reason: '' } })).toEqual(['steps[1].doneBy.reason: reason must not be empty (or leave it out)'])
     expect(messages((m) => { m.steps[2].doneBy = { party: 'x' } })).toEqual(['steps[2].doneBy: only applies to an unlimited step'])
+    expect(messages((m) => { m.steps[1].doneBy = null as never })).toEqual(['steps[1].doneBy: must be an object with a party and maybe a reason'])
+    expect(messages((m) => { m.steps[2].routes = [{ to: 'done', share: 100, spawn: { children: [{ to: 'done', waitingOn: { party: 'x' } }] } }] })).toEqual(['steps[2].routes[0].spawn.children[0].waitingOn: only applies to a child with an external wait'])
+    expect(messages((m) => { m.ownParty = 5 as never })).toEqual(['ownParty: must not be empty (or leave it out)'])
     expect(messages((m) => { m.ownParty = '' })).toEqual(['ownParty: must not be empty (or leave it out)'])
   })
 })

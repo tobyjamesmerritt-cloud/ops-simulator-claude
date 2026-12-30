@@ -188,13 +188,17 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
 
 /**
  * Where the time of finished items went, as ranges across runs. Each figure is a run's mean
- * per item. Within one run they add up exactly; the medians of several runs need not.
+ * per item. Within one run they add up exactly; the medians of several runs need not. A run
+ * in which nothing finished has no figures and is left out (n is then lower).
  */
 export interface TimeSplitSummary {
   touch: Range
   /** All waiting together. */
   waiting: Range
-  /** By party, in the order the model names them. No party: time without a label. */
+  /**
+   * By party, our own first when the model names it. Time without a party has entries of its
+   * own: one for our queues and one for outside waits without a label.
+   */
   parties: PartySummary[]
 }
 
@@ -274,12 +278,13 @@ function rangesByIndex(series: number[][]): Range[] {
 function timeSplitSummary(runs: TimeSplit[]): TimeSplitSummary {
   const waiting = runs.map((r) => total(r.waits.map((w) => w.minutes)))
   const { waits } = runs[0]
+  const group = (w: WaitTime): string => (w.party === undefined ? w.kind : `party ${w.party}`)
   const at = (i: number): number[] => runs.map((r) => r.waits[i].minutes)
   return {
     touch: rangeOf(runs.map((r) => r.touch)),
     waiting: rangeOf(waiting),
-    parties: [...new Set(waits.map((w) => w.party))].map((party) => {
-      const own = waits.flatMap((w, i) => (w.party === party ? [i] : []))
+    parties: [...new Map(waits.map((w) => [group(w), w.party]))].map(([key, party]) => {
+      const own = waits.flatMap((w, i) => (group(w) === key ? [i] : []))
       const minutes = runs.map((_, run) => total(own.map((i) => at(i)[run])))
       return {
         party,

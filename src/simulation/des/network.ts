@@ -88,6 +88,8 @@ export interface ChildSpec {
   count?: number | CountShare[]
   /** External wait before the child reaches `to`. Uses no staff. */
   wait?: Sampler
+  /** Who the `wait` is waiting on, as on a route. */
+  waitingOn?: WaitLabel
 }
 
 /**
@@ -636,6 +638,9 @@ export interface WorkTypeResult {
 /**
  * Where the time of finished items went: mean minutes per item, over the same items as
  * `meanTimeInNetwork`. `touch` plus all `waits` is the mean end-to-end time. NaN if none finished.
+ *
+ * While an item waits for its children, its time follows the child that ends the wait: the
+ * work on that child is touch time, and its waits are on whoever that child waited on.
  */
 export interface TimeSplit {
   /** Items counted. */
@@ -649,11 +654,10 @@ export interface WaitTime {
   /**
    * - `queue`: ready to be worked on, but no worker had it: in a queue, held before a full
    *   step, or stopped at a shift end. The party is the model's `ownParty`.
-   * - `children`: waiting for child work items. Listed only when the model spawns them.
-   * - `outside`: in an external wait or at an `unlimited` step. One entry for each label in
-   *   the model, and one without a party when some have no label.
+   * - `outside`: in an external wait, or at (or held before) an `unlimited` step. One entry
+   *   for each label in the model, and one without a party when some have no label.
    */
-  kind: 'queue' | 'children' | 'outside'
+  kind: 'queue' | 'outside'
   party?: string
   reason?: string
   minutes: number
@@ -776,6 +780,15 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     if (Math.abs(total - 100) > SHARE_TOLERANCE) issues.push({ path, message: `shares must total 100% (got ${total}%)` })
   }
 
+  const checkLabel = (l: WaitLabel, path: string): void => {
+    if (typeof l !== 'object' || l === null) {
+      issues.push({ path, message: 'must be an object with a party and maybe a reason' })
+      return
+    }
+    if (typeof l.party !== 'string' || l.party === '') issues.push({ path: `${path}.party`, message: 'party must not be empty' })
+    if (l.reason !== undefined && (typeof l.reason !== 'string' || l.reason === '')) issues.push({ path: `${path}.reason`, message: 'reason must not be empty (or leave it out)' })
+  }
+
   const checkSpawn = (sp: SpawnConfig, path: string): void => {
     if (!Array.isArray(sp.children) || sp.children.length === 0) {
       issues.push({ path: `${path}.children`, message: 'at least one child is required' })
@@ -785,6 +798,10 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       const cp = `${path}.children[${i}]`
       if (!stepIds.has(c.to) && !exitIds.has(c.to)) issues.push({ path: cp, message: `unknown target "${c.to}"` })
       if (c.wait !== undefined && typeof c.wait !== 'function') issues.push({ path: cp, message: 'wait must be a sampler' })
+      if (c.waitingOn !== undefined) {
+        if (c.wait === undefined) issues.push({ path: `${cp}.waitingOn`, message: 'only applies to a child with an external wait' })
+        checkLabel(c.waitingOn, `${cp}.waitingOn`)
+      }
       const count = c.count ?? 1
       const isCount = (n: number): boolean => Number.isInteger(n) && n >= 0
       if (typeof count === 'number') {
@@ -807,11 +824,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     if (!okJoin) issues.push({ path: `${path}.join`, message: 'join must be "all", "any" or { atLeast: N } with N >= 1' })
   }
 
-  const checkLabel = (l: WaitLabel, path: string): void => {
-    if (typeof l.party !== 'string' || l.party === '') issues.push({ path: `${path}.party`, message: 'party must not be empty' })
-    if (l.reason !== undefined && (typeof l.reason !== 'string' || l.reason === '')) issues.push({ path: `${path}.reason`, message: 'reason must not be empty (or leave it out)' })
-  }
-  if (model.ownParty === '') issues.push({ path: 'ownParty', message: 'must not be empty (or leave it out)' })
+  if (model.ownParty !== undefined && (typeof model.ownParty !== 'string' || model.ownParty === '')) issues.push({ path: 'ownParty', message: 'must not be empty (or leave it out)' })
 
   const checkRoutes = (routes: Route[], path: string, owner: 'source' | 'step' | 'type'): void => {
     const isSource = owner === 'source'
@@ -1290,7 +1303,7 @@ interface WorkItem {
   from: string
   /** Steps with an intake limit that this item has come to, by position; it is not new to them. */
   seenAt?: Set<number>
-  /** Minutes spent so far, by position in `buckets`, up to `chargedTo`. */
+  /** Minutes up to `chargedTo`, by time bucket: 0 is touch time, the rest are the waits in order. */
   spent?: number[]
   chargedTo?: number
   /** Set while the item is held before a full step: how it was arriving, and since when. */
@@ -1639,19 +1652,21 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   // Where time goes. Each item's time is charged to one bucket at a time, whenever what is
   // happening to it changes, so the buckets always add up to its time in the network.
-  const TOUCH = 0, QUEUE = 1, CHILDREN = 2
-  const waitBuckets: Omit<WaitTime, 'minutes'>[] = [{ kind: 'queue', party: model.ownParty }, { kind: 'children' }]
+  const TOUCH = 0, QUEUE = 1
+  const waitBuckets: Omit<WaitTime, 'minutes'>[] = [{ kind: 'queue', party: model.ownParty }]
   const bucketOf = (label: WaitLabel | undefined): number => {
     const known = waitBuckets.findIndex((b) => b.kind === 'outside' && b.party === label?.party && b.reason === label?.reason)
     return 1 + (known >= 0 ? known : waitBuckets.push({ kind: 'outside', party: label?.party, reason: label?.reason }) - 1)
   }
   /** Where time in hand at each step goes. */
   const workBucket = steps.map((s) => (s.cfg.unlimited ? bucketOf(s.cfg.doneBy) : TOUCH))
-  const routeBucket = new Map<Route, number>()
-  for (const s of steps) for (const b of s.behaviour) for (const r of b.routes) if (r.wait !== undefined) routeBucket.set(r, bucketOf(r.waitingOn))
-  /** Charges the time since the last change. Children, status contacts and starting inventory are not in the split. */
+  const waitBucket = new Map<Route | ChildSpec, number>()
+  for (const s of steps) for (const b of s.behaviour) for (const r of b.routes) {
+    for (const x of [r, ...(r.spawn?.children ?? [])]) if (x.wait !== undefined) waitBucket.set(x, bucketOf(x.waitingOn))
+  }
+  /** Charges the time since the last change. Status contacts and starting inventory are not in the split. */
   const charge = (item: WorkItem, bucket: number): void => {
-    if (item.parent || item.contactFor || item.starting) return
+    if (item.contactFor || item.starting) return
     const spent = (item.spent ??= [])
     spent[bucket] = (spent[bucket] ?? 0) + now - (item.chargedTo ?? item.createdAt)
     item.chargedTo = now
@@ -1664,7 +1679,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     return {
       finished,
       touch: mean(TOUCH),
-      waits: waitBuckets.map((b, i) => ({ ...b, minutes: mean(i + 1) })).filter((w) => w.kind !== 'children' || hasSpawn),
+      waits: waitBuckets.map((b, i) => ({ ...b, minutes: mean(i + 1) })),
     }
   }
 
@@ -1782,7 +1797,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const startService = (si: number, item: WorkItem): void => {
     const s = steps[si]
     s.busy++
-    charge(item, QUEUE)
+    // Nothing queues at an unlimited step; work held before it waits on whoever does it.
+    charge(item, s.cfg.unlimited ? workBucket[si] : QUEUE)
     const resumed = item.remaining !== undefined
     // A status contact is not a work item, so it is left out of the work type's figures.
     const typeStep = item.contactFor ? undefined : types[item.type].steps[si]
@@ -1913,6 +1929,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (r === undefined) {
       r = { to: c.to, share: 100, ...(c.wait !== undefined ? { wait: c.wait } : {}) }
       childRoutes.set(c, r)
+      if (c.wait !== undefined) waitBucket.set(r, waitBucket.get(c) as number)
     }
     return r
   }
@@ -2007,7 +2024,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
     if (++join.done >= join.needed) {
       parent.join = undefined
-      charge(parent, CHILDREN)
+      // This child was started when the parent began to wait, so its time is the parent's wait.
+      if (item.spent) addSpent((parent.spent ??= []), item.spent)
+      parent.chargedTo = now
       waitingForChildren--
       types[parent.type].waitingForChildren--
       joined++
@@ -2269,7 +2288,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         s.resume.push(p.item)
       }
     } else if (p.kind === 'return') {
-      charge(p.item, routeBucket.get(p.route) as number)
+      charge(p.item, waitBucket.get(p.route) ?? QUEUE)
       waitingExternally--
       types[p.item.type].waitingExternally--
       if (p.route.chase !== undefined) endChaseRound(p.item, p.route)
