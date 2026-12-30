@@ -15,6 +15,7 @@ import {
 import {
   addGroup, closedGroup, DEFAULT_GROUP_NAMES, groupName, groupsOf, hasGroups, inputGroup, removeGroup, renameGroup, scaleShares, typesInGroup, whyKeepGroup,
 } from '../utils/work-groups'
+import GroupGuideBox from './GroupGuideBox'
 import { hoursADay, workingHoursOf } from '../utils/working-hours'
 
 const cardClass = 'rounded-lg border border-gray-700 bg-gray-800 p-4'
@@ -57,7 +58,7 @@ export default function WorkTypesScreen() {
           <button type="button" className={`whitespace-nowrap ${buttonClass}`} onClick={() => edit(addGroup, 'Add a group of work types')}>+ Add a group</button>
           <p className="text-xs text-gray-500">
             {grouped
-              ? 'To turn finished work into work of another group, select the step on the map and tick “Finished work creates new work”. To choose what an input brings in, select the input.'
+              ? 'A group is work that shares one 100%. Each card says how its work moves over the map, and what is still missing.'
               : `Use groups when one kind of work creates another, such as ${DEFAULT_GROUP_NAMES[1]} that become ${DEFAULT_GROUP_NAMES[0]}. The types above become the first group.`}
           </p>
         </div>
@@ -95,6 +96,7 @@ function TypesCard({ group }: { group?: WorkTypeGroup }) {
   return (
     <section className={cardClass} aria-label={group ? groupName(group) : 'Work types'}>
       {group && <GroupHeader group={group} />}
+      {group && <GroupGuideBox group={group} />}
       {types.length > 0 && (
         <table className="w-full table-fixed text-left text-sm">
           <thead className="text-xs text-gray-400">
