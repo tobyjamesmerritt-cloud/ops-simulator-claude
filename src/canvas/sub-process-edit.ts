@@ -34,10 +34,15 @@ export function turnIntoSubProcess(workflow: Workflow, stepId: string): Workflow
   const outs = ports.map(({ id }, i) => wayOut(stepId, id, { x: 620, y: 100 + (i - (ports.length - 1) / 2) * 110 }))
   const { params: _params, ...box } = step
   const closed = workflow.closedWithoutPayment
+  const renamed = (id: string): string => (id === stepId ? inner.id : id)
   return {
     ...workflow,
     ...(workflow.teams && {
-      teams: workflow.teams.map((t) => (t.goesFirst ? { ...t, goesFirst: t.goesFirst.map((id) => (id === stepId ? inner.id : id)) } : t)),
+      teams: workflow.teams.map((t) => ({
+        ...t,
+        ...(t.goesFirst && { goesFirst: t.goesFirst.map(renamed) }),
+        ...(t.split && { split: { ...t.split, steps: t.split.steps.map(renamed) } }),
+      })),
     }),
     ...(closed?.stepId === stepId && { closedWithoutPayment: { ...closed, stepId: inner.id } }),
     nodes: workflow.nodes.map((n) => (n.id === stepId

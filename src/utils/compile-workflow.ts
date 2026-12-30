@@ -38,6 +38,7 @@ import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
 import { firstStart, goesFirst, groupPeople, peopleIn, roleIssues, roleName, rolesOf } from './roles'
+import { hourlyPercent, splitIssue, splitSteps } from './split'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, mixIssues, oneTouch, ownMix, timeIssues, typesWithMix, workTypeIssues, workTypeName, type EngineType } from './work-types'
@@ -257,7 +258,8 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       const role = teamId === undefined ? undefined : rolesOf(workflow).find((r) => r.id === teamId)
       if (role && !roles.has(role.id)) {
         // Said once, however many steps the role does.
-        const issues = roleIssues(role)
+        const split = splitIssue(workflow, role)
+        const issues = [...roleIssues(role), ...(split ? [split] : [])]
         for (const message of issues) err(n.id, `Role "${roleName(role)}": ${message}`)
         roles.set(role.id, { role, ok: issues.length === 0 })
       }
@@ -445,7 +447,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   if (shrinkageIssue) err('', shrinkageIssue)
 
   const used = [...roles.values()]
-  const teams = used.filter((r) => r.ok).map(({ role }) => engineTeam(role, goesFirst(workflow, role)))
+  const teams = used.filter((r) => r.ok).map(({ role }) => engineTeam(role, goesFirst(workflow, role), splitSteps(workflow, role)))
   const parts = { sources, steps, ...(teams.length > 0 ? { teams } : {}), exits, ownParty: OWN_PARTY, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
   const model: NetworkModel = shrinkageIssue
     ? parts
@@ -485,7 +487,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
 }
 
 /** A role as the engine's team. A single group around the clock has no roster, like a step's own people. */
-function engineTeam(role: Team, priority: string[]): TeamConfig {
+function engineTeam(role: Team, priority: string[], chosen: string[]): TeamConfig {
   const [first, ...rest] = role.shifts
   return {
     id: role.id,
@@ -493,6 +495,7 @@ function engineTeam(role: Team, priority: string[]): TeamConfig {
       ? { servers: groupPeople(role, first) }
       : { shifts: role.shifts.map((g, i) => ({ name: `Start ${i + 1}`, days: g.days, start: g.start, end: g.end, headcount: groupPeople(role, g) })) }),
     ...(priority.length > 0 && { priority }),
+    ...(role.split && { split: { steps: chosen, percent: hourlyPercent(role.split) } }),
     shrinkage: shrinkageFromPercent(role.shrinkagePercent),
   }
 }

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useFixOverflow } from '../canvas/use-fix-overflow'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
@@ -7,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type TimeView } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SplitView, type TimeView } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -98,6 +98,50 @@ function Roles({ rows }: { rows: RoleRow[] }) {
         ))}
       </tbody>
     </table>
+  )
+}
+
+/** The first kind of work of a split role, hour by hour (SIM-118). */
+function Split({ split }: { split: SplitView }) {
+  const [chosen, setChosen] = useState(split.worst)
+  const day = split.days[chosen] ?? split.days[split.worst]
+  return (
+    <section aria-label={`${split.name} by hour, ${split.label}`} className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-ink">{split.name} by hour, {split.label}</span>
+        <div className="flex gap-1" role="group" aria-label="Day of the week">
+          {split.days.map((d, i) => (
+            <button
+              key={d.label} type="button" aria-pressed={d === day} onClick={() => setChosen(i)}
+              className={`rounded px-2 py-0.5 ${d === day ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'}`}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+        {split.days.length > 1 && <span className="text-gray-500">Most waiting on {split.days[split.worst].label}</span>}
+      </div>
+      <table className="text-xs w-full max-w-3xl">
+        <thead className="text-gray-400 text-left">
+          <tr>
+            <th className="font-normal pr-4">Hour</th>
+            <th className="font-normal pr-4">{split.name} waiting <Tip text={TIPS.splitWaiting} /></th>
+            <th className="font-normal pr-4">People on {split.name}</th>
+            <th className="font-normal">Of them, free <Tip text={TIPS.splitFree} /></th>
+          </tr>
+        </thead>
+        <tbody>
+          {day.rows.map((r) => (
+            <tr key={r.label} className="border-t border-gray-700">
+              <td className="pr-4 py-0.5 text-ink">{r.label}</td>
+              <td className="pr-4"><Cell c={r.waiting} /></td>
+              <td className="pr-4"><Cell c={r.people} /></td>
+              <td><Cell c={r.free} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   )
 }
 
@@ -246,6 +290,7 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
           {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           {view.time && <TimeSplit time={view.time} />}
           {view.roles.length > 0 && <Roles rows={view.roles} />}
+          {view.splits.map((s) => <Split key={s.id} split={s} />)}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>

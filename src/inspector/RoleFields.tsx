@@ -13,6 +13,7 @@ import {
   setStepRole, staffedSteps, stepsOfRole, updateGroup, updateRole,
 } from '../utils/roles'
 import { Field, inputClass, NumberField } from './fields'
+import { addSplit, splitIssue } from '../utils/split'
 import WorkingHoursEditor from './WorkingHoursEditor'
 
 const NEW = 'new role'
@@ -62,6 +63,8 @@ function RoleEditor({ role, workflow }: { role: Team; workflow: Workflow }) {
   const first = goesFirst(workflow, role)
   const rest = steps.filter((s) => !first.includes(s.id))
   const several = role.shifts.length > 1
+  const showSplit = useWorkflowStore((s) => s.showSplit)
+  const splitProblem = splitIssue(workflow, role)
 
   return (
     <section aria-label={`Role ${name}`} className="min-w-0 space-y-3 rounded border border-gray-600 border-l-[6px] p-2" style={{ borderLeftColor: roleColour(workflow, role.id) }}>
@@ -138,6 +141,23 @@ function RoleEditor({ role, workflow }: { role: Team; workflow: Workflow }) {
               {rest.map((s) => <option key={s.id} value={s.id}>{nameOf(s)}</option>)}
             </select>
           )}
+        </div>
+      )}
+
+      {(steps.length > 1 || role.split) && (
+        <div className="space-y-1 border-t border-gray-700 pt-2 text-xs">
+          <div className="flex items-center justify-between text-gray-400">Split their time <Tip text={TIPS.split} /></div>
+          <p className="text-gray-500">{role.split ? `Between ${role.split.name} and ${role.split.restName}.` : 'Off. Everyone does every step.'}</p>
+          {splitProblem && <p className="text-red-400">{splitProblem[0].toUpperCase() + splitProblem.slice(1)}</p>}
+          <button
+            type="button" className={smallButton}
+            onClick={() => {
+              if (!role.split) change('split their time', (w) => addSplit(w, role))
+              showSplit(role.id)
+            }}
+          >
+            {role.split ? 'Change the split' : 'Split their time'}
+          </button>
         </div>
       )}
 
