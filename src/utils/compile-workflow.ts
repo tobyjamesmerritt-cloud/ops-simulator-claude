@@ -36,7 +36,7 @@ import { exponential, lognormal, type Sampler } from '../simulation/des/distribu
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
 import { unreachedIssues } from './reach'
-import { flattenSubProcesses, mapHolding } from './sub-process'
+import { boxHolding, flattenSubProcesses, mapHolding, openMap, wayOutPort } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
@@ -79,7 +79,7 @@ export interface CompileIssue {
   /** Node or connection id the issue is about; empty for the whole workflow. */
   id: string
   message: string
-  /** The app can put this right: `fixOverflow` on the step with this id. */
+  /** The app can put this right: `fixOverflow` on the step or sub-process with this id. */
   fixOverflow?: true
 }
 
@@ -128,6 +128,8 @@ export function runLengthMinutes(settings: Workflow['settings']): number {
   const per = settings.granularity === 'minute' ? 1 : settings.granularity === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY
   return settings.runDuration * per
 }
+
+const labelOf = (workflow: Workflow, id: string): string => workflow.nodes.find((n) => n.id === id)?.label || id
 
 export function compileWorkflow(drawn: Workflow): CompileResult {
   const { workflow, deadEnds, reworkExits, warnings: subProcessWarnings } = flattenSubProcesses(drawn)
@@ -187,7 +189,13 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       const deadEnd = deadEnds[id]
       if (!next && deadEnd !== undefined) {
         // Several steps can lead here. It is one mistake.
-        if (!reported.has(id)) err(id, deadEnd)
+        if (!reported.has(id)) {
+          const box = boxHolding(drawn, id)
+          const problem = box === null ? null : overflowProblem(drawn, box)
+          if (problem !== null && wayOutPort(openMap(drawn, box).nodes.find((n) => n.id === id)!) === 'overflow') {
+            errors.push({ id: box!, message: `Sub-process "${labelOf(drawn, box!)}": ${problem}`, fixOverflow: true })
+          } else err(id, deadEnd)
+        }
         reported.add(id)
         return null
       }

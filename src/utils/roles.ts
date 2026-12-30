@@ -52,6 +52,12 @@ export const groupPeople = (role: Team, group: TeamShift): number => group.headc
 export const peopleIn = (role: Team): number =>
   role.shifts.some((g) => g.headcount !== undefined) ? role.shifts.reduce((n, g) => n + groupPeople(role, g), 0) : role.headcount
 
+/** Everyone who can work a step: its role, or people of its own. NaN when that is not filled in. */
+export function peopleOn(workflow: Workflow, step: WorkflowNode): number {
+  const role = roleOf(workflow, step)
+  return role ? peopleIn(role) : paramsOf(step).staffCount ?? NaN
+}
+
 /** The minute of the day the first group starts. */
 export const firstStart = (role: Team): number =>
   role.shifts.some(isAroundTheClock) ? 0 : Math.min(...role.shifts.map((g) => parseClock(g.start) ?? 0))

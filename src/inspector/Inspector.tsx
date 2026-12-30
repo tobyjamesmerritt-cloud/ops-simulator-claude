@@ -11,8 +11,8 @@ import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-se
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
-import { roleDayMinutes, roleOf, peopleIn } from '../utils/roles'
-import { isOutside } from '../utils/new-work-limit'
+import { roleDayMinutes, peopleOn, roleOf } from '../utils/roles'
+import { firstStepInside, isOutside, paramsOf } from '../utils/new-work-limit'
 import { unreachedSteps, whyUnreached } from '../utils/reach'
 import { groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import CreatesFields from './CreatesFields'
@@ -227,6 +227,7 @@ function SubProcessFields({ box }: { box: WorkflowNode }) {
   const openBox = useWorkflowStore((s) => s.openBox)
   const times = subProcessTimes(workflow, box)
   const steps = stepsInside(box)
+  const first = firstStepInside(box)
   return (
     <div className="space-y-2 text-xs text-gray-400">
       <p>{steps} {steps === 1 ? 'step' : 'steps'} inside. People and times are set on those.</p>
@@ -245,6 +246,9 @@ function SubProcessFields({ box }: { box: WorkflowNode }) {
       >
         Open sub-process
       </a>
+      {first
+        ? <NewWorkLimitFields stepId={box.id} limit={paramsOf(first).newWorkLimit} people={peopleOn(workflow, first)} firstInside={first.label || first.id} />
+        : <p className="border-t border-gray-700 pt-2">To limit new work, open it and draw a line from the way in to a step with people.</p>}
     </div>
   )
 }
@@ -293,7 +297,7 @@ function StepFields({ node, params: p, setParams, splits, onSplit, onJoin }: {
         onChange={(workType, timeByType, box) => setParams(`time for ${workType}`, { timeByType }, box && `timeByType ${box}`)}
       />
 
-      <NewWorkLimitFields stepId={node.id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={role ? peopleIn(role) : typeof p.staffCount === 'number' ? p.staffCount : NaN} />
+      <NewWorkLimitFields stepId={node.id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={peopleOn(workflow, node)} />
 
       {splits ? (
         <div className="pt-2 border-t border-gray-700 space-y-2">

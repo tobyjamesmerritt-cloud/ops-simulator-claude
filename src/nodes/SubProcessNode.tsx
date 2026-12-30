@@ -1,11 +1,12 @@
 import { useEffect } from 'react'
 import { Handle, Position, useUpdateNodeInternals, type NodeProps, type Node } from '@xyflow/react'
 import { formatDuration } from '../results/results-view'
+import type { NewWorkLimit } from '../types'
 import { OVERFLOW_OUTPUT, plainWhenAlone, STEP_OUTPUTS } from '../utils/step-outputs'
 import type { WAYS_OUT } from '../utils/sub-process'
 import type { SubProcessTimes } from '../utils/sub-process-times'
 
-type SubProcessNodeType = Node<{ label: string; ways: (typeof WAYS_OUT)[number][]; steps: number; times: SubProcessTimes | null; unreached?: boolean }, 'subprocess'>
+type SubProcessNodeType = Node<{ label: string; ways: (typeof WAYS_OUT)[number][]; steps: number; times: SubProcessTimes | null; limit?: NewWorkLimit; overflowProblem?: boolean; unreached?: boolean }, 'subprocess'>
 
 /** A step with a map of its own. The double border sets it apart from a plain step. */
 export default function SubProcessNode({ id, data, selected }: NodeProps<SubProcessNodeType>) {
@@ -31,6 +32,10 @@ export default function SubProcessNode({ id, data, selected }: NodeProps<SubProc
           <div className="text-xs text-gray-400">at least {formatDuration(times.atLeast)} start to finish</div>
         </>
       ) : <div className="text-xs text-red-400 mt-1">Not finished inside</div>}
+      {data.limit && (
+        <div className="text-xs text-gray-400">Takes {Number.isFinite(data.limit.perPerson) ? data.limit.perPerson : '?'} new each a {data.limit.per}</div>
+      )}
+      {data.overflowProblem && <div className="text-xs text-red-400 mt-1">Extra work has nowhere to go</div>}
       {data.unreached && <div className="text-xs text-yellow-300 mt-1">No work reaches this</div>}
       <div className="text-[11px] text-gray-500 mt-1">Double-click to open</div>
 

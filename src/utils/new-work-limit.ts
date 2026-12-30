@@ -5,7 +5,8 @@
  * The setting is per person, because that is how people think of it and because adding
  * people then raises the limit. The engine takes one number for the whole step.
  */
-import type { NewWorkLimit, ProcessorParams, WhenFull, Workflow, WorkflowNode } from '../types'
+import type { Connection, NewWorkLimit, ProcessorParams, WhenFull, Workflow, WorkflowNode } from '../types'
+import { insideOf, wayOutPort } from './sub-process'
 
 /** What a limit starts with when it is switched on. The 2 a day and $50 are the PO's examples; "hold" is a guess. */
 export const NEW_WORK_LIMIT: NewWorkLimit = { perPerson: 2, per: 'day', whenFull: 'hold', costPerItem: 50 }
@@ -26,6 +27,33 @@ export const isOutside = (node: WorkflowNode | undefined): boolean => node?.type
 /** The step has a purple dot. */
 export const sendsOutside = (node: WorkflowNode | undefined): boolean =>
   node?.type === 'processor' && !node.inside && !isOutside(node) && paramsOf(node).newWorkLimit?.whenFull === 'sendOutside'
+
+/**
+ * The first step inside a sub-process, which takes in all its new work. The limit of the box is
+ * the limit of this step (SIM-140). Undefined when the way in leads to no step of our own yet.
+ */
+export function firstStepInside(box: WorkflowNode | undefined): WorkflowNode | undefined {
+  const inner = box ? insideOf(box) : []
+  const wayIn = inner.find((n) => n.type === 'wayin')
+  const line = box?.inside?.connections.find((c) => c.fromNode === wayIn?.id)
+  const step = inner.find((n) => n.id === line?.toNode)
+  return step?.type === 'processor' && !isOutside(step) ? step : undefined
+}
+
+export const purpleLine = (connections: readonly Connection[], stepId: string): Connection | undefined =>
+  connections.find((c) => c.fromNode === stepId && c.fromPort === 'overflow')
+
+/** Extra work sent outside by the first step of this sub-process has no line to follow inside it. */
+const stuckInside = (box: WorkflowNode): boolean => {
+  const first = firstStepInside(box)
+  return sendsOutside(first) && !purpleLine(box.inside!.connections, first!.id)
+}
+
+/** Extra work of a step inside leaves by the purple dot of this sub-process. */
+const passesOnExtraWork = (box: WorkflowNode): boolean => {
+  const wayOut = insideOf(box).find((n) => wayOutPort(n) === 'overflow')
+  return wayOut !== undefined && insideOf(box).some((n) => sendsOutside(n) && purpleLine(box.inside!.connections, n.id)?.toNode === wayOut.id)
+}
 
 /** New items the whole step takes in a day or week. NaN when a number is missing. */
 export function stepLimit(limit: Pick<NewWorkLimit, 'perPerson'>, people: number): number {
@@ -66,12 +94,17 @@ export function vendorFor(workflow: Workflow, stepId: string): WorkflowNode | un
 }
 
 /**
- * The warning when a step sends work outside and the work has nowhere to go; null when
- * there is no such problem. `fixOverflow` puts it right.
+ * The warning when a step or sub-process sends work outside and the work has nowhere to go;
+ * null when there is no such problem. `fixOverflow` puts it right.
  */
 export function overflowProblem(workflow: Workflow, stepId: string): string | null {
   const step = workflow.nodes.find((n) => n.id === stepId)
-  if (!sendsOutside(step) || workflow.connections.some((c) => c.fromNode === stepId && c.fromPort === 'overflow')) return null
+  if (!step) return null
+  if (step.inside && stuckInside(step)) {
+    const first = firstStepInside(step)!
+    return `You’ve chosen to send extra work outside, but inside the sub-process the purple dot of “${first.label || first.id}” isn’t connected.`
+  }
+  if (!(step.inside ? passesOnExtraWork(step) : sendsOutside(step)) || purpleLine(workflow.connections, stepId)) return null
   const vendor = vendorFor(workflow, stepId)
   if (!vendor && workflow.nodes.some(isOutside)) {
     return 'You’ve chosen to send extra work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'

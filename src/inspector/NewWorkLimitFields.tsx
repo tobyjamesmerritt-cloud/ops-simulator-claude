@@ -1,4 +1,4 @@
-import { setNewWorkLimit } from '../canvas/overflow'
+import { setBoxLimit, setNewWorkLimit } from '../canvas/overflow'
 import { useFixOverflow } from '../canvas/use-fix-overflow'
 import { describeNode } from '../canvas/workflow-edit'
 import { useWorkflowStore } from '../store/workflowStore'
@@ -8,14 +8,22 @@ import type { NewWorkLimit, WhenFull } from '../types'
 import { NEW_WORK_LIMIT, newWorkLimitIssues, overflowProblem, stepLimit, WHEN_FULL_CHOICES } from '../utils/new-work-limit'
 import { Field, inputClass, NumberField } from './fields'
 
-/** How much new work a step takes, and what happens to the rest (SIM-117). */
-export default function NewWorkLimitFields({ stepId, limit, people }: { stepId: string; limit: NewWorkLimit | undefined; people: number }) {
+/**
+ * How much new work a step takes, and what happens to the rest (SIM-117). With `firstInside`,
+ * `stepId` is a sub-process, and this is the limit of that step, the first one inside it (SIM-140).
+ */
+export default function NewWorkLimitFields({ stepId, limit, people, firstInside }: {
+  stepId: string
+  limit: NewWorkLimit | undefined
+  people: number
+  firstInside?: string
+}) {
   const workflow = useWorkflowStore((s) => s.map)
   const setMap = useWorkflowStore((s) => s.setMap)
   const fixOverflow = useFixOverflow()
   const set = (next: NewWorkLimit | undefined, what: string, box?: string): void => {
     const current = useWorkflowStore.getState().map
-    setMap(setNewWorkLimit(current, stepId, next), {
+    setMap((firstInside === undefined ? setNewWorkLimit : setBoxLimit)(current, stepId, next), {
       description: `Change ${describeNode(current, stepId)}: ${what}`,
       box: box && `${stepId} newWorkLimit ${box}`,
     })
@@ -34,6 +42,9 @@ export default function NewWorkLimitFields({ stepId, limit, people }: { stepId: 
       </div>
       {limit && (
         <>
+          {firstInside !== undefined && (
+            <p className="text-[11px] text-gray-500">New work is counted at “{firstInside}”, the first step inside, for the people on it. It is the same setting as on that step.</p>
+          )}
           <NumberField
             label="New items per person" value={limit.perPerson} min={0}
             onChange={(perPerson) => set({ ...limit, perPerson }, 'new items per person', 'perPerson')}
@@ -44,7 +55,7 @@ export default function NewWorkLimitFields({ stepId, limit, people }: { stepId: 
               <option value="week">week (starts Monday)</option>
             </select>
           </Field>
-          {total >= 1 && <p className="text-[11px] text-gray-500">The step takes {total} new {total === 1 ? 'item' : 'items'} a {limit.per}, counting everyone, also people who are away.</p>}
+          {total >= 1 && <p className="text-[11px] text-gray-500">{firstInside === undefined ? 'The step' : 'It'} takes {total} new {total === 1 ? 'item' : 'items'} a {limit.per}, counting everyone, also people who are away.</p>}
           <Field label="When everyone is full" tip={TIPS.whenFull} hint={WHEN_FULL_CHOICES.find((c) => c.id === limit.whenFull)?.effect}>
             <select className={inputClass} value={limit.whenFull} onChange={(e) => set({ ...limit, whenFull: e.target.value as WhenFull }, 'when everyone is full')}>
               {WHEN_FULL_CHOICES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
