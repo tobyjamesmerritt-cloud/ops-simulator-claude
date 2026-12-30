@@ -1,13 +1,22 @@
 /** Converts a saved workflow into React Flow nodes and edges, so an opened file is drawn. */
 import type { Edge, Node } from '@xyflow/react'
-import type { Workflow } from '../types'
+import type { Workflow, WorkflowNode } from '../types'
 import { isOutside, overflowProblem, sendsOutside } from '../utils/new-work-limit'
 import { partiesOf, partyName, waitsOn } from '../utils/parties'
 import { roleName, roleOf } from '../utils/roles'
 import { subProcessTimes } from '../utils/sub-process-times'
 import { stepsInside } from './sub-process-edit'
 import { waysOutOf } from '../utils/sub-process'
+import { createsAt, groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import { stepSplits } from './workflow-edit'
+
+const nameOf = (workflow: Workflow, id: string | undefined): string => groupName(groupsOf(workflow).find((g) => g.id === id) ?? { name: '' })
+
+/** What the step creates from the work it finishes, for its box. */
+function creating(workflow: Workflow, step: WorkflowNode): { creates?: string } {
+  const creates = createsAt(workflow, step)
+  return creates ? { creates: nameOf(workflow, creates.groupId) } : {}
+}
 
 export function toFlowElements(workflow: Workflow): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = workflow.nodes.map((n) => {
@@ -28,7 +37,8 @@ export function toFlowElements(workflow: Workflow): { nodes: Node[]; edges: Edge
         // A line in the file keeps its dot, so that it can be seen and removed.
         ...(sendsOutside(n) || workflow.connections.some((c) => c.fromNode === n.id && c.fromPort === 'overflow') ? { overflow: true } : {}),
         ...(overflowProblem(workflow, n.id) !== null ? { overflowProblem: true } : {}),
-      } : {}),
+        ...creating(workflow, n),
+      } : n.type === 'input' && hasGroups(workflow) ? { group: nameOf(workflow, inputGroup(workflow, n)) } : {}),
     },
     }
   })

@@ -53,7 +53,9 @@ export interface TeamSplit {
 export interface WorkType {
   id: string
   name: string
-  /** Percent of volume, for every input without a mix of its own. All work types together total exactly 100. */
+  /** The group it is in. Missing means the first. */
+  groupId?: string
+  /** Percent of volume, for every input without a mix of its own. All work types of a group together total exactly 100. */
   sharePercent: number
   /** How many times someone works on it, on average. */
   touches: number
@@ -66,9 +68,17 @@ export interface WorkType {
   target?: { halfClosedDays: number; mostClosedDays: number }
 }
 
-/** Work that ends early, after one touch with a time of its own. Taken equally from every work type. */
+/** Work types that belong together, such as calls or claims. Work of one group can create work of another (REQ-048). */
+export interface WorkTypeGroup {
+  id: string
+  name: string
+}
+
+/** Work that ends early, after one touch with a time of its own. Taken equally from every work type of a group. */
 export interface ClosedWithoutPayment {
-  /** Percent of all volume. */
+  /** The group it is taken from. Missing means the first. */
+  groupId?: string
+  /** Percent of the volume of that group. */
   sharePercent: number
   /** Hands-on minutes to close it. */
   touchTime: CurveSpec
@@ -125,6 +135,8 @@ export interface Project {
   name: string
   teams: Team[]
   workTypes: WorkType[]
+  /** Optional so older files still open; missing means all work types are one group. */
+  workTypeGroups?: WorkTypeGroup[]
   /** Optional so older files still open; missing means no work closes early. */
   closedWithoutPayment?: ClosedWithoutPayment
   /** Who work can wait on. Optional so older files still open; missing means DEFAULT_PARTIES. */
@@ -155,6 +167,7 @@ export function currentWorkflow(project: Project): Workflow {
     ...(project.currentState.lanes && { lanes: project.currentState.lanes }),
     ...(project.teams.length > 0 && { teams: project.teams }),
     ...(project.workTypes.length > 0 && { workTypes: project.workTypes }),
+    ...(project.workTypeGroups && { workTypeGroups: project.workTypeGroups }),
     ...(project.closedWithoutPayment && { closedWithoutPayment: project.closedWithoutPayment }),
     ...(project.parties && { parties: project.parties }),
     settings: project.settings,
@@ -163,12 +176,13 @@ export function currentWorkflow(project: Project): Workflow {
 
 /** Puts an edited current state, work types and settings back, leaving the rest of the project alone. */
 export function withCurrentWorkflow(project: Project, workflow: Workflow): Project {
-  const { closedWithoutPayment: _old, parties: _oldParties, ...rest } = project
+  const { closedWithoutPayment: _old, parties: _oldParties, workTypeGroups: _oldGroups, ...rest } = project
   const { stages: _oldStages, lanes: _oldLanes, ...map } = project.currentState
   return {
     ...rest,
     teams: workflow.teams ?? project.teams,
     workTypes: workflow.workTypes ?? project.workTypes,
+    ...(workflow.workTypeGroups && { workTypeGroups: workflow.workTypeGroups }),
     ...(workflow.closedWithoutPayment && { closedWithoutPayment: workflow.closedWithoutPayment }),
     ...(workflow.parties && { parties: workflow.parties }),
     currentState: {

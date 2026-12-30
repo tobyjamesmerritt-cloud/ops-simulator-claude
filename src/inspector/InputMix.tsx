@@ -1,16 +1,19 @@
 import { useWorkflowStore } from '../store/workflowStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
-import { mixOf, sharesTotal100, totalShare, typesWithMix, workTypeName, workTypesOf } from '../utils/work-types'
+import { mixOf, sharesTotal100, totalShare, typesWithMix, workTypeName } from '../utils/work-types'
+import { typesInGroup } from '../utils/work-groups'
 import { NumberField } from './fields'
 
 /** What kinds of work an input brings in: the shared mix, or shares of its own (SIM-124). */
-export default function InputMix({ mix, onChange }: {
+export default function InputMix({ groupId, mix, onChange }: {
+  /** The group this input brings in. */
+  groupId: string | undefined
   mix: Record<string, number> | undefined
   /** `box` names the box typed in; it is left out for a one-off choice. */
   onChange: (mix: Record<string, number> | undefined, box?: string) => void
 }) {
-  const shared = workTypesOf(useWorkflowStore((s) => s.workflow))
+  const shared = typesInGroup(useWorkflowStore((s) => s.workflow), groupId)
   if (shared.length === 0) return null
   const types = typesWithMix(shared, mix)
   const total = totalShare(types)

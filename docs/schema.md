@@ -36,13 +36,17 @@ Called roles on screen. A step names its team in `teamId`; a team can do many st
 | Field | Type | Meaning |
 |---|---|---|
 | `id`, `name` | text | |
-| `sharePercent` | number | Share of volume, at every input without a `workTypeMix` of its own. All work types together total exactly 100. |
+| `groupId` | text | Optional. The group it is in. Missing means the first in `workTypeGroups`. |
+| `sharePercent` | number | Share of volume, at every input without a `workTypeMix` of its own. All work types of a group together total exactly 100. |
 | `touches` | number | Times someone works on it, on average. |
 | `touchTime` | curve | Hands-on minutes for the whole piece of work. |
 | `target` | object | Optional. `halfClosedDays` and `mostClosedDays` (90%): days by which the work should be closed. Kept to compare results with; a run never uses it. |
 
-`closedWithoutPayment` is work that ends early, the same share of every work type: `sharePercent` of all
-volume, `touchTime` (a curve in minutes), `stepId` (the step that closes it) and `endId` (the end point it
+`workTypeGroups` is the optional list of groups, each with an `id` and a `name`, for example claims and calls. Missing, or
+fewer than two, means all work types are one group. An input brings in one group, and a step can create work of another.
+
+`closedWithoutPayment` is work that ends early, the same share of every work type of one group: `groupId` (optional;
+missing means the first group), `sharePercent` of its volume, `touchTime` (a curve in minutes), `stepId` (the step that closes it) and `endId` (the end point it
 leaves by). An empty id means the only one on the map. Until that step the work is treated like the rest.
 
 ## Parties
@@ -60,8 +64,8 @@ our vendor, vendor's supplier and outside organization. The id `"us"` is always 
 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
-| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes` |
-| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `newWorkLimit` and `outside`, see below |
+| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes`. Optional `groupId`: the group of work types it brings in; missing means the first |
+| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `creates`: work of other groups that finishes here ends, and new work takes its place. It has `groupId` (the group of the new work), `except` (ids of work types that end without creating anything) and `endId` (the end point those leave by; empty means the only one). Optional `newWorkLimit` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 

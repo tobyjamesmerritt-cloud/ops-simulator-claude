@@ -7,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SplitView, type TimeView } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SplitView, type TimeView, type WorkRow } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -180,13 +180,13 @@ function Limits({ rows }: { rows: LimitRow[] }) {
 }
 
 /** Touch time and waiting by who it waits on, for an average finished item (SIM-57). */
-function TimeSplit({ time }: { time: TimeView }) {
+function TimeSplit({ time, together }: { time: TimeView; together: boolean }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
         <thead className="text-left text-gray-400">
           <tr>
-            <th className="pr-4 font-normal">Where the time goes, average finished item <Tip text={TIPS.timeSplit} /></th>
+            <th className="pr-4 font-normal">Where the time goes, average finished item{together && ', all groups together'} <Tip text={TIPS.timeSplit} /></th>
             <th className="pr-4 font-normal">Time</th>
             <th className="pr-4 font-normal">Share of waiting <Tip text={TIPS.timeSplitShare} /></th>
             {time.types.map((t, i) => <th key={i} className="pr-4 font-normal">{t}</th>)}
@@ -204,6 +204,36 @@ function TimeSplit({ time }: { time: TimeView }) {
               <td className="py-1 pr-4"><Cell c={r.time} /></td>
               <td className="py-1 pr-4">{r.share && <Cell c={r.share} />}</td>
               {r.byType.map((c, i) => <td key={i} className="py-1 pr-4"><Cell c={c} /></td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** Each group of work and its types: what came in, what it became and how long it took (SIM-136). */
+function Work({ rows }: { rows: WorkRow[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead className="text-left text-gray-400">
+          <tr>
+            <th className="pr-4 font-normal">Work</th>
+            <th className="pr-4 font-normal">Arrived</th>
+            <th className="pr-4 font-normal">Created here <Tip text={TIPS.groupCreated} /></th>
+            <th className="pr-4 font-normal">Became other work <Tip text={TIPS.groupTurned} /></th>
+            <th className="pr-4 font-normal">Finished</th>
+            <th className="pr-4 font-normal">Open at end</th>
+            <th className="pr-4 font-normal">Lead time <Tip text={TIPS.groupTime} /></th>
+            <th className="font-normal">Lead time from the very start <Tip text={TIPS.groupFromStart} /></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} className={`border-t border-gray-700 ${r.isGroup ? 'font-semibold' : ''}`}>
+              <td className={`py-1 pr-4 text-ink ${r.isGroup ? '' : 'pl-4'}`}>{r.label}</td>
+              {[r.arrived, r.created, r.turnedInto, r.finished, r.open, r.time, r.timeFromStart].map((c, i) => <td key={i} className="py-1 pr-4"><Cell c={c} /></td>)}
             </tr>
           ))}
         </tbody>
@@ -288,7 +318,8 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
             ))}
           </div>
           {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
-          {view.time && <TimeSplit time={view.time} />}
+          {view.work.length > 0 && <Work rows={view.work} />}
+          {view.time && <TimeSplit time={view.time} together={view.work.length > 0} />}
           {view.roles.length > 0 && <Roles rows={view.roles} />}
           {view.splits.map((s) => <Split key={s.id} split={s} />)}
           <table className="text-xs w-full">

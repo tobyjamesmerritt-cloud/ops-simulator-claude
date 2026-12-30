@@ -7,7 +7,7 @@
  */
 import { lognormalFromTypicalSlow } from '../simulation/des/curves'
 import { sendsOutside } from '../utils/new-work-limit'
-import { allNodes, insideOf, wayOutPort } from '../utils/sub-process'
+import { allNodes, insideOf, mapAllNodes, wayOutPort } from '../utils/sub-process'
 import type { Connection, InputParams, ProcessorParams, Workflow, WorkflowNode } from '../types'
 
 /** Drag-and-drop data type for palette items, so the canvas ignores other drops. */
@@ -146,8 +146,8 @@ export function moveNode(workflow: Workflow, id: string, position: { x: number; 
 }
 
 /**
- * Removes the nodes and every connection to or from them. Work closed without payment also
- * forgets them: ids are used again, so it would otherwise close at a later, different step.
+ * Removes the nodes and every connection to or from them. Work closed without payment, and
+ * work that creates nothing, also forget them: ids are used again, so it would otherwise close at a later, different step.
  */
 export function removeNodes(workflow: Workflow, ids: readonly string[]): Workflow {
   // Work always needs its way in.
@@ -159,7 +159,10 @@ export function removeNodes(workflow: Workflow, ids: readonly string[]): Workflo
     ...(closed && {
       closedWithoutPayment: { ...closed, stepId: gone.has(closed.stepId) ? '' : closed.stepId, endId: gone.has(closed.endId) ? '' : closed.endId },
     }),
-    nodes: workflow.nodes.filter((n) => !gone.has(n.id)),
+    nodes: mapAllNodes(workflow.nodes.filter((n) => !gone.has(n.id)), (n) => {
+      const creates = (n.params as Partial<ProcessorParams> | undefined)?.creates
+      return creates && gone.has(creates.endId) ? { ...n, params: { ...n.params, creates: { ...creates, endId: '' } } } : n
+    }),
     connections: workflow.connections.filter((c) => !gone.has(c.fromNode) && !gone.has(c.toNode)),
   }
 }

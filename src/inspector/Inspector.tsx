@@ -13,6 +13,8 @@ import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { roleDayMinutes, roleOf, peopleIn } from '../utils/roles'
 import { isOutside } from '../utils/new-work-limit'
+import { groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
+import CreatesFields from './CreatesFields'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
 import InputMix from './InputMix'
@@ -42,6 +44,8 @@ const exitButtonClass = 'w-full rounded border border-gray-600 px-2 py-1 text-xs
 export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
   const workflow = useWorkflowStore((s) => s.map)
+  /** The main map, with everything the project shares. */
+  const whole = useWorkflowStore((s) => s.workflow)
   const setMap = useWorkflowStore((s) => s.setMap)
   const selectNode = useWorkflowStore((s) => s.selectNode)
   const openBox = useWorkflowStore((s) => s.openBox)
@@ -118,7 +122,19 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
                 New work varies at random around this average. It {describeShape(p.arrivalShape as ArrivalShape | undefined)}
               </p>
               <button type="button" className={exitButtonClass} onClick={() => onOpenArrivals(node.id)}>Set when work arrives</button>
+              {hasGroups(whole) && (
+                <Field label="Brings in" tip={TIPS.inputGroup}>
+                  <select
+                    className={inputClass} value={inputGroup(whole, node)}
+                    // A mix of its own is about the types of the other group.
+                    onChange={(e) => setParams('what it brings in', { groupId: e.target.value, workTypeMix: undefined })}
+                  >
+                    {groupsOf(whole).map((g) => <option key={g.id} value={g.id}>{groupName(g)}</option>)}
+                  </select>
+                </Field>
+              )}
               <InputMix
+                groupId={inputGroup(whole, node)}
                 mix={p.workTypeMix as Record<string, number> | undefined}
                 onChange={(workTypeMix, box) => setParams('mix of work types', { workTypeMix }, box && `workTypeMix ${box}`)}
               />
@@ -258,6 +274,7 @@ function StepFields({ node, params: p, setParams, splits, onSplit, onJoin }: {
         }}
       />
       <StepTimes
+        stepId={node.id}
         dayMinutes={dayMinutes}
         stepCurve={stepHandleTimeCurve(p)}
         times={p.timeByType as Record<string, StepTime> | undefined}
@@ -285,6 +302,8 @@ function StepFields({ node, params: p, setParams, splits, onSplit, onJoin }: {
           <p className="text-[11px] text-gray-500">Adds exits for work that is not in good order or is escalated.</p>
         </div>
       )}
+
+      <CreatesFields step={node} onChange={(what, creates) => setParams(what, { creates })} />
 
       <NumberField
         label="Overload at backlog (× daily intake)"

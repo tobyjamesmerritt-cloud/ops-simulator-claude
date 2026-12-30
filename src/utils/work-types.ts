@@ -5,7 +5,7 @@
  * A work type's touch time covers the whole piece of work. A step does one touch of it, so
  * a step set to "one touch" takes the touch time divided by the touches.
  */
-import type { ClosedWithoutPayment, WorkType } from '../project/project'
+import type { ClosedWithoutPayment, WorkType, WorkTypeGroup } from '../project/project'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import type { Sampler } from '../simulation/des/distributions'
 import { mapAllNodes } from './sub-process'
@@ -40,15 +40,15 @@ export function totalShare(types: readonly WorkType[]): number {
   return tidy(types.reduce((sum, t) => sum + t.sharePercent, 0))
 }
 
-/** Adds a work type with the default values and whatever share is still free. */
-export function addWorkType(workflow: Workflow): Workflow {
+/** Adds a work type with the default values and whatever share is still free in its group. */
+export function addWorkType(workflow: Workflow, groupId?: string): Workflow {
   const types = workTypesOf(workflow)
   const used = new Set(types.map((t) => t.id))
   let n = 1
   while (used.has(`type-${n}`)) n++
-  const total = totalShare(types)
+  const total = totalShare(groupId === undefined ? types : types.filter((t) => t.groupId === groupId))
   const sharePercent = Number.isFinite(total) ? tidy(Math.max(0, 100 - total)) : 0
-  return { ...workflow, workTypes: [...types, { id: `type-${n}`, sharePercent, ...structuredClone(NEW_WORK_TYPE) }] }
+  return { ...workflow, workTypes: [...types, { id: `type-${n}`, sharePercent, ...structuredClone(NEW_WORK_TYPE), ...(groupId !== undefined && { groupId }) }] }
 }
 
 export function updateWorkType(workflow: Workflow, id: string, change: Partial<Omit<WorkType, 'id'>>): Workflow {
@@ -79,10 +79,11 @@ export function removeWorkType(workflow: Workflow, id: string): Workflow {
         // Without any work types left there is nothing to mix.
         return { ...n, params: { ...n.params, workTypeMix: workTypesOf(workflow).some((t) => t.id !== id) ? others : undefined } }
       }
-      const { timeByType: times, needsByType: needs } = (n.params ?? {}) as Partial<ProcessorParams>
+      const { timeByType: times, needsByType: needs, creates } = (n.params ?? {}) as Partial<ProcessorParams>
       const params = {
         ...(times && id in times && { timeByType: withStepTime(times, id, undefined) }),
         ...(needs && id in needs && { needsByType: withNeed(needs, id, undefined) }),
+        ...(creates?.except.includes(id) && { creates: { ...creates, except: creates.except.filter((t) => t !== id) } }),
       }
       return Object.keys(params).length > 0 ? { ...n, params: { ...n.params, ...params } } : n
     }),
@@ -119,7 +120,7 @@ export function timeIssues(curve: unknown): string[] {
 }
 
 /** Everything about the work types that stops a run. Problems with the map are the compiler's job. */
-export function workTypeIssues(types: readonly WorkType[], closed?: ClosedWithoutPayment): string[] {
+export function workTypeIssues(types: readonly WorkType[], closed?: ClosedWithoutPayment, groups: readonly WorkTypeGroup[] = []): string[] {
   const out: string[] = []
   for (const t of types) {
     const at = `Work type "${workTypeName(t)}"`
@@ -127,8 +128,15 @@ export function workTypeIssues(types: readonly WorkType[], closed?: ClosedWithou
     if (!(t.touches > 0 && Number.isFinite(t.touches))) out.push(`${at}: touches must be more than 0.`)
     out.push(...timeIssues(t.touchTime).map((m) => `${at}, touch time: ${m}.`))
   }
-  const total = totalIssue(types)
-  if (total) out.push(`Work type shares ${total}`)
+  if (groups.length > 1) {
+    for (const g of groups) {
+      const total = totalIssue(types.filter((t) => (t.groupId ?? groups[0].id) === g.id))
+      if (total) out.push(`Work type shares in "${g.name}" ${total}`)
+    }
+  } else {
+    const total = totalIssue(types)
+    if (total) out.push(`Work type shares ${total}`)
+  }
   if (closed) {
     if (!(closed.sharePercent >= 0 && closed.sharePercent <= 100)) out.push('Closed without payment: the share must be between 0% and 100%.')
     out.push(...timeIssues(closed.touchTime).map((m) => `Closed without payment, touch time: ${m}.`))

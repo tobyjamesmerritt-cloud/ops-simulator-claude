@@ -4,7 +4,7 @@ import { formatDuration } from '../results/results-view'
 import type { ProcessorParams } from '../types'
 import { ONE_EXIT, OVERFLOW_OUTPUT, STEP_OUTPUTS } from '../utils/step-outputs'
 
-type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean; waitsOn?: string; role?: string }, 'processor'>
+type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean; waitsOn?: string; role?: string; creates?: string }, 'processor'>
 
 export default function ProcessorNode({ id, data, selected }: NodeProps<ProcessorNodeType>) {
   const p = data.params
@@ -38,6 +38,7 @@ export default function ProcessorNode({ id, data, selected }: NodeProps<Processo
       {!outside && p?.timeByType && Object.keys(p.timeByType).length > 0 && (
         <div className="text-xs text-gray-400">Some work types take their own time</div>
       )}
+      {data.creates !== undefined && <div className="text-xs text-gray-400">Finished work creates {data.creates}</div>}
       {p?.newWorkLimit && !outside && (
         <div className="text-xs text-gray-400">
           Takes {Number.isFinite(p.newWorkLimit.perPerson) ? p.newWorkLimit.perPerson : '?'} new each a {p.newWorkLimit.per}

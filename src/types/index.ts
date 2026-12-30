@@ -1,4 +1,4 @@
-import type { Band, ClosedWithoutPayment, Party, ProjectMap, Team, TeamShift, WorkType } from '../project/project'
+import type { Band, ClosedWithoutPayment, Party, ProjectMap, Team, TeamShift, WorkType, WorkTypeGroup } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -42,6 +42,8 @@ export interface Workflow {
   teams?: Team[]
   /** Missing or empty: all work is alike. */
   workTypes?: WorkType[]
+  /** Missing, or fewer than two: all work types are one group (SIM-136). */
+  workTypeGroups?: WorkTypeGroup[]
   closedWithoutPayment?: ClosedWithoutPayment
   /** Who work can wait on. Missing means DEFAULT_PARTIES. */
   parties?: Party[]
@@ -74,6 +76,15 @@ export interface NewWorkLimit {
   whenFull: WhenFull
   /** Cost of each item sent outside. Kept, but not used, with the other choices. */
   costPerItem: number
+}
+
+/** Finished work of other groups ends at this step, and new work of `groupId` takes its place (SIM-136). */
+export interface CreatesWork {
+  groupId: string
+  /** Ids of work types that end here without creating anything. */
+  except: string[]
+  /** End point those leave by. Empty means the map's only one. */
+  endId: string
 }
 
 export interface ProcessorParams {
@@ -112,6 +123,8 @@ export interface ProcessorParams {
   needsPercent?: number
   /** The same for some work types, by work type id. A type not listed takes `needsPercent`. */
   needsByType?: Record<string, number>
+  /** Missing means finished work goes on as it is. */
+  creates?: CreatesWork
 }
 
 /**
@@ -137,4 +150,6 @@ export interface InputParams {
    * exactly 100; a type not listed is 0. Missing means the shares on the Work types screen.
    */
   workTypeMix?: Record<string, number>
+  /** The group of work types this input brings in. Missing means the first. */
+  groupId?: string
 }
