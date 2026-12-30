@@ -1656,9 +1656,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     spent[bucket] = (spent[bucket] ?? 0) + now - (item.chargedTo ?? item.createdAt)
     item.chargedTo = now
   }
-  const timeSplit = (of: TypeState[]): TimeSplit => {
-    const finished = of.reduce((n, t) => n + t.exitedAfterWarmup, 0)
-    const mean = (bucket: number): number => (finished ? of.reduce((n, t) => n + (t.spent[bucket] ?? 0), 0) / finished : NaN)
+  /** Minutes of all items finished after warm-up, by bucket. */
+  const spentSum: number[] = []
+  const addSpent = (to: number[], from: number[]): void => from.forEach((minutes, bucket) => { to[bucket] = (to[bucket] ?? 0) + minutes })
+  const timeSplit = (spent: number[], finished: number): TimeSplit => {
+    const mean = (bucket: number): number => (finished ? (spent[bucket] ?? 0) / finished : NaN)
     return {
       finished,
       touch: mean(TOUCH),
@@ -1982,7 +1984,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         exitedAfterWarmup++
         type.timeInNetworkSum += now - item.createdAt
         type.exitedAfterWarmup++
-        item.spent?.forEach((minutes, bucket) => { type.spent[bucket] = (type.spent[bucket] ?? 0) + minutes })
+        // Work sent straight to an exit spent no time on anything.
+        if (item.spent) {
+          addSpent(spentSum, item.spent)
+          addSpent(type.spent, item.spent)
+        }
       }
       return
     }
@@ -2407,7 +2413,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       workInProgressAtEnd: left[ti].reduce((n, x) => n + x.waiting + x.inService, 0) + t.waitingExternally + t.waitingForChildren + t.held,
       waitingExternallyAtEnd: t.waitingExternally,
       meanTimeInNetwork: t.exitedAfterWarmup ? t.timeInNetworkSum / t.exitedAfterWarmup : NaN,
-      timeSplit: timeSplit([t]),
+      timeSplit: timeSplit(t.spent, t.exitedAfterWarmup),
       steps: Object.fromEntries(t.steps.map((x, si) => [steps[si].cfg.id, {
         arrived: x.arrived,
         completed: x.completed,
@@ -2428,7 +2434,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     workInProgressAtEnd: wip - fdOpen + waitingExternally + waitingForChildren + held,
     waitingExternallyAtEnd: waitingExternally,
     meanTimeInNetwork: exitedAfterWarmup ? timeInNetworkSum / exitedAfterWarmup : 0,
-    timeSplit: timeSplit(types),
+    timeSplit: timeSplit(spentSum, exitedAfterWarmup),
     meanReworkPerItem: exitedAfterWarmup ? reworkSum / exitedAfterWarmup : 0,
     chase,
     failureDemand: {
