@@ -16,6 +16,7 @@ import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
 import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
+import { DEFAULT_PARTIES, OWN_PARTY } from '../utils/parties'
 import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
 import { WAYS_OUT, wayOutPort } from '../utils/sub-process'
 import { compileWorkflow } from '../utils/compile-workflow'
@@ -117,7 +118,7 @@ const NODE_WORDS: Record<WorkflowNode['type'], string> = { input: 'input', proce
 const NUMBER_PARAMS: Record<WorkflowNode['type'], readonly string[]> = {
   input: ['demandRate', 'startTime'],
   processor: [
-    'staffCount', 'ratePerStaff', 'meanHandleTime', 'igoRate', 'nigoRate', 'escalationRate', 'reworkMultiplier', 'failThreshold',
+    'staffCount', 'needsPercent', 'ratePerStaff', 'meanHandleTime', 'igoRate', 'nigoRate', 'escalationRate', 'reworkMultiplier', 'failThreshold',
   ],
   junction: [],
   endpoint: [],
@@ -218,6 +219,11 @@ function shapeProblems(file: Json): string[] {
     }
   }
 
+  const partyIds = file.parties === undefined
+    ? new Set(DEFAULT_PARTIES.map((p) => p.id))
+    : list(file.parties, 'parties', (party, at) => text(party, 'name', at))
+  if (!partyIds.has(OWN_PARTY)) bad('parties', `needs one with the id "${OWN_PARTY}"`)
+
   /** Boxes on the main map and inside sub-processes share one set of ids. */
   const everyId = new Set<string>()
   const checkMap = (map: unknown, where: string, isInside: boolean): void => {
@@ -273,6 +279,16 @@ function shapeProblems(file: Json): string[] {
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
       if (node.params.outside !== undefined && typeof node.params.outside !== 'boolean') bad(at, 'needs outside as true or false')
+      if (node.params.waitingOn !== undefined && !partyIds.has(node.params.waitingOn as string)) {
+        bad(at, `waits on "${String(node.params.waitingOn)}", which is not in the list of parties`)
+      }
+      if (node.params.pendingReason !== undefined) text(node.params, 'pendingReason', at)
+      const needs = node.params.needsByType
+      if (needs !== undefined && !isObject(needs)) bad(`${at}.needsByType`, 'must be an object')
+      else for (const typeId of Object.keys(needs ?? {})) {
+        if (!workTypeIds.has(typeId)) bad(`${at}.needsByType`, `names "${typeId}", which is not a work type`)
+        else number(needs as Json, typeId, `${at}.needsByType`)
+      }
       const limit = node.params.newWorkLimit
       if (limit !== undefined) {
         const where = `${at}.newWorkLimit`

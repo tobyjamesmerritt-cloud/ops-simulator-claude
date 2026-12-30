@@ -7,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell, type TimeView } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -101,6 +101,39 @@ function Limits({ rows }: { rows: LimitRow[] }) {
   )
 }
 
+/** Touch time and waiting by who it waits on, for an average finished item (SIM-57). */
+function TimeSplit({ time }: { time: TimeView }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead className="text-left text-gray-400">
+          <tr>
+            <th className="pr-4 font-normal">Where the time goes, average finished item <Tip text={TIPS.timeSplit} /></th>
+            <th className="pr-4 font-normal">Time</th>
+            <th className="pr-4 font-normal">Share of waiting <Tip text={TIPS.timeSplitShare} /></th>
+            {time.types.map((t, i) => <th key={i} className="pr-4 font-normal">{t}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {time.rows.map((r) => (
+            <tr key={r.id} className={`border-t border-gray-700 align-top ${r.id === 'total' ? 'font-semibold' : ''}`}>
+              <td className="py-1 pr-4 text-ink">
+                {r.label}
+                {r.reasons.length > 0 && (
+                  <div className="text-[11px] text-gray-400">{r.reasons.map((x) => `${x.label} ${x.time.mid}`).join(' · ')}</div>
+                )}
+              </td>
+              <td className="py-1 pr-4"><Cell c={r.time} /></td>
+              <td className="py-1 pr-4">{r.share && <Cell c={r.share} />}</td>
+              {r.byType.map((c, i) => <td key={i} className="py-1 pr-4"><Cell c={c} /></td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 /** Run progress, cancel, and the results of the last run as ranges (P50 with P10–P90). */
 export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
   const fixOverflow = useFixOverflow()
@@ -177,6 +210,7 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
             ))}
           </div>
           {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
+          {view.time && <TimeSplit time={view.time} />}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>

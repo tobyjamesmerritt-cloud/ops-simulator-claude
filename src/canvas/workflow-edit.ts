@@ -19,7 +19,7 @@ export type PaletteNodeType = 'input' | 'processor' | 'outside' | 'endpoint'
 export const PALETTE_ITEMS: readonly { type: PaletteNodeType; label: string; hint: string }[] = [
   { type: 'input', label: 'Input', hint: 'Where work arrives' },
   { type: 'processor', label: 'Step', hint: 'People doing the work' },
-  { type: 'outside', label: 'Outside step', hint: 'Work a vendor does' },
+  { type: 'outside', label: 'Outside step', hint: 'Waiting on a customer or vendor' },
   { type: 'endpoint', label: 'End point', hint: 'Where work leaves' },
 ]
 

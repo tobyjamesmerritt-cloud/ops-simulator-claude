@@ -1,4 +1,4 @@
-import type { Band, ClosedWithoutPayment, ProjectMap, TeamShift, WorkType } from '../project/project'
+import type { Band, ClosedWithoutPayment, Party, ProjectMap, TeamShift, WorkType } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -41,6 +41,8 @@ export interface Workflow {
   /** Missing or empty: all work is alike. */
   workTypes?: WorkType[]
   closedWithoutPayment?: ClosedWithoutPayment
+  /** Who work can wait on. Missing means DEFAULT_PARTIES. */
+  parties?: Party[]
   settings: {
     granularity: 'minute' | 'hour' | 'day'
     speed: 1 | 2 | 5 | 10 | 50
@@ -98,6 +100,14 @@ export interface ProcessorParams {
    * so only the handle time counts, around the clock; the people and hours are not used.
    */
   outside?: boolean
+  /** Outside steps only: the party the work waits on (SIM-57). Missing means DEFAULT_OUTSIDE_PARTY. */
+  waitingOn?: string
+  /** Outside steps only: why it waits, for the results. Missing or empty means the name of the step. */
+  pendingReason?: string
+  /** Outside steps only: percent of the work that needs the step. The rest goes straight on. Missing means 100. */
+  needsPercent?: number
+  /** The same for some work types, by work type id. A type not listed takes `needsPercent`. */
+  needsByType?: Record<string, number>
 }
 
 /**

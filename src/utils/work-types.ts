@@ -79,8 +79,12 @@ export function removeWorkType(workflow: Workflow, id: string): Workflow {
         // Without any work types left there is nothing to mix.
         return { ...n, params: { ...n.params, workTypeMix: workTypesOf(workflow).some((t) => t.id !== id) ? others : undefined } }
       }
-      const times = (n.params as Partial<ProcessorParams> | undefined)?.timeByType
-      return times && id in times ? { ...n, params: { ...n.params, timeByType: withStepTime(times, id, undefined) } } : n
+      const { timeByType: times, needsByType: needs } = (n.params ?? {}) as Partial<ProcessorParams>
+      const params = {
+        ...(times && id in times && { timeByType: withStepTime(times, id, undefined) }),
+        ...(needs && id in needs && { needsByType: withNeed(needs, id, undefined) }),
+      }
+      return Object.keys(params).length > 0 ? { ...n, params: { ...n.params, ...params } } : n
     }),
   }
 }
@@ -89,6 +93,12 @@ export function removeWorkType(workflow: Workflow, id: string): Workflow {
 export function withStepTime(times: Record<string, StepTime> | undefined, id: string, time: StepTime | undefined): Record<string, StepTime> {
   const { [id]: _old, ...others } = times ?? {}
   return time === undefined ? others : { ...others, [id]: time }
+}
+
+/** Sets how much of one work type needs an outside step. Undefined means the same as the rest. */
+export function withNeed(needs: Record<string, number> | undefined, id: string, percent: number | undefined): Record<string, number> {
+  const { [id]: _old, ...others } = needs ?? {}
+  return percent === undefined ? others : { ...others, [id]: percent }
 }
 
 export function setClosedWithoutPayment(workflow: Workflow, closed: ClosedWithoutPayment | undefined): Workflow {

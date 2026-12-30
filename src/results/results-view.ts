@@ -11,6 +11,7 @@ import type { Range, NetworkSummary } from '../simulation/des/run-summary'
 import { buildDaysView, type DaysView } from './day-view'
 import { describePeriod } from '../utils/run-period'
 import type { StepLimit } from '../utils/compile-workflow'
+import { partyName } from '../utils/parties'
 import { whenFullLabel } from '../utils/new-work-limit'
 import { describeWorkingHours } from '../utils/working-hours'
 
@@ -49,6 +50,25 @@ export interface LimitRow {
   extra: TotalsRow[]
 }
 
+/** One line of where the time goes: touch time, or waiting on one party (SIM-57). */
+export interface TimeRow {
+  id: string
+  label: string
+  time: RangeCell
+  /** Part of all the waiting; null on the lines that are not about one party. */
+  share: RangeCell | null
+  /** The same time for each work type, in the order of `TimeView.types`. */
+  byType: RangeCell[]
+  /** What the waiting is made of, longest first. */
+  reasons: { label: string; time: RangeCell }[]
+}
+
+export interface TimeView {
+  /** Names of the work types, when there is more than one. */
+  types: string[]
+  rows: TimeRow[]
+}
+
 export interface OverloadCell {
   /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
   level: 'no' | 'sometimes' | 'yes'
@@ -82,6 +102,8 @@ export type ResultsView =
       /** What the average times leave out, when a step is overloaded; empty otherwise. */
       caution: string
       steps: StepRow[]
+      /** Where the time of finished items goes. Null when none finished. */
+      time: TimeView | null
       /** One row for each step with a limit on new work. */
       limits: LimitRow[]
       /** The same run, day by day. */
@@ -196,6 +218,39 @@ function limitRow(summary: NetworkSummary, labels: Record<string, string>, id: s
   }
 }
 
+const NOTHING: Range = { p10: 0, p50: 0, p90: 0, mean: 0, sd: 0, ci95: 0, n: 0 }
+
+/** Touch time, then waiting by party, then all the waiting, for an average finished item. */
+export function timeView(outcome: Extract<RunOutcome, { status: 'done' }>): TimeView | null {
+  const { summary, parties, workTypeNames } = outcome
+  const all = summary.timeSplit
+  if (all.touch.n === 0) return null
+  const named = Object.entries(workTypeNames)
+  const types = named.length > 1 ? named : []
+  const time = (r: Range): RangeCell => rangeCell(r, formatDuration)
+  const split = (id: string) => summary.timeSplitByType?.[id]
+  const row = (id: string, name: string, r: Range, ofType: (typeId: string) => Range | undefined): TimeRow =>
+    ({ id, label: name, time: time(r), share: null, byType: types.map(([typeId]) => time(ofType(typeId) ?? NOTHING)), reasons: [] })
+  return {
+    types: types.map(([, name]) => name),
+    rows: [
+      row('touch', 'Touch time', all.touch, (t) => split(t)?.touch),
+      ...all.parties.map((p): TimeRow => ({
+        ...row(`party ${p.party}`, `Waiting on: ${partyName(parties, p.party ?? '') ?? 'nobody named'}`, p.minutes, (t) => {
+          const theirs = split(t)
+          if (!theirs || theirs.touch.n === 0) return undefined
+          // This type never waited on them, which is no time rather than no answer.
+          return theirs.parties.find((x) => x.party === p.party)?.minutes ?? { ...NOTHING, n: theirs.touch.n }
+        }),
+        share: rangeCell(p.share, formatPercent),
+        reasons: [...p.waits].sort((a, b) => b.minutes.p50 - a.minutes.p50)
+          .map((w) => ({ label: w.kind === 'queue' ? 'in our queues' : w.reason ?? 'no reason given', time: time(w.minutes) })),
+      })),
+      row('total', 'All waiting', all.waiting, (t) => split(t)?.waiting),
+    ],
+  }
+}
+
 export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}): string {
   const arrived = formatCount(summary.arrived.p50)
   const open = formatCount(summary.workInProgressAtEnd.p50)
@@ -273,6 +328,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     totals,
     caution,
     steps,
+    time: timeView(outcome),
     limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
     days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),
     warnings: outcome.warnings.map((w) => w.message),
