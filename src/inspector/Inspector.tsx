@@ -16,6 +16,7 @@ import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
 import InputMix from './InputMix'
 import NewWorkLimitFields from './NewWorkLimitFields'
+import OutsideFields from './OutsideFields'
 import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
@@ -119,19 +120,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
             </>
           )}
 
-          {isOutside(node) && (
-            <>
-              <CurveEditor
-                label="Time away"
-                tip={TIPS.timeOutside}
-                unit="min"
-                dayMinutes={1440}
-                curve={stepHandleTimeCurve(p)}
-                onChange={(curve, box) => setParams('time away', { handleTimeCurve: curve, meanHandleTime: safeCurveMean(curve) }, box && `handleTime ${box}`)}
-              />
-              <p className="text-[11px] text-gray-500">Starts with a default. The cost is set on the step that sends the work here.</p>
-            </>
-          )}
+          {isOutside(node) && <OutsideFields node={node} setParams={setParams} />}
 
           {node.inside && <SubProcessFields box={node} />}
 

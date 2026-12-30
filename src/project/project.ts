@@ -59,6 +59,12 @@ export interface ClosedWithoutPayment {
   endId: string
 }
 
+/** Somebody work can wait on, such as the customer or a vendor (REQ-042). Never a person's name. */
+export interface Party {
+  id: string
+  name: string
+}
+
 /** One stage or swimlane: the part of the map from its line to the next one. */
 export interface Band {
   id: string
@@ -102,6 +108,8 @@ export interface Project {
   workTypes: WorkType[]
   /** Optional so older files still open; missing means no work closes early. */
   closedWithoutPayment?: ClosedWithoutPayment
+  /** Who work can wait on. Optional so older files still open; missing means DEFAULT_PARTIES. */
+  parties?: Party[]
   currentState: ProjectMap
   futureStates: FutureState[]
   /** Run settings, shared by every state so that comparisons are like for like. */
@@ -128,18 +136,20 @@ export function currentWorkflow(project: Project): Workflow {
     ...(project.currentState.lanes && { lanes: project.currentState.lanes }),
     ...(project.workTypes.length > 0 && { workTypes: project.workTypes }),
     ...(project.closedWithoutPayment && { closedWithoutPayment: project.closedWithoutPayment }),
+    ...(project.parties && { parties: project.parties }),
     settings: project.settings,
   }
 }
 
 /** Puts an edited current state, work types and settings back, leaving the rest of the project alone. */
 export function withCurrentWorkflow(project: Project, workflow: Workflow): Project {
-  const { closedWithoutPayment: _old, ...rest } = project
+  const { closedWithoutPayment: _old, parties: _oldParties, ...rest } = project
   const { stages: _oldStages, lanes: _oldLanes, ...map } = project.currentState
   return {
     ...rest,
     workTypes: workflow.workTypes ?? project.workTypes,
     ...(workflow.closedWithoutPayment && { closedWithoutPayment: workflow.closedWithoutPayment }),
+    ...(workflow.parties && { parties: workflow.parties }),
     currentState: {
       ...map,
       nodes: workflow.nodes,

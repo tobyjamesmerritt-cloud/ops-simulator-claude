@@ -11,6 +11,7 @@ import { trafficRatesByType } from '../simulation/des/network'
 import type { ProcessorParams, StepTime, Workflow, WorkflowNode } from '../types'
 import { compileWorkflow } from './compile-workflow'
 import { isOutside, paramsOf } from './new-work-limit'
+import { needsPercent, ownTimeAway } from './parties'
 import { minutesPerTouch } from './work-types'
 
 export interface SubProcessTimes {
@@ -67,8 +68,12 @@ export function subProcessTimes(workflow: Workflow, box: WorkflowNode): SubProce
 /** Average handle time of a step for one work type. */
 function averageMinutes(workflow: Workflow, step: WorkflowNode, typeId: string | undefined): number {
   const p: Partial<ProcessorParams> = paramsOf(step)
-  const time: StepTime | undefined = isOutside(step) || typeId === undefined ? undefined : p.timeByType?.[typeId]
+  if (isOutside(step)) return (needsPercent(p, typeId) / 100) * meanOf(ownTimeAway(p, typeId) ?? p.handleTimeCurve, p)
+  const time: StepTime | undefined = typeId === undefined ? undefined : p.timeByType?.[typeId]
   if (time === 'touch') return minutesPerTouch(workflow.workTypes!.find((t) => t.id === typeId)!)
-  const curve: CurveSpec | undefined = time ?? p.handleTimeCurve
+  return meanOf(time ?? p.handleTimeCurve, p)
+}
+
+function meanOf(curve: CurveSpec | undefined, p: Partial<ProcessorParams>): number {
   return curve && validateCurve(curve, '').length === 0 ? curveMean(curve) : p.meanHandleTime ?? NaN
 }

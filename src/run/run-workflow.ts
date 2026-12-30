@@ -12,7 +12,9 @@
  *
  * This lives outside src/simulation because it uses the canvas compiler.
  */
+import type { Party } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
+import { workTypeName, workTypesOf } from '../utils/work-types'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
 import {
@@ -67,6 +69,10 @@ export type RunOutcome =
       limits: Record<string, StepLimit>
       /** Ids of the steps whose work is done by others. */
       outside: string[]
+      /** Who work can wait on. */
+      parties: readonly Party[]
+      /** Name of each work type in the results. Work closed without payment is left out. */
+      workTypeNames: Record<string, string>
       /** Inputs whose arrivals follow a shape, by input id (SIM-63). The rest arrive evenly. */
       arrivalShapes: Record<string, ArrivalShape>
       /** Whether any input arrives evenly, day and night. */
@@ -170,6 +176,8 @@ export async function runWorkflow(
     workingHours: { shared: workingHoursOf(workflow.settings), byStep: compiled.workingHours },
     limits: compiled.limits,
     outside: compiled.outside,
+    parties: compiled.parties,
+    workTypeNames: Object.fromEntries(workTypesOf(workflow).map((t) => [t.id, workTypeName(t)])),
     period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }

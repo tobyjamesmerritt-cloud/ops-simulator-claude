@@ -42,6 +42,10 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 volume, `touchTime` (a curve in minutes), `stepId` (the step that closes it) and `endId` (the end point it
 leaves by). An empty id means the only one on the map. Until that step the work is treated like the rest.
 
+## Parties
+`parties` is the optional list of who work can wait on, each with an `id` and a `name`. Missing means us, customer,
+our vendor, vendor's supplier and outside organization. The id `"us"` is always there: time in our own queues waits on it.
+
 ## Current state
 - `nodes`: the boxes. Each has `id`, `type`, `position` (`x`, `y`), `label` and `params`.
   The types are `input`, `processor` (a step), `junction` and `endpoint`. A `processor` with an `inside` is a
@@ -62,7 +66,13 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 `costPerItem` (dollars). `whenFull` is what happens to the rest: `"shareOut"` (taken anyway), `"hold"` (waits in the step
 before) or `"sendOutside"` (leaves by `overflow`, the purple dot, which only this choice uses). A step with
 `outside: true` is work done by others, such as a vendor: only its handle time counts, around the clock, and any
-people, hours, times by work type or limit are not used.
+people, hours or limit are not used. It has these optional `params`:
+
+- `waitingOn`: the id of the party the work waits on. Missing means `"vendor"`.
+- `pendingReason`: why it waits, for the results. Missing or empty means the name of the step.
+- `needsPercent`: the percentage of the work that needs the step, 0 to 100. The rest goes straight on. Missing means 100.
+- `needsByType`: the same for some work types, by work type id. A type not listed takes `needsPercent`.
+- `timeByType`: as on any step, but only as a curve; `"touch"` means the step's own time.
 
 ### Sub-processes
 A `processor` with an `inside` is a sub-process: a step with a map of its own (SIM-129). It has no `params`. `inside`
