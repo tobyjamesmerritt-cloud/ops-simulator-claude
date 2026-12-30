@@ -34,6 +34,7 @@ inside the tolerance (worst case 39% of it).
 | Work types (SIM-52) | Two types on one step against M/G/1 for the mixed handle times; types with their own routes against Jackson theory | `des-validation-work-types.test.ts` |
 | Work types change nothing until they differ | One type, or several that all use the shared values, give results identical to none; conservation per type at every step | `des-work-types.test.ts` |
 | Shared teams (SIM-53, SIM-38) | Two steps that share a team, against M/M/c for the pooled work, against M/G/1 for mixed handle times, and with one step first against Cobham's formula for priorities | `des-validation-teams.test.ts` |
+| A split team (SIM-118) | A constant split, against M/M/c for each side, and identical to two teams of those sizes | `des-validation-teams.test.ts`, `des-team-split.test.ts` |
 | A team that does one step changes nothing | Results identical to that step with its own workers, with shifts, cut-off, shrinkage and every other building block on | `des-teams.test.ts` |
 | Waiting by party (SIM-56) | Touch time plus waiting by party adds up to the end-to-end time, with every building block on; M/M/1 wait next to an outside delay | `des-time-split.test.ts`, `des-combined-invariants.test.ts` |
 | Shift end | Cut-off boundary, hand-on to the first free worker, no work lost | `des-shift-cutoff.test.ts` |

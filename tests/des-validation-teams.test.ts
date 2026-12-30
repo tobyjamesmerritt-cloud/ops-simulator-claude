@@ -78,4 +78,14 @@ describe('shared team against queueing theory (REQ-012)', () => {
     // The order does not change how much work there is, so neither the pooled wait.
     expectClose(sim.wait, mg1(0.16, 5, 1).meanWait)
   })
+
+  it('a split team acts as two M/M/c queues that share nobody (SIM-118)', () => {
+    const calls = { rate: 0.3, service: exponential(10) }
+    const cases = { rate: 0.24, service: exponential(20) }
+    const model = twoStreams(10, calls, cases)
+    model.teams![0].split = { steps: ['a'], percent: Array.from({ length: 7 }, () => Array<number>(24).fill(40)) }
+    const sim = measure(model, calls.rate, cases.rate)
+    expectClose(sim.waitA, mmc(4, calls.rate, 1 / 10).meanWait)
+    expectClose(sim.waitB, mmc(6, cases.rate, 1 / 20).meanWait)
+  })
 })

@@ -264,10 +264,30 @@ export interface TeamConfig {
    * them, together. Default: no step goes first, so the oldest item does.
    */
   priority?: string[]
+  /** Keeps part of the team for some of its steps. Default: everyone does every step. */
+  split?: TeamSplit
   /** As for a step. */
   shiftEndCutoffMinutes?: number
   /** Default: the model's `defaultShrinkage`. */
   shrinkage?: Shrinkage
+}
+
+/**
+ * Splits a team in two: a share of the people on duty does `steps`, and the rest does the
+ * team's other steps. Nobody helps out on the other side, even with nothing to do.
+ *
+ * The share is of the people available at that moment, to the nearest whole person (half
+ * rounds up), so with few people a small share can be nobody. When it changes, a person
+ * finishes the item in hand before changing sides. Until then the other side is short.
+ */
+export interface TeamSplit {
+  /** Steps of this team, at least one but not all of them. */
+  steps: string[]
+  /**
+   * The share (0 to 100) by weekday, Monday first, and by time of day. Each day has the same
+   * number of equal slots, each a whole number of minutes: 24 for hours, 48 for half hours.
+   */
+  percent: number[][]
 }
 
 export interface StepConfig {
@@ -451,7 +471,8 @@ export interface NetworkRunConfig {
  *
  * For a step done by a shared team, `rosteredMinutes` and `availableMinutes` are the whole
  * team's. `workableMinutes` leaves out the time the team spent on its other steps, so it is
- * the time that was, or could have been, spent on this one.
+ * the time that was, or could have been, spent on this one. With a `split` it also leaves out
+ * the people kept for the other side.
  */
 export interface StepTimeline {
   /** Items that reached the step in the period. */
@@ -627,6 +648,28 @@ export type TeamResult = Pick<StepResult,
   | 'utilisation' | 'utilisationOfRostered' | 'rosteredMinutes' | 'availableMinutes' | 'lateFinishMinutes'
   | 'absenceMinutes' | 'offWorkMinutes' | 'overrunMinutes' | 'cutOffs' | 'waitingAtEnd' | 'inServiceAtEnd'>
 
+/** One side of a split team, by slot of the week. Minutes, added up over the run after warm-up. */
+export interface SplitSideResult {
+  /** Worker-minutes the split gives this side. */
+  people: number[]
+  /** Worker-minutes at work. More than `people` while someone finishes an item after the share fell. */
+  busy: number[]
+  /** Worker-minutes free with nothing to do. */
+  idle: number[]
+  /** Item-minutes waiting at the steps of this side. */
+  waiting: number[]
+}
+
+/** What a team's split did, by slot of the week from Monday 00:00. */
+export interface TeamSplitResult {
+  slotMinutes: number
+  /** Minutes of the run after warm-up that fell in each slot. Divide by it for an average. */
+  minutes: number[]
+  /** The side that does `TeamSplit.steps`. */
+  chosen: SplitSideResult
+  rest: SplitSideResult
+}
+
 /** How the work open at time 0 fared. Present only when the model has starting inventory. */
 export interface StartingInventoryResult {
   /** Items open at time 0. */
@@ -738,6 +781,8 @@ export interface NetworkResult {
   steps: Record<string, StepResult>
   /** Results by team id. Present only when the model has `teams`. */
   teams?: Record<string, TeamResult>
+  /** By team id. Present only when a team has a split. */
+  teamSplits?: Record<string, TeamSplitResult>
   /**
    * For each step whose limit holds work: the items held at the end, by the source or step
    * they came from. Present only when the model has such a step.
@@ -816,6 +861,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       if (!model.steps.some((s) => s.id === id && s.team === t.id)) issues.push({ path: at, message: `"${id}" is not a step of this team` })
       else if (t.priority!.indexOf(id) !== k) issues.push({ path: at, message: `step "${id}" is listed twice` })
     })
+    if (t.split !== undefined) checkSplit(t.split, model.steps.filter((s) => s.team === t.id).map((s) => s.id), `${p}.split`, issues)
     checkStaffing(t, p, issues)
   })
 
@@ -1108,6 +1154,31 @@ function checkCutoff(s: Pick<TeamConfig, 'shifts' | 'shiftEndCutoffMinutes'>, p:
   if (c === undefined) return
   if (s.shifts === undefined) issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'only applies to steps with shifts' })
   else if (Number.isNaN(c) || c < 0) issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
+}
+
+function checkSplit(split: TeamSplit, own: string[], path: string, issues: ValidationIssue[]): void {
+  const { steps, percent } = split
+  if (!Array.isArray(steps) || !Array.isArray(percent)) {
+    issues.push({ path, message: 'must be an object with steps and percent' })
+    return
+  }
+  steps.forEach((id, k) => {
+    if (!own.includes(id)) issues.push({ path: `${path}.steps[${k}]`, message: `"${id}" is not a step of this team` })
+    else if (steps.indexOf(id) !== k) issues.push({ path: `${path}.steps[${k}]`, message: `step "${id}" is listed twice` })
+  })
+  if (steps.length === 0) issues.push({ path: `${path}.steps`, message: 'at least one step is required' })
+  else if (own.every((id) => steps.includes(id))) issues.push({ path: `${path}.steps`, message: 'at least one step of the team must be left for the rest' })
+  if (percent.length !== 7 || percent.some((day) => !Array.isArray(day))) {
+    issues.push({ path: `${path}.percent`, message: 'must have 7 days, Monday first' })
+    return
+  }
+  const slots = percent[0].length
+  if (percent.some((day) => day.length !== slots) || slots === 0 || MINUTES_PER_DAY % slots !== 0) {
+    issues.push({ path: `${path}.percent`, message: 'each day must have the same number of equal slots, each a whole number of minutes' })
+  }
+  percent.forEach((day, d) => day.forEach((v, k) => {
+    if (!(typeof v === 'number' && v >= 0 && v <= 100)) issues.push({ path: `${path}.percent[${d}][${k}]`, message: `must be from 0 to 100 (got ${v})` })
+  }))
 }
 
 /**
@@ -1472,6 +1543,24 @@ interface TypeState {
   steps: { arrived: number; completed: number; startingQueue: number; waitSum: number; waitCount: number; started: number; handle: number }[]
 }
 
+/** One side of a split team. */
+interface Side {
+  /** Its steps, by position. */
+  steps: number[]
+  result: SplitSideResult
+}
+
+interface SplitState {
+  slotMinutes: number
+  /** The share by slot of the week. */
+  percent: number[]
+  /** The slot of the week it is now. */
+  slot: number
+  minutes: number[]
+  chosen: Side
+  rest: Side
+}
+
 /** The workers of one step, or of a team that several steps share. */
 interface Crew {
   cfg: StepConfig | TeamConfig
@@ -1491,6 +1580,7 @@ interface Crew {
   /** Undefined when the step has no shrinkage. */
   presence: PresenceTracker | undefined
   offWorkProbability: number
+  split: SplitState | undefined
   /** Workers with an item in hand, over all their steps. */
   busy: number
   busyArea: number
@@ -1552,12 +1642,24 @@ interface StepState {
   startedAll: number
 }
 
+function newSplit(split: TeamSplit, steps: StepConfig[], team: string, weekOffsetAtStart: number): SplitState {
+  const percent = split.percent.flat()
+  const slotMinutes = MINUTES_PER_WEEK / percent.length
+  const zeros = (): number[] => percent.map(() => 0)
+  const side = (chosen: boolean): Side => ({
+    steps: steps.flatMap((s, i) => (s.team === team && split.steps.includes(s.id) === chosen ? [i] : [])),
+    result: { people: zeros(), busy: zeros(), idle: zeros(), waiting: zeros() },
+  })
+  return { slotMinutes, percent, slot: weekOffsetAtStart / slotMinutes, minutes: zeros(), chosen: side(true), rest: side(false) }
+}
+
 type Ev =
   | { kind: 'arrival'; source: number }
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; crew: number }
   | { kind: 'shrinkage'; crew: number }
+  | { kind: 'slot'; crew: number }
   | { kind: 'intake'; step: number; last?: boolean }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'contact'; item: WorkItem }
@@ -1662,6 +1764,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         ? new PresenceTracker(c, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
         : undefined,
       offWorkProbability: totals.offWorkProbability,
+      split: 'split' in c && c.split !== undefined ? newSplit(c.split, model.steps, c.id, weekOffsetAtStart) : undefined,
       busy: 0, busyArea: 0, capacityArea: 0, availableArea: 0, lateFinishArea: 0, absenceArea: 0, offWorkArea: 0, overrunArea: 0,
     }
     crews.push(crew)
@@ -1884,17 +1987,49 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     tl.waitingExternallyAtEnd.push(waitingExternally)
   }
 
+  const sideBusy = (side: Side): number => side.steps.reduce((n, si) => n + steps[si].busy, 0)
+
+  /** Available workers that the split gives a side right now. */
+  const sidePeople = (c: Crew, split: SplitState, side: Side): number => {
+    const chosen = Math.round((c.capacity * split.percent[split.slot]) / 100)
+    return side === split.chosen ? chosen : c.capacity - chosen
+  }
+
+  /**
+   * Items a side can have in hand right now. Someone still finishing an item of the other
+   * side can't be in two places, so it may be less than its people.
+   */
+  const sideRoom = (c: Crew, split: SplitState, side: Side, otherBusy: number): number =>
+    Math.max(0, Math.min(sidePeople(c, split, side), c.capacity - otherBusy))
+
+  const measureSplit = (c: Crew, split: SplitState, dt: number): void => {
+    split.minutes[split.slot] += dt
+    const busy = { chosen: sideBusy(split.chosen), rest: sideBusy(split.rest) }
+    for (const [key, other] of [['chosen', 'rest'], ['rest', 'chosen']] as const) {
+      const side = split[key]
+      const r = side.result
+      r.people[split.slot] += sidePeople(c, split, side) * dt
+      r.busy[split.slot] += busy[key] * dt
+      r.idle[split.slot] += Math.max(0, sideRoom(c, split, side, busy[other]) - busy[key]) * dt
+      r.waiting[split.slot] += side.steps.reduce((n, si) => n + steps[si].firstPass.length + steps[si].rework.length + steps[si].resume.length, 0) * dt
+    }
+  }
+
   const advance = (t: number): void => {
     if (bucket !== undefined && t > lastT) {
       const dtAll = t - lastT
-      for (const s of steps) {
+      for (const [si, s] of steps.entries()) {
         s.busyAll += s.busy * dtAll
         // An unlimited step has exactly as many workers as it has items in hand.
         const c = s.crew
         const capacity = c.unlimited ? c.busy : c.capacity
         s.capacityAll += (c.unlimited ? c.busy : c.rostered) * dtAll
         s.availableAll += capacity * dtAll
-        s.workableAll += (Math.max(c.busy, capacity) - (c.busy - s.busy)) * dtAll
+        if (c.split) {
+          const [own, other] = c.split.chosen.steps.includes(si) ? [c.split.chosen, c.split.rest] : [c.split.rest, c.split.chosen]
+          const busy = sideBusy(own)
+          s.workableAll += (Math.max(busy, sideRoom(c, c.split, own, sideBusy(other))) - (busy - s.busy)) * dtAll
+        } else s.workableAll += (Math.max(c.busy, capacity) - (c.busy - s.busy)) * dtAll
       }
     }
     const from = Math.max(lastT, warmup)
@@ -1913,6 +2048,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         c.lateFinishArea += lateFinish * dt
         c.absenceArea += (c.rostered - c.present) * dt
         c.offWorkArea += c.offWork * dt
+        if (c.split) measureSplit(c, c.split, dt)
         if (c.busy === 0) continue
         // Which of a team's workers do overtime is not modelled, so its steps share it by the
         // work in hand. A step with its own workers gets all of it.
@@ -1984,12 +2120,25 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   /** Below 0 when the team puts the first step before the second, 0 when it makes no difference. */
   const rankLead = (a: number, b: number): number => (steps[a].rank === steps[b].rank ? 0 : steps[a].rank - steps[b].rank)
 
+  /** The steps that a free worker may go to: with a split, those of a side with someone to spare. */
+  const openSteps = (c: Crew): number[] => {
+    if (!c.split) return c.steps
+    const { chosen, rest } = c.split
+    const busy = sideBusy(chosen)
+    const restBusy = c.busy - busy
+    const chosenOpen = busy < sideRoom(c, c.split, chosen, restBusy)
+    const restOpen = restBusy < sideRoom(c, c.split, rest, busy)
+    if (chosenOpen && restOpen) return c.steps
+    return chosenOpen ? chosen.steps : restOpen ? rest.steps : []
+  }
+
   /** The step that a free worker goes to next; undefined when nothing is waiting. See `TeamConfig`. */
   const nextStep = (c: Crew): number | undefined => {
     if (c.steps.length === 1) return c.steps[0]
     let best: number | undefined
     let first: WorkItem | undefined
-    for (const si of c.steps) {
+    const open = openSteps(c)
+    for (const si of open) {
       const stopped = steps[si].resume[0]
       if (!stopped) continue
       // Work is often stopped at the same moment. Then it goes in the order of any other work.
@@ -1999,7 +2148,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       if (lead < 0) [best, first] = [si, stopped]
     }
     if (best !== undefined) return best
-    for (const si of c.steps) {
+    for (const si of open) {
       const item = peekQueue(steps[si])
       if (!item) continue
       const lead = best === undefined ? -1 : rankLead(si, best)
@@ -2370,6 +2519,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     refreshCapacity(c, true)
     events.schedule(c.presence.nextChangeAfter(0), { kind: 'shrinkage', crew: i })
   })
+  // A run starts at midnight, so the slots of a split change at whole multiples of their length.
+  crews.forEach((c, i) => {
+    if (c.split) events.schedule(c.split.slotMinutes, { kind: 'slot', crew: i })
+  })
 
   // Starting inventory. Ages and remaining waits come from their own random stream, so
   // they never shift the arrival and handle-time draws. Models without it are unchanged.
@@ -2496,6 +2649,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       refreshCapacity(c, true)
       offerWork(c)
       events.schedule((c.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', crew: p.crew })
+    } else if (p.kind === 'slot') {
+      const c = crews[p.crew]
+      const split = c.split as SplitState
+      split.slot = (split.slot + 1) % split.percent.length
+      offerWork(c)
+      events.schedule(now + split.slotMinutes, { kind: 'slot', crew: p.crew })
     } else if (p.kind === 'intake') {
       if (!p.last) {
         // Go behind everything else due now, so that a timeline period ending at this moment
@@ -2677,6 +2836,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     },
     steps: stepResults,
     ...(model.teams !== undefined ? { teams: Object.fromEntries(model.teams.map((t) => [t.id, teamResult(crewOfTeam.get(t.id)!)])) } : {}),
+    ...(crews.some((c) => c.split) ? {
+      teamSplits: Object.fromEntries(crews.filter((c) => c.split).map(({ cfg: { id }, split }) => {
+        const { slotMinutes, minutes, chosen, rest } = split as SplitState
+        return [id, { slotMinutes, minutes, chosen: chosen.result, rest: rest.result }]
+      })),
+    } : {}),
     ...(Object.keys(heldFrom).length > 0 ? { heldFrom } : {}),
     ...(model.startingInventory !== undefined ? {
       startingInventory: {
