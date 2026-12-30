@@ -6,6 +6,7 @@
  * and that wait may be a chase loop: wait, chase, wait again, then give up and move on.
  * A route may also spawn child work items that the item waits for before carrying on
  * (join). Open work can make failure demand: status contacts from outside parties.
+ * Steps can share a team of workers, who take the next item from any of them (`TeamConfig`).
  * Work items can be of several types, each with its own times, waits and routes.
  * A step can limit how much new work it takes in a day or week; work over the limit is
  * taken anyway, held before the step, or diverted elsewhere at a cost (`IntakeLimit`).
@@ -227,8 +228,28 @@ export interface IntakeLimit {
   costPerItem?: number
 }
 
+/**
+ * Workers shared by several steps (`StepConfig.team`). Whoever is free takes the next item
+ * from any of those steps: first work stopped at a shift end, then the item that was created
+ * first, among the items next in line at each step under its own `queueOrder`. A worker
+ * finishes the item in hand before taking another.
+ *
+ * Staffing is `servers` or `shifts`, exactly as for a step.
+ */
+export interface TeamConfig {
+  id: string
+  servers?: number
+  shifts?: ShiftTemplate[]
+  /** As for a step. */
+  shiftEndCutoffMinutes?: number
+  /** Default: the model's `defaultShrinkage`. */
+  shrinkage?: Shrinkage
+}
+
 export interface StepConfig {
   id: string
+  /** Id of the team in `NetworkModel.teams` that does this step, instead of workers of its own. */
+  team?: string
   /** Number of workers on duty around the clock. */
   servers?: number
   /**
@@ -314,6 +335,8 @@ export interface FailureDemand {
 export interface NetworkModel {
   sources: SourceConfig[]
   steps: StepConfig[]
+  /** Workers shared by several steps. Default: every step has its own. */
+  teams?: TeamConfig[]
   /** Named end points, e.g. "closed", "siu-referral". */
   exits: string[]
   /**
@@ -335,8 +358,8 @@ export interface NetworkModel {
   failureDemand?: FailureDemand
 }
 
-/** The shrinkage that applies to a step. */
-export function effectiveShrinkage(model: NetworkModel, step: StepConfig): Shrinkage {
+/** The shrinkage that applies to a step's own workers, or to a team. */
+export function effectiveShrinkage(model: NetworkModel, step: Pick<StepConfig, 'shrinkage'>): Shrinkage {
   return step.shrinkage ?? model.defaultShrinkage ?? DEFAULT_SHRINKAGE
 }
 
@@ -392,7 +415,13 @@ export interface NetworkRunConfig {
   bucketMinutes?: number
 }
 
-/** One step's results per period. Arrays have one entry per period. */
+/**
+ * One step's results per period. Arrays have one entry per period.
+ *
+ * For a step done by a shared team, `rosteredMinutes` and `availableMinutes` are the whole
+ * team's. `workableMinutes` leaves out the time the team spent on its other steps, so it is
+ * the time that was, or could have been, spent on this one.
+ */
 export interface StepTimeline {
   /** Items that reached the step in the period. */
   arrived: number[]
@@ -474,6 +503,12 @@ export interface SpawnResult {
   meanChildTime: number
 }
 
+/**
+ * One step, after the run. For a step done by a shared team, the figures about paid time
+ * (`rosteredMinutes`, `availableMinutes`, `absenceMinutes`, `offWorkMinutes`) are the whole
+ * team's, and `utilisation` is the part of the team's time that went to this step, so the
+ * steps of a team add up to the team's own `utilisation` in `NetworkResult.teams`.
+ */
 export interface StepResult {
   /** Items the step took in (first pass + rework), whole run. Not work held before it or diverted. */
   arrived: number
@@ -556,6 +591,11 @@ export interface StepResult {
   divertedCost: number
 }
 
+/** A shared team, over all its steps. The fields mean the same as in `StepResult`. */
+export type TeamResult = Pick<StepResult,
+  | 'utilisation' | 'utilisationOfRostered' | 'rosteredMinutes' | 'availableMinutes' | 'lateFinishMinutes'
+  | 'absenceMinutes' | 'offWorkMinutes' | 'overrunMinutes' | 'cutOffs' | 'waitingAtEnd' | 'inServiceAtEnd'>
+
 /** How the work open at time 0 fared. Present only when the model has starting inventory. */
 export interface StartingInventoryResult {
   /** Items open at time 0. */
@@ -635,6 +675,8 @@ export interface NetworkResult {
   /** Status contacts about open work. All zero when the model has no failure demand. */
   failureDemand: FailureDemandSummary
   steps: Record<string, StepResult>
+  /** Results by team id. Present only when the model has `teams`. */
+  teams?: Record<string, TeamResult>
   /**
    * For each step whose limit holds work: the items held at the end, by the source or step
    * they came from. Present only when the model has such a step.
@@ -700,6 +742,16 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
 
   if (model.sources.length === 0) issues.push({ path: 'sources', message: 'at least one source is required' })
   if (model.exits.length === 0) issues.push({ path: 'exits', message: 'at least one exit is required' })
+
+  // Team ids are a list of their own too: a team may share its id with a step.
+  const teamIds = new Set(model.teams?.map((t) => t.id))
+  model.teams?.forEach((t, i) => {
+    const p = `teams[${i}]`
+    if (!t.id) issues.push({ path: p, message: 'id must not be empty' })
+    else if (model.teams!.findIndex((x) => x.id === t.id) !== i) issues.push({ path: p, message: `duplicate team "${t.id}"` })
+    if (!model.steps.some((s) => s.team === t.id)) issues.push({ path: p, message: `team "${t.id}" does no step` })
+    checkStaffing(t, p, issues)
+  })
 
   // Work type ids are a list of their own: a type may share its id with a step.
   const typeIds = new Set(model.workTypes)
@@ -864,22 +916,14 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     if (s.unlimited === true) {
       if (s.servers !== undefined || s.shifts !== undefined) issues.push({ path: p, message: 'an unlimited step has no servers or shifts' })
       if (s.shrinkage !== undefined) issues.push({ path: `${p}.shrinkage`, message: 'does not apply to an unlimited step' })
-    } else if (s.servers !== undefined && s.shifts !== undefined) {
-      issues.push({ path: p, message: 'give either servers or shifts, not both' })
-    } else if (s.shifts !== undefined) {
-      issues.push(...validateShifts(s.shifts, `${p}.shifts`))
-    } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
-      issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
-    }
-    if (s.shiftEndCutoffMinutes !== undefined) {
-      const c = s.shiftEndCutoffMinutes
-      if (s.shifts === undefined) {
-        issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'only applies to steps with shifts' })
-      } else if (Number.isNaN(c) || c < 0) {
-        issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
+      checkCutoff(s, p, issues)
+    } else if (s.team === undefined) checkStaffing(s, p, issues)
+    if (s.team !== undefined) {
+      if (!teamIds.has(s.team)) issues.push({ path: `${p}.team`, message: `unknown team "${s.team}"` })
+      if (s.unlimited || s.servers !== undefined || s.shifts !== undefined || s.shrinkage !== undefined || s.shiftEndCutoffMinutes !== undefined) {
+        issues.push({ path: p, message: 'a step done by a team has no staffing, shift end or shrinkage of its own' })
       }
     }
-    if (s.shrinkage !== undefined) issues.push(...validateShrinkage(s.shrinkage, `${p}.shrinkage`))
     if (s.queueOrder !== undefined && !QUEUE_ORDERS.includes(s.queueOrder)) {
       issues.push({ path: `${p}.queueOrder`, message: `unknown queue order "${s.queueOrder}"` })
     }
@@ -957,24 +1001,45 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   return issues
 }
 
+/** Checks who works: a step's own workers, or a team. */
+function checkStaffing(s: Omit<TeamConfig, 'id'>, p: string, issues: ValidationIssue[]): void {
+  if (s.servers !== undefined && s.shifts !== undefined) {
+    issues.push({ path: p, message: 'give either servers or shifts, not both' })
+  } else if (s.shifts !== undefined) {
+    issues.push(...validateShifts(s.shifts, `${p}.shifts`))
+  } else if (!Number.isInteger(s.servers) || (s.servers as number) < 1) {
+    issues.push({ path: `${p}.servers`, message: 'servers must be a positive integer' })
+  }
+  checkCutoff(s, p, issues)
+  if (s.shrinkage !== undefined) issues.push(...validateShrinkage(s.shrinkage, `${p}.shrinkage`))
+}
+
+function checkCutoff(s: Pick<TeamConfig, 'shifts' | 'shiftEndCutoffMinutes'>, p: string, issues: ValidationIssue[]): void {
+  const c = s.shiftEndCutoffMinutes
+  if (c === undefined) return
+  if (s.shifts === undefined) issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'only applies to steps with shifts' })
+  else if (Number.isNaN(c) || c < 0) issues.push({ path: `${p}.shiftEndCutoffMinutes`, message: 'must be 0 or more (or Infinity)' })
+}
+
 /**
- * Non-blocking warnings: steps whose shrinkage is below
+ * Non-blocking warnings: steps and teams whose shrinkage is below
  * `LOW_SHRINKAGE_WARNING_PERCENT` (including none at all). The model still runs.
  */
 export function shrinkageWarnings(model: NetworkModel): ValidationIssue[] {
   const warnings: ValidationIssue[] = []
-  model.steps.forEach((s, i) => {
-    if (s.unlimited) return
+  const check = (s: StepConfig | TeamConfig, path: string): void => {
     const total = shrinkageTotals(effectiveShrinkage(model, s)).totalPercent
     if (total < LOW_SHRINKAGE_WARNING_PERCENT) {
       warnings.push({
-        path: `steps[${i}].shrinkage`,
+        path: `${path}.shrinkage`,
         message: total === 0
           ? `no shrinkage at "${s.id}": every rostered minute is assumed available for work`
           : `shrinkage at "${s.id}" is only ${total}% (below ${LOW_SHRINKAGE_WARNING_PERCENT}%)`,
       })
     }
-  })
+  }
+  model.steps.forEach((s, i) => { if (!s.unlimited && s.team === undefined) check(s, `steps[${i}]`) })
+  model.teams?.forEach((t, i) => check(t, `teams[${i}]`))
   return warnings
 }
 
@@ -1124,19 +1189,22 @@ class Fifo<T> {
     }
     return x
   }
+  peek(): T | undefined {
+    return this.items[this.head]
+  }
   forEach(visit: (x: T) => void): void {
     for (let i = this.head; i < this.items.length; i++) visit(this.items[i])
   }
 }
 
-/** Min-heap of items by creation time, then id (deterministic ties). */
+/** Whether `a` was created before `b`; then lowest id, so that ties are deterministic. */
+const isOlder = (a: WorkItem, b: WorkItem): boolean => a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id)
+
+/** Min-heap of items by creation time, then id. */
 class OldestWorkItemHeap {
   private heap: WorkItem[] = []
   get length(): number {
     return this.heap.length
-  }
-  private less(a: WorkItem, b: WorkItem): boolean {
-    return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id)
   }
   push(x: WorkItem): void {
     const h = this.heap
@@ -1144,7 +1212,7 @@ class OldestWorkItemHeap {
     let i = h.length - 1
     while (i > 0) {
       const p = (i - 1) >> 1
-      if (!this.less(h[i], h[p])) break
+      if (!isOlder(h[i], h[p])) break
       ;[h[i], h[p]] = [h[p], h[i]]
       i = p
     }
@@ -1161,14 +1229,17 @@ class OldestWorkItemHeap {
         const l = 2 * i + 1
         const r = l + 1
         let m = i
-        if (l < h.length && this.less(h[l], h[m])) m = l
-        if (r < h.length && this.less(h[r], h[m])) m = r
+        if (l < h.length && isOlder(h[l], h[m])) m = l
+        if (r < h.length && isOlder(h[r], h[m])) m = r
         if (m === i) break
         ;[h[i], h[m]] = [h[m], h[i]]
         i = m
       }
     }
     return top
+  }
+  peek(): WorkItem | undefined {
+    return this.heap[0]
   }
   forEach(visit: (x: WorkItem) => void): void {
     this.heap.forEach(visit)
@@ -1179,6 +1250,8 @@ interface WorkItemQueue {
   readonly length: number
   push(x: WorkItem): void
   shift(): WorkItem | undefined
+  /** What `shift` would return. */
+  peek(): WorkItem | undefined
   /** Visits everything waiting, in no particular order. */
   forEach(visit: (x: WorkItem) => void): void
 }
@@ -1305,14 +1378,14 @@ interface TypeState {
   steps: { arrived: number; completed: number; startingQueue: number; waitSum: number; waitCount: number; started: number; handle: number }[]
 }
 
-interface StepState {
-  cfg: StepConfig
-  /** Handle time and routes by work type position. */
-  behaviour: StepBehaviour[]
+/** The workers of one step, or of a team that several steps share. */
+interface Crew {
+  cfg: StepConfig | TeamConfig
+  unlimited: boolean
+  /** The steps they do, by position. */
+  steps: number[]
   /** Undefined for fixed 24/7 staffing. */
   roster: Roster | undefined
-  limit: LimitState | undefined
-  calendar: IntakeCalendar | undefined
   /** Workers on the roster right now (paid). */
   rostered: number
   /** Of which not absent. */
@@ -1324,6 +1397,25 @@ interface StepState {
   /** Undefined when the step has no shrinkage. */
   presence: PresenceTracker | undefined
   offWorkProbability: number
+  /** Workers with an item in hand, over all their steps. */
+  busy: number
+  busyArea: number
+  capacityArea: number
+  availableArea: number
+  lateFinishArea: number
+  absenceArea: number
+  offWorkArea: number
+  overrunArea: number
+}
+
+interface StepState {
+  cfg: StepConfig
+  crew: Crew
+  /** Handle time and routes by work type position. */
+  behaviour: StepBehaviour[]
+  limit: LimitState | undefined
+  calendar: IntakeCalendar | undefined
+  /** Items being worked on at this step. */
   busy: number
   /** All waiting work, or first-pass work only under `rework-first`. */
   firstPass: WorkItemQueue
@@ -1350,11 +1442,7 @@ interface StepState {
   waitSumRework: number
   waitCountRework: number
   busyArea: number
-  capacityArea: number
-  availableArea: number
   lateFinishArea: number
-  absenceArea: number
-  offWorkArea: number
   overrunArea: number
   numberArea: number
   completedAfterWarmup: number
@@ -1372,8 +1460,8 @@ type Ev =
   | { kind: 'arrival'; source: number }
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
-  | { kind: 'shift'; step: number }
-  | { kind: 'shrinkage'; step: number }
+  | { kind: 'shift'; crew: number }
+  | { kind: 'shrinkage'; crew: number }
   | { kind: 'intake'; step: number; last?: boolean }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'contact'; item: WorkItem }
@@ -1463,29 +1551,48 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const stepIndex = new Map(model.steps.map((s, i) => [s.id, i]))
   const typeIds = workTypesOf(model)
   const typeIndex = new Map(typeIds.map((t, i) => [t, i]))
-  const steps: StepState[] = model.steps.map((s) => {
-    const roster = s.shifts ? compileRoster(s.shifts, weekOffsetAtStart) : undefined
+  // In the order of the steps, so that steps without teams draw absences as they always did.
+  const crews: Crew[] = []
+  const crewOfTeam = new Map<string, Crew>()
+  const newCrew = (c: StepConfig | TeamConfig): Crew => {
+    const unlimited = 'unlimited' in c && c.unlimited === true
+    const roster = c.shifts ? compileRoster(c.shifts, weekOffsetAtStart) : undefined
+    const totals = shrinkageTotals(unlimited ? NO_SHRINKAGE : effectiveShrinkage(model, c))
+    const rostered = roster ? roster.capacityAt(0) : unlimited ? 0 : (c.servers as number)
+    const crew: Crew = {
+      cfg: c, unlimited, steps: [], roster, rostered, present: rostered, offWork: 0,
+      capacity: unlimited ? Infinity : rostered,
+      presence: totals.totalPercent > 0
+        ? new PresenceTracker(c, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
+        : undefined,
+      offWorkProbability: totals.offWorkProbability,
+      busy: 0, busyArea: 0, capacityArea: 0, availableArea: 0, lateFinishArea: 0, absenceArea: 0, offWorkArea: 0, overrunArea: 0,
+    }
+    crews.push(crew)
+    return crew
+  }
+  const crewOf = (s: StepConfig): Crew => {
+    if (s.team === undefined) return newCrew(s)
+    let crew = crewOfTeam.get(s.team)
+    if (crew === undefined) {
+      crew = newCrew(model.teams!.find((t) => t.id === s.team)!)
+      crewOfTeam.set(s.team, crew)
+    }
+    return crew
+  }
+  const steps: StepState[] = model.steps.map((s, i) => {
+    const crew = crewOf(s)
+    crew.steps.push(i)
     const newQueue = (): WorkItemQueue => (s.queueOrder === 'oldest-at-step' ? new Fifo<WorkItem>() : new OldestWorkItemHeap())
-    const totals = shrinkageTotals(s.unlimited ? NO_SHRINKAGE : effectiveShrinkage(model, s))
-    const presence = totals.totalPercent > 0
-      ? new PresenceTracker(s, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
-      : undefined
-    const rostered = roster ? roster.capacityAt(0) : s.unlimited ? 0 : (s.servers as number)
     return {
       cfg: s,
+      crew,
       behaviour: typeIds.map((t) => stepBehaviour(s, t)),
-      roster,
       limit: s.intakeLimit && {
         cfg: s.intakeLimit, period: -Infinity, used: 0, held: newQueue(),
         offered: 0, taken: 0, overLimit: 0, heldCount: 0, diverted: 0, heldTimeSum: 0, heldTimeCount: 0,
       },
-      calendar: s.intakeLimit && new IntakeCalendar(s.intakeLimit, roster, weekOffsetAtStart),
-      rostered,
-      present: rostered,
-      offWork: 0,
-      capacity: s.unlimited ? Infinity : rostered,
-      presence,
-      offWorkProbability: totals.offWorkProbability,
+      calendar: s.intakeLimit && new IntakeCalendar(s.intakeLimit, crew.roster, weekOffsetAtStart),
       busy: 0,
       firstPass: newQueue(),
       rework: newQueue(),
@@ -1508,11 +1615,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       waitSumRework: 0,
       waitCountRework: 0,
       busyArea: 0,
-      capacityArea: 0,
-      availableArea: 0,
       lateFinishArea: 0,
-      absenceArea: 0,
-      offWorkArea: 0,
       overrunArea: 0,
       numberArea: 0,
       completedAfterWarmup: 0,
@@ -1653,27 +1756,40 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       for (const s of steps) {
         s.busyAll += s.busy * dtAll
         // An unlimited step has exactly as many workers as it has items in hand.
-        const capacity = s.cfg.unlimited ? s.busy : s.capacity
-        s.capacityAll += (s.cfg.unlimited ? s.busy : s.rostered) * dtAll
+        const c = s.crew
+        const capacity = c.unlimited ? c.busy : c.capacity
+        s.capacityAll += (c.unlimited ? c.busy : c.rostered) * dtAll
         s.availableAll += capacity * dtAll
-        s.workableAll += Math.max(s.busy, capacity) * dtAll
+        s.workableAll += (Math.max(c.busy, capacity) - (c.busy - s.busy)) * dtAll
       }
     }
     const from = Math.max(lastT, warmup)
     const to = Math.max(t, warmup)
     if (to > from) {
       const dt = to - from
+      for (const c of crews) {
+        const rostered = c.unlimited ? c.busy : c.rostered
+        const capacity = c.unlimited ? c.busy : c.capacity
+        const onRoster = Math.min(c.busy, rostered)
+        const lateFinish = Math.max(0, onRoster - capacity)
+        c.busyArea += onRoster * dt
+        c.overrunArea += (c.busy - onRoster) * dt
+        c.capacityArea += rostered * dt
+        c.availableArea += capacity * dt
+        c.lateFinishArea += lateFinish * dt
+        c.absenceArea += (c.rostered - c.present) * dt
+        c.offWorkArea += c.offWork * dt
+        if (c.busy === 0) continue
+        // Which of a team's workers do overtime is not modelled, so its steps share it by the
+        // work in hand. A step with its own workers gets all of it.
+        for (const si of c.steps) {
+          const s = steps[si]
+          s.busyArea += ((s.busy * onRoster) / c.busy) * dt
+          s.overrunArea += ((s.busy * (c.busy - onRoster)) / c.busy) * dt
+          s.lateFinishArea += ((s.busy * lateFinish) / c.busy) * dt
+        }
+      }
       for (const s of steps) {
-        const rostered = s.cfg.unlimited ? s.busy : s.rostered
-        const capacity = s.cfg.unlimited ? s.busy : s.capacity
-        const onRoster = Math.min(s.busy, rostered)
-        s.busyArea += onRoster * dt
-        s.overrunArea += (s.busy - onRoster) * dt
-        s.capacityArea += rostered * dt
-        s.availableArea += capacity * dt
-        s.lateFinishArea += Math.max(0, onRoster - capacity) * dt
-        s.absenceArea += (s.rostered - s.present) * dt
-        s.offWorkArea += s.offWork * dt
         s.numberArea += (s.busy + s.firstPass.length + s.rework.length + s.resume.length) * dt
       }
     }
@@ -1683,6 +1799,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const startService = (si: number, item: WorkItem): void => {
     const s = steps[si]
     s.busy++
+    s.crew.busy++
     const resumed = item.remaining !== undefined
     // A status contact is not a work item, so it is left out of the work type's figures.
     const typeStep = item.contactFor ? undefined : types[item.type].steps[si]
@@ -1723,6 +1840,28 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     events.schedule(item.serviceEnd, { kind: 'departure', step: si, item, token: item.serviceToken })
   }
 
+  const isFree = (c: Crew): boolean => c.busy < c.capacity
+
+  /** The item `nextInQueue` would take from a step, stopped work aside. */
+  const peekQueue = (s: StepState): WorkItem | undefined => s.rework.peek() ?? s.firstPass.peek()
+
+  /** The step that a free worker goes to next; undefined when nothing is waiting. See `TeamConfig`. */
+  const nextStep = (c: Crew): number | undefined => {
+    if (c.steps.length === 1) return c.steps[0]
+    let best: number | undefined
+    let first: WorkItem | undefined
+    for (const si of c.steps) {
+      const stopped = steps[si].resume[0]
+      if (stopped && (first === undefined || stopped.enteredStepAt < first.enteredStepAt)) [best, first] = [si, stopped]
+    }
+    if (best !== undefined) return best
+    for (const si of c.steps) {
+      const item = peekQueue(steps[si])
+      if (item && (first === undefined || isOlder(item, first))) [best, first] = [si, item]
+    }
+    return best
+  }
+
   const nextInQueue = (s: StepState): WorkItem | undefined => {
     if (s.resume.length > 0) return s.resume.shift()
     if (s.cfg.queueOrder === 'rework-first') return s.rework.shift() ?? s.firstPass.shift()
@@ -1731,10 +1870,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   }
 
   /**
-   * Recomputes who is available at a step. Absence is drawn per shift; off-work time is
+   * Recomputes who is available. Absence is drawn per shift; off-work time is
    * redrawn only when `redrawOffWork` (at block and shift boundaries).
    */
-  const refreshCapacity = (s: StepState, redrawOffWork: boolean): void => {
+  const refreshCapacity = (s: Crew, redrawOffWork: boolean): void => {
     s.rostered = s.roster ? s.roster.capacityAt(now) : (s.cfg.servers as number)
     if (!s.presence) {
       s.present = s.rostered
@@ -1746,12 +1885,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     s.capacity = s.present - s.offWork
   }
 
-  const startWaitingWork = (si: number): void => {
-    const s = steps[si]
-    while (s.busy < s.capacity) {
-      const next = nextInQueue(s)
-      if (!next) break
-      startService(si, next)
+  const startWaitingWork = (c: Crew): void => {
+    while (isFree(c)) {
+      const si = nextStep(c)
+      const next = si === undefined ? undefined : nextInQueue(steps[si])
+      if (next === undefined) break
+      startService(si as number, next)
     }
   }
 
@@ -1797,7 +1936,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       s.arrived++
       types[item.type].steps[si].arrived++
       s.chaseArrived++
-      if (s.busy < s.capacity) startService(si, item)
+      if (isFree(s.crew)) startService(si, item)
       else s.firstPass.push(item)
     } else {
       chase.movedOnUnanswered++
@@ -1996,7 +2135,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (afterWait) s.arrivedAfterWait++
     s.arrived++
     types[item.type].steps[si].arrived++
-    if (s.busy < s.capacity) startService(si, item)
+    if (isFree(s.crew)) startService(si, item)
     else if (item.isRework && s.cfg.queueOrder === 'rework-first') s.rework.push(item)
     else s.firstPass.push(item)
   }
@@ -2018,7 +2157,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       id: -++fdNextId, type: about.type, createdAt: about.createdAt, enteredStepAt: now, isRework: false, reworkCount: 0,
       serviceToken: 0, serviceEnd: 0, serviceStart: 0, contactFor: about, from: about.from,
     }
-    if (s.busy < s.capacity) startService(fdStep, c)
+    if (isFree(s.crew)) startService(fdStep, c)
     else s.firstPass.push(c)
   }
 
@@ -2038,9 +2177,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   })
   // Shift changes draw no random numbers, so adding a roster never disturbs the arrival
   // and handle-time streams of an otherwise identical model.
-  steps.forEach((s, i) => {
-    const t = s.roster?.nextChangeAfter(0) ?? Infinity
-    if (t < Infinity) events.schedule(t, { kind: 'shift', step: i })
+  crews.forEach((c, i) => {
+    const t = c.roster?.nextChangeAfter(0) ?? Infinity
+    if (t < Infinity) events.schedule(t, { kind: 'shift', crew: i })
   })
   // Period boundaries draw no random numbers either, so asking for a timeline never
   // changes what happens in the run. Only boundaries before the end are events: the
@@ -2053,10 +2192,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   })
   // Shrinkage: initial absences and off-work, then a change event at every shift and
   // off-work block boundary.
-  steps.forEach((s, i) => {
-    if (!s.presence) return
-    refreshCapacity(s, true)
-    events.schedule(s.presence.nextChangeAfter(0), { kind: 'shrinkage', step: i })
+  crews.forEach((c, i) => {
+    if (!c.presence) return
+    refreshCapacity(c, true)
+    events.schedule(c.presence.nextChangeAfter(0), { kind: 'shrinkage', crew: i })
   })
 
   // Starting inventory. Ages and remaining waits come from their own random stream, so
@@ -2087,7 +2226,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
           const s = steps[si]
           s.startingQueue++
           types[type].steps[si].startingQueue++
-          if (s.busy < s.capacity) startService(si, item)
+          if (isFree(s.crew)) startService(si, item)
           else s.firstPass.push(item)
         }
       }
@@ -2119,12 +2258,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const s = steps[p.step]
       s.inService.delete(p.item.id)
       s.busy--
+      s.crew.busy--
       s.completed++
       if (now >= warmup) s.completedAfterWarmup++
-      if (s.busy < s.capacity) {
-        const next = nextInQueue(s)
-        if (next) startService(p.step, next)
-      }
+      startWaitingWork(s.crew)
       if (p.item.contactFor) {
         // A status contact ends here: it does not route on and is not an update.
         s.fdHandled++
@@ -2151,9 +2288,10 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     } else if (p.kind === 'cutoff') {
       const s = steps[p.step]
       // Only stop work if someone is still over the roster and this item is still in hand.
-      if (p.token === p.item.serviceToken && s.busy > s.capacity) {
+      if (p.token === p.item.serviceToken && s.crew.busy > s.crew.capacity) {
         s.inService.delete(p.item.id)
         s.busy--
+        s.crew.busy--
         s.cutOffs++
         p.item.remaining = p.item.serviceEnd - now
         p.item.enteredStepAt = now
@@ -2172,11 +2310,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       if (rate === fdPeakRate || fdRng.next() * fdPeakRate < rate) makeContact(p.item)
       scheduleCandidate(p.item)
     } else if (p.kind === 'shrinkage') {
-      const s = steps[p.step]
+      const c = crews[p.crew]
       // Workers going on a break or absent finish the item in hand; no cut-off applies.
-      refreshCapacity(s, true)
-      startWaitingWork(p.step)
-      events.schedule((s.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', step: p.step })
+      refreshCapacity(c, true)
+      startWaitingWork(c)
+      events.schedule((c.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', crew: p.crew })
     } else if (p.kind === 'intake') {
       if (!p.last) {
         // Go behind everything else due now, so that a timeline period ending at this moment
@@ -2192,28 +2330,28 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const next = ((timeline as NetworkTimeline).periodEnd.length + 1) * (bucket as number)
       if (next < cfg.duration) events.schedule(next, { kind: 'period' })
     } else {
-      const s = steps[p.step]
-      const roster = s.roster as Roster
-      refreshCapacity(s, false)
+      const c = crews[p.crew]
+      const roster = c.roster as Roster
+      refreshCapacity(c, false)
       // Workers going off shift: any item that cannot finish within the cut-off is
       // stopped at the cut-off. Which items the leavers hold is not modelled, so the
       // longest-held items (oldest start, then lowest id) are taken as theirs.
-      const over = s.busy - s.capacity
+      const over = c.busy - c.capacity
       if (over > 0) {
-        const cutoff = s.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
-        const held = [...s.inService.values()]
-          .sort((a, b) => a.serviceStart - b.serviceStart || a.id - b.id)
+        const cutoff = c.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
+        const held = c.steps.flatMap((step) => [...steps[step].inService.values()].map((item) => ({ step, item })))
+          .sort((a, b) => a.item.serviceStart - b.item.serviceStart || a.item.id - b.item.id)
           .slice(0, over)
-        for (const item of held) {
+        for (const { step, item } of held) {
           if (item.serviceEnd > now + cutoff) {
-            events.schedule(now + cutoff, { kind: 'cutoff', step: p.step, item, token: item.serviceToken })
+            events.schedule(now + cutoff, { kind: 'cutoff', step, item, token: item.serviceToken })
           }
         }
       }
       // Workers coming on shift pick up waiting work. Workers going off shift finish
       // their current item; no new work starts while busy >= capacity.
-      startWaitingWork(p.step)
-      events.schedule(roster.nextChangeAfter(now), { kind: 'shift', step: p.step })
+      startWaitingWork(c)
+      events.schedule(roster.nextChangeAfter(now), { kind: 'shift', crew: p.crew })
     }
   }
   advance(cfg.duration)
@@ -2225,6 +2363,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   let wip = 0
   for (const s of steps) {
     const waiting = s.firstPass.length + s.rework.length + s.resume.length
+    const { crew } = s
+    /** Time that could be worked: available, or finishing an item after being due off. */
+    const workable = crew.availableArea + crew.lateFinishArea
     wip += waiting + s.busy
     const firstPassCount = s.waitCount - s.waitCountRework
     stepResults[s.cfg.id] = {
@@ -2237,13 +2378,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
       meanWaitRework: s.waitCountRework ? s.waitSumRework / s.waitCountRework : NaN,
       meanWaitFirstPass: firstPassCount ? (s.waitSum - s.waitSumRework) / firstPassCount : NaN,
-      utilisation: s.availableArea + s.lateFinishArea > 0 ? s.busyArea / (s.availableArea + s.lateFinishArea) : 0,
-      utilisationOfRostered: s.capacityArea > 0 ? s.busyArea / s.capacityArea : 0,
-      rosteredMinutes: s.capacityArea,
-      availableMinutes: s.availableArea,
+      utilisation: workable > 0 ? s.busyArea / workable : 0,
+      utilisationOfRostered: crew.capacityArea > 0 ? s.busyArea / crew.capacityArea : 0,
+      rosteredMinutes: crew.capacityArea,
+      availableMinutes: crew.availableArea,
       lateFinishMinutes: s.lateFinishArea,
-      absenceMinutes: s.absenceArea,
-      offWorkMinutes: s.offWorkArea,
+      absenceMinutes: crew.absenceArea,
+      offWorkMinutes: crew.offWorkArea,
       overrunMinutes: s.overrunArea,
       cutOffs: s.cutOffs,
       chaseArrived: s.chaseArrived,
@@ -2263,6 +2404,24 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanHeldTime: s.limit?.heldTimeCount ? s.limit.heldTimeSum / s.limit.heldTimeCount : NaN,
       diverted: s.limit?.diverted ?? 0,
       divertedCost: (s.limit?.diverted ?? 0) * (s.cfg.intakeLimit?.costPerItem ?? 0),
+    }
+  }
+
+  const teamResult = (c: Crew): TeamResult => {
+    const own = c.steps.map((si) => steps[si])
+    const workable = c.availableArea + c.lateFinishArea
+    return {
+      utilisation: workable > 0 ? c.busyArea / workable : 0,
+      utilisationOfRostered: c.capacityArea > 0 ? c.busyArea / c.capacityArea : 0,
+      rosteredMinutes: c.capacityArea,
+      availableMinutes: c.availableArea,
+      lateFinishMinutes: c.lateFinishArea,
+      absenceMinutes: c.absenceArea,
+      offWorkMinutes: c.offWorkArea,
+      overrunMinutes: c.overrunArea,
+      cutOffs: own.reduce((n, s) => n + s.cutOffs, 0),
+      waitingAtEnd: own.reduce((n, s) => n + stepResults[s.cfg.id].waitingAtEnd, 0),
+      inServiceAtEnd: c.busy,
     }
   }
 
@@ -2334,6 +2493,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanContactsPerItem: exitedAfterWarmup ? contactsSumAfterWarmup / exitedAfterWarmup : 0,
     },
     steps: stepResults,
+    ...(model.teams !== undefined ? { teams: Object.fromEntries(model.teams.map((t) => [t.id, teamResult(crewOfTeam.get(t.id)!)])) } : {}),
     ...(Object.keys(heldFrom).length > 0 ? { heldFrom } : {}),
     ...(model.startingInventory !== undefined ? {
       startingInventory: {

@@ -121,6 +121,7 @@ export function validateStaffingSearch(model: NetworkModel, cfg: StaffingSearchC
     const t = cfg.targets[id]
     if (!step) { issues.push(`targets.${id}: unknown step`); continue }
     if (step.shifts) issues.push(`targets.${id}: rostered steps (shifts) cannot be sized yet; use a fixed headcount`)
+    if (step.team !== undefined) issues.push(`targets.${id}: a step done by a shared team cannot be sized on its own yet`)
     if (step.unlimited) issues.push(`targets.${id}: an unlimited step has no headcount to size`)
     if (!(t.maxMeanWait >= 0)) issues.push(`targets.${id}: maxMeanWait must be a number >= 0 (Infinity for none)`)
     if (t.maxUtilisation !== undefined && !(t.maxUtilisation > 0 && t.maxUtilisation <= 1)) {

@@ -231,6 +231,35 @@ describe('every building block on at once: exact invariants', () => {
     }
   })
 
+  it('steps that share a team: the invariants hold, also when the team is far too small', () => {
+    // Intake and triage share the intake shifts; handling and payment share one team (SIM-53).
+    const shared = (handlers: number): NetworkModel => {
+      const m = allOn()
+      m.teams = [{ id: 'front', shifts: FNOL_SHIFTS }, { id: 'back', servers: handlers }]
+      for (const s of m.steps) {
+        const team = { fnol: 'front', triage: 'front', handling: 'back', payment: 'back' }[s.id]
+        if (team === undefined) continue
+        delete s.servers
+        delete s.shifts
+        s.team = team
+      }
+      return m
+    }
+    for (const handlers of [100, 20]) {
+      for (let seed = 1; seed <= 4; seed++) {
+        const c = cfg(seed)
+        const m = shared(handlers)
+        const r = runNetwork(m, c)
+        expectInvariants(r, c)
+        for (const [id, t] of Object.entries(r.teams!)) {
+          const own = m.steps.filter((s) => s.team === id).map((s) => r.steps[s.id])
+          expect(sum(own.map((s) => s.utilisation))).toBeCloseTo(t.utilisation, 6)
+          expect(sum(own.map((s) => s.inServiceAtEnd))).toBe(t.inServiceAtEnd)
+        }
+      }
+    }
+  })
+
   it('a run that ends mid-week and mid-day keeps the books straight', () => {
     const c = { ...cfg(3), duration: 40 * DAY + 13 * 60 + 17 }
     expectInvariants(runNetwork(allOn(), c), c)

@@ -17,7 +17,7 @@
  *
  * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
  */
-import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline } from './network'
+import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline, type TeamResult } from './network'
 import { type Summary } from './replications'
 
 const DAY = 1440
@@ -205,6 +205,8 @@ export interface NetworkSummary {
   /** Items that left through any exit on each day, as a range across runs. */
   exitedByDay: Range[]
   steps: Record<string, StepSummary>
+  /** By team id. Present only when the model has teams. */
+  teams?: Record<string, { [K in keyof TeamResult]: Range }>
   /** Steps overloaded in at least one run, in model order. */
   stepsOverloadedInAnyRun: string[]
 }
@@ -237,6 +239,13 @@ export function rangeOf(values: number[]): Range {
     p50: quantile(sorted, 0.5),
     p90: quantile(sorted, 0.9),
   }
+}
+
+/** Every figure of a result, as a range across runs. */
+function rangesOf<T extends { [K in keyof T]: number }>(results: T[]): { [K in keyof T]: Range } {
+  const out = {} as { [K in keyof T]: Range }
+  for (const k of Object.keys(results[0]) as (keyof T)[]) out[k] = rangeOf(results.map((x) => x[k]))
+  return out
 }
 
 function rangesByIndex(series: number[][]): Range[] {
@@ -306,14 +315,11 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
   const steps: Record<string, StepSummary> = {}
   const stepsOverloadedInAnyRun: string[] = []
   for (const s of model.steps) {
-    const results = runs.map((r) => r.result.steps[s.id])
     const ov = runs.map((r) => r.overload[s.id])
-    const fields = {} as { [K in keyof StepResult]: Range }
-    for (const k of Object.keys(results[0]) as (keyof StepResult)[]) fields[k] = rangeOf(results.map((x) => x[k]))
     const runsOverloaded = ov.filter((o) => o.overloaded).length
     if (runsOverloaded > 0) stepsOverloadedInAnyRun.push(s.id)
     steps[s.id] = {
-      ...fields,
+      ...rangesOf<StepResult>(runs.map((r) => r.result.steps[s.id])),
       overload: {
         runsOverloaded,
         shareOverloaded: runsOverloaded / replications,
@@ -365,6 +371,9 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
     arrivedByDay: totalByDay((tl) => tl.arrivedBySource),
     exitedByDay: totalByDay((tl) => tl.exited),
     steps,
+    ...(model.teams !== undefined
+      ? { teams: Object.fromEntries(model.teams.map((t) => [t.id, rangesOf<TeamResult>(runs.map((r) => r.result.teams![t.id]))])) }
+      : {}),
     stepsOverloadedInAnyRun,
   }
 }
