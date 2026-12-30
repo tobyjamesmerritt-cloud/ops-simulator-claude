@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import v1Example from './fixtures/v1-reference-auto-pd.workflow.json'
 import example from '../examples/reference-auto-pd.project.json'
 import { emptyProject, currentWorkflow, withCurrentWorkflow, type Project } from '../src/project/project'
-import { parseProject, ProjectFileError, projectNotices, serializeProject } from '../src/project/project-file'
+import { isOlderFile, parseProject, ProjectFileError, projectNotices, serializeProject } from '../src/project/project-file'
 import { fromFileName, toFileName, type ProjectStorage, type StoredFile } from '../src/project/storage'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { useWorkflowStore } from '../src/store/workflowStore'
@@ -179,13 +179,20 @@ describe('storage (REQ-062)', () => {
   it('the project survives any storage that keeps text', async () => {
     const kept: StoredFile[] = []
     const memory: ProjectStorage = {
-      open: async () => kept[0] ?? null,
+      canSaveAgain: () => true,
+      open: async () => (kept[0] ? { file: kept[0], place: { label: 'memory' } } : null),
       save: async (f) => { kept[0] = f },
+      saveAs: async (f) => { kept[0] = f; return { label: 'memory' } },
     }
     expect(await memory.open()).toBeNull()
     const p = fullProject()
-    await memory.save({ name: p.name, text: serializeProject(p) })
-    expect(parseProject((await memory.open())!.text)).toEqual(p)
+    await memory.saveAs({ name: p.name, text: serializeProject(p) }, null)
+    expect(parseProject((await memory.open())!.file.text)).toEqual(p)
+  })
+
+  it('tells a file from an older version apart, so Save does not change its format unasked (SIM-127)', () => {
+    expect(isOlderFile(JSON.stringify(v1Example))).toBe(true)
+    expect(isOlderFile(serializeProject(fullProject()))).toBe(false)
   })
 
   it('makes file names every system accepts', () => {
