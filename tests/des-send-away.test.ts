@@ -265,6 +265,21 @@ describe('work types, results and checks', () => {
     expect(runReplications(m, { duration: 5 * DAY, replications: 10, baseSeed: 1 }).steps.work.overload.runsFallingBehind).toBe(10)
   })
 
+  it('judges a step only on work that arrived: starting work that leaves hides no shortage', () => {
+    const m = shop({ afterWait: constant(2000), routes: toOutside }, { service: constant(60) }, { startingInventory: [{ at: 'work', count: 1000 }] })
+    m.sources = [{ id: 'in', interarrival: constant(30), routes: [{ to: 'work', share: 100 }] }]
+    const s = runReplications(m, { duration: 5 * DAY, replications: 2, baseSeed: 1 }).steps.work
+    expect(s.leftAfterWait!.p50).toBeGreaterThan(900)
+    expect(s.overload.runsFallingBehind).toBe(2)
+    expect(s.overload.arrivedPerDay.p50).toBeGreaterThan(24)
+  })
+
+  it('a few items in the queue of a step that callers leave do not make it behind', () => {
+    const m = shop({ afterWait: exponential(60), routes: toOutside }, { service: constant(60) })
+    m.sources = [{ id: 'in', interarrival: constant(30), routes: [{ to: 'work', share: 100 }] }]
+    expect(runReplications(m, { duration: 20 * DAY, replications: 10, baseSeed: 1 }).steps.work.overload.runsFallingBehind).toBe(0)
+  })
+
   it('leaves the traffic rates as if the step took everything', () => {
     const inter = { in: 12 }
     const m = typed()
@@ -288,6 +303,13 @@ describe('work types, results and checks', () => {
     expect(paths({ afterWait: constant(5), routes: [{ to: 'done', share: 100, turnsInto: [{ type: 'x', share: 100 }] }] }).some((p) => p.includes('not available'))).toBe(true)
     expect(paths({ afterWait: constant(5), routes: toOutside }, { servers: undefined, unlimited: true })[0]).toContain('without a limit on workers')
     expect(paths({ afterWait: constant(5), routes: [{ to: 'work', share: 100 }] })[0]).toContain('straight back')
+    expect(paths({ openHours: [null], routes: toOutside })[0]).toContain('must be a list of windows')
+    // What only shows during a run stops it with a message, where it would otherwise never end.
+    const back = (wait: () => number): NetworkModel => shop({ openHours: office, routes: [{ to: 'work', share: 100, wait }] })
+    expect(() => runNetwork(back(() => 0), { duration: DAY, seed: 1 })).toThrow('must be more than 0')
+    const round = shop({ openHours: office, routes: toOutside })
+    round.steps[1] = { id: 'outside', unlimited: true, service: constant(0), routes: [{ to: 'work', share: 100 }] }
+    expect(() => runNetwork(round, { duration: DAY, seed: 1 })).toThrow('round and round')
     expect(() => runNetwork(shop({ afterWait: () => -1, routes: toOutside }, { service: constant(90) }), { duration: DAY, seed: 1 })).toThrow('afterWait must be 0 or more')
   })
 
@@ -303,5 +325,12 @@ describe('work types, results and checks', () => {
     expect(validateNetwork(m).map((i) => i.path)).toEqual(['steps[0].sendAway', 'steps[2].sendAway'])
     second.sendAway.routes[0].wait = constant(HOUR)
     expect(validateNetwork(m)).toEqual([])
+    // Two desks that cover for each other: one of them is always open.
+    delete second.sendAway.routes[0].wait
+    m.steps[0].sendAway!.openHours = [{ name: 'Day', start: '08:00', end: '20:00', days: WEEKDAYS }]
+    second.sendAway.openHours = [{ name: 'Night', start: '20:00', end: '08:00', days: WEEKDAYS }]
+    expect(validateNetwork(m)).toEqual([])
+    const r = runNetwork(m, { duration: WEEK - 1, seed: 1 })
+    expect(r.exited.done).toBe(r.arrived)
   })
 })

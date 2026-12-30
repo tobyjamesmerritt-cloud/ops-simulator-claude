@@ -69,7 +69,14 @@ function assertMultiple(multiple: number): void {
 const total = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
 
 /** What a step was left to do: work that gave up waiting took none of its people's time. */
-const keptWork = (st: StepTimeline): number => total(st.arrived) - total(st.leftAfterWait ?? [])
+const keptWork = (st: StepTimeline): number => total(st.arrived) - total(st.leftAfterWait ?? []) + total(st.leftFromStart ?? [])
+
+/**
+ * Where work gives up waiting, the queue stops growing by itself, and what is kept is what could be
+ * done plus the few still in the queue. Those few alone don't mean that the step is behind.
+ */
+const LEAVING_MARGIN = 0.05
+const marginOf = (steps: StepTimeline[]): number => (steps.some((st) => total(st.leftAfterWait ?? []) > 0) ? 1 + LEAVING_MARGIN : 1)
 
 /**
  * Work arriving at a step against the work it could do, from the first period in which
@@ -86,7 +93,7 @@ function workBalance(st: StepTimeline, periodEnd: number[]): Pick<StepOverload, 
   const canDo = handle > 0 ? (workable * started) / handle : NaN
   return {
     // With nobody there at all, there is no pace; work left waiting is behind.
-    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || arrived > canDo),
+    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || arrived > canDo * marginOf([st])),
     arrivedPerDay: arrived / days,
     canDoPerDay: canDo / days,
     minutesToClear: waiting === 0 ? 0 : canDo > 0 ? (waiting / canDo) * days * DAY : NaN,
@@ -140,7 +147,7 @@ function teamBalance(steps: StepTimeline[], all: StepTimeline[], periodEnd: numb
   const workable = total(all[0].workableMinutes.slice(first)) +
     all.slice(1).reduce((n, st) => n + total(st.busyMinutes.slice(first)), 0)
   return {
-    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || needed > workable),
+    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || needed > workable * marginOf(steps)),
     neededPerDay: needed / days,
     workablePerDay: workable / days,
     minutesToClear: waiting === 0 ? 0 : workable > 0 ? (waitingMinutes / workable) * days * DAY : NaN,
