@@ -8,6 +8,7 @@
  * (join). Open work can make failure demand: status contacts from outside parties.
  * Steps can share a team of workers, who take the next item from any of them (`TeamConfig`).
  * Work items can be of several types, each with its own times, waits and routes.
+ * A route can end the item that takes it and create a new one in its place (`Route.turnsInto`).
  * Every outside wait can say who it is waiting on, and results split each item's time into
  * touch time and waiting by party (`TimeSplit`).
  * A step can limit how much new work it takes in a day or week; work over the limit is
@@ -57,6 +58,16 @@ export interface Route {
    * Only on step routes.
    */
   spawn?: SpawnConfig
+  /**
+   * An item taking this route ends here, and a new item takes its place: the new one goes along
+   * the route, with its external wait and children, if any. Its type is drawn from these shares,
+   * which total exactly 100. It is new in every way (age, rework, limits on new work), but
+   * remembers when the first item of its chain was created (`WorkTypeResult.meanTimeFromStart`).
+   *
+   * One item ends for each one created, so open work and exits add up as if it were one item. If
+   * the item was a child, the new one is that child from then on. Only on step routes.
+   */
+  turnsInto?: WorkTypeShare[]
 }
 
 /**
@@ -393,8 +404,8 @@ export interface NetworkModel {
   ownParty?: string
   /**
    * Ids of the kinds of work, when they behave differently. Each source gives a new item
-   * its type (`SourceConfig.mix`), which it keeps until it exits; children take their
-   * parent's type. A type uses a step's shared values except where `StepConfig.byType` or
+   * its type (`SourceConfig.mix`), which it keeps until it exits or turns into a new item
+   * (`Route.turnsInto`); children take their parent's type. A type uses a step's shared values except where `StepConfig.byType` or
    * `Route.waitByType` says otherwise. All types share the step's queue and workers.
    * Default: all work is of one kind.
    */
@@ -713,6 +724,10 @@ export interface WorkTypeResult {
   placedAtStart: number
   /** Children started. A child has its parent's type. */
   spawned: number
+  /** Items created in place of one that ended, children included. Present only when a route has `turnsInto`. */
+  created?: number
+  /** Items that ended by turning into a new one, children included. Present only when a route has `turnsInto`. */
+  turnedInto?: number
   /** Items that left through each exit (children not included). */
   exited: Record<string, number>
   /** Children that reached each exit. */
@@ -721,8 +736,16 @@ export interface WorkTypeResult {
   workInProgressAtEnd: number
   /** Of which in an external wait. */
   waitingExternallyAtEnd: number
-  /** Mean end-to-end minutes for items created by sources, exits after warm-up; NaN if none. */
+  /**
+   * Mean minutes from an item's creation until it exits or turns into a new one, ends after
+   * warm-up; NaN if none. Work open at time 0, and what it turned into, is not included.
+   */
   meanTimeInNetwork: number
+  /**
+   * The same items, from the creation of the first item of their chain. Equal to
+   * `meanTimeInNetwork` for a type no other turns into. Present only when a route has `turnsInto`.
+   */
+  meanTimeFromStart?: number
   timeSplit: TimeSplit
   steps: Record<string, WorkTypeStepResult>
 }
@@ -770,6 +793,8 @@ export interface NetworkResult {
   /**
    * Mean end-to-end time (minutes) for items exiting after warm-up. Items created by
    * sources only: starting inventory is reported in `startingInventory`. Children are not included.
+   * An item created in place of another counts from its own creation, and the one that ended
+   * does not count here (see `WorkTypeResult`).
    */
   meanTimeInNetwork: number
   timeSplit: TimeSplit
@@ -974,6 +999,13 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         if (isSource) issues.push({ path: rp, message: 'a source route cannot spawn children' })
         else checkSpawn(r.spawn, `${rp}.spawn`)
       }
+      if (r.turnsInto !== undefined) {
+        const tp = `${rp}.turnsInto`
+        if (isSource) issues.push({ path: tp, message: 'a source route cannot turn work into other work; use the source\'s mix' })
+        if (r.waitByType !== undefined) issues.push({ path: tp, message: 'cannot be combined with waitByType; use wait' })
+        if (Array.isArray(r.turnsInto)) checkMix(r.turnsInto, tp)
+        else issues.push({ path: tp, message: 'must be a list of work type shares' })
+      }
       if (!(Number.isFinite(r.share) && r.share >= 0)) issues.push({ path: rp, message: `share must be >= 0 (got ${r.share})` })
       else total += r.share
     })
@@ -1112,27 +1144,29 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   // while nothing can.
   if (issues.length === 0) {
     const types = workTypesOf(model)
-    const visitedBy = types.map((type) => stepsVisited(model, type))
-    types.forEach((type, ti) => {
-      const routesAt = model.steps.map((s) => stepBehaviour(s, type).routes)
-      const canExit = new Set<string>()
-      let changed = true
-      while (changed) {
-        changed = false
-        model.steps.forEach((s, i) => {
-          if (canExit.has(s.id)) return
-          if (routesAt[i].some((r) => r.share > 0 && routeTargets(r).some((t) => exitIds.has(t) || canExit.has(t)))) {
-            canExit.add(s.id)
-            changed = true
-          }
-        })
-      }
-      model.steps.forEach((s, i) => {
-        if (canExit.has(s.id)) return
-        if (!visitedBy[ti].has(s.id) && visitedBy.some((v) => v.has(s.id))) return
-        issues.push({ path: `steps[${i}]`, message: `work ${type === undefined ? '' : `of type "${type}" `}at "${s.id}" can never reach an exit` })
-      })
-    })
+    const visited = stepsVisited(model)
+    const flow = types.map((type) => model.steps.map((s) => stepBehaviour(s, type).routes.filter((r) => r.share > 0)))
+    // By type: the steps from which that work, or what it turns into, can reach an exit.
+    const canExit = types.map(() => new Set<string>())
+    let changed = true
+    while (changed) {
+      changed = false
+      types.forEach((type, ti) => model.steps.forEach((s, i) => {
+        if (canExit[ti].has(s.id)) return
+        const leads = flow[ti][i].some((r) => typesAlong(r, type).some((t) => {
+          const after = canExit[types.indexOf(t)]
+          return routeTargets(r).some((to) => exitIds.has(to) || after.has(to))
+        }))
+        if (!leads) return
+        canExit[ti].add(s.id)
+        changed = true
+      }))
+    }
+    types.forEach((type, ti) => model.steps.forEach((s, i) => {
+      if (canExit[ti].has(s.id)) return
+      if (!visited[ti].has(s.id) && visited.some((v) => v.has(s.id))) return
+      issues.push({ path: `steps[${i}]`, message: `work ${type === undefined ? '' : `of type "${type}" `}at "${s.id}" can never reach an exit` })
+    }))
   }
   return issues
 }
@@ -1219,29 +1253,37 @@ function routeTargets(r: Route): string[] {
   return out
 }
 
-/** Steps that work of a type can get to, from the sources and starting inventory that make it. */
-function stepsVisited(model: NetworkModel, type: string | undefined): Set<string> {
+/** The types an item of `type` can have once it is on a route: its own, or those it turns into. */
+function typesAlong(r: Route, type: string | undefined): (string | undefined)[] {
+  return r.turnsInto === undefined ? [type] : r.turnsInto.filter((m) => m.share > 0).map((m) => m.type)
+}
+
+/** For each of the model's types: the steps that such work can get to, from where work comes in. */
+function stepsVisited(model: NetworkModel): Set<string>[] {
+  const types = workTypesOf(model)
   const byId = new Map(model.steps.map((s) => [s.id, s]))
-  const visited = new Set<string>()
-  const toVisit: string[] = []
+  const visited = types.map(() => new Set<string>())
+  const toVisit: { type: string | undefined; to: string }[] = []
   for (const src of model.sources) {
-    if (mixOf(model, src).some((m) => m.type === type && m.share > 0)) {
-      for (const r of src.routes) if (r.share > 0) toVisit.push(r.to)
+    for (const { type, share } of mixOf(model, src)) {
+      if (share > 0) for (const r of src.routes) if (r.share > 0) toVisit.push({ type, to: r.to })
     }
   }
   for (const inv of model.startingInventory ?? []) {
-    if (inv.count > 0 && (inv.type ?? model.workTypes?.[0]) === type) toVisit.push(inv.at)
+    if (inv.count > 0) toVisit.push({ type: inv.type ?? model.workTypes?.[0], to: inv.at })
   }
-  while (toVisit.length > 0) {
-    const step = byId.get(toVisit.pop() as string)
-    if (step === undefined || visited.has(step.id)) continue
-    visited.add(step.id)
+  for (let next = toVisit.pop(); next !== undefined; next = toVisit.pop()) {
+    const { type, to } = next
+    const step = byId.get(to)
+    const seen = visited[types.indexOf(type)]
+    if (step === undefined || seen.has(to)) continue
+    seen.add(to)
     const divertTo = divertTarget(step)
-    if (divertTo !== undefined) toVisit.push(divertTo)
+    if (divertTo !== undefined) toVisit.push({ type, to: divertTo })
     for (const r of stepBehaviour(step, type).routes) {
       if (!(r.share > 0)) continue
-      toVisit.push(...routeTargets(r))
-      for (const c of r.spawn?.children ?? []) if (meanChildCount(c) > 0) toVisit.push(c.to)
+      const targets = [...routeTargets(r), ...(r.spawn?.children ?? []).filter((c) => meanChildCount(c) > 0).map((c) => c.to)]
+      for (const after of typesAlong(r, type)) for (const target of targets) toVisit.push({ type: after, to: target })
     }
   }
   return visited
@@ -1422,6 +1464,8 @@ interface WorkItem {
   /** Position in the model's work types; 0 when it has none. */
   type: number
   createdAt: number
+  /** When the first item of its chain was created, if this one took the place of another. */
+  chainFrom?: number
   /** Time the item joined its current step's queue. */
   enteredStepAt: number
   /** Whether the current visit came via a rework route. */
@@ -1530,6 +1574,8 @@ interface TypeState {
   arrived: number
   placed: number
   spawned: number
+  created: number
+  turnedInto: number
   exited: Record<string, number>
   childrenExited: Record<string, number>
   waitingExternally: number
@@ -1537,7 +1583,9 @@ interface TypeState {
   /** Held before a full step. */
   held: number
   timeInNetworkSum: number
-  exitedAfterWarmup: number
+  timeFromStartSum: number
+  /** Items that turned into another included. */
+  endedAfterWarmup: number
   /** Minutes of those items, by position in the run's time buckets. */
   spent: number[]
   /** By step position. */
@@ -1691,49 +1739,52 @@ export function trafficRates(model: NetworkModel, meanInterarrival: Record<strin
 /** `trafficRates` for each work type apart: one entry per type, or one without a `type` when the model has none. */
 export function trafficRatesByType(model: NetworkModel, meanInterarrival: Record<string, number>): { type?: string; rates: Record<string, number> }[] {
   assertValid(model)
-  return workTypesOf(model).map((type) => ({ ...(type === undefined ? {} : { type }), rates: ratesOfType(model, meanInterarrival, type) }))
-}
-
-function ratesOfType(model: NetworkModel, meanInterarrival: Record<string, number>, type: string | undefined): Record<string, number> {
-  const external: Record<string, number> = {}
-  for (const s of model.steps) external[s.id] = 0
-  for (const src of model.sources) {
-    const m = meanInterarrival[src.id]
-    if (!(m > 0)) throw new Error(`trafficRates: mean interarrival for "${src.id}" must be > 0`)
-    const share = mixOf(model, src).find((x) => x.type === type)?.share ?? 0
-    for (const r of src.routes) external[r.to] += ((r.share / 100) / m) * (share / 100)
-  }
-  const steps = model.steps.map((s) => ({ id: s.id, routes: stepBehaviour(s, type).routes }))
-  // `rates` holds normal visits only. Chase contacts are added at the end: they do not
-  // follow the chasing step's routes, the item goes back to waiting instead.
-  const withChaseContacts = (normal: Record<string, number>): Record<string, number> => {
-    const out = { ...normal }
-    for (const s of steps) {
-      for (const r of s.routes) {
-        if (r.chase) out[r.chase.by] += normal[s.id] * (r.share / 100) * chaseLoopOdds(r.chase).contacts
-      }
+  const types = workTypesOf(model)
+  const ids = model.steps.map((s) => s.id)
+  const external = types.map((type) => {
+    const into: Record<string, number> = Object.fromEntries(ids.map((id) => [id, 0]))
+    for (const src of model.sources) {
+      const m = meanInterarrival[src.id]
+      if (!(m > 0)) throw new Error(`trafficRates: mean interarrival for "${src.id}" must be > 0`)
+      const share = mixOf(model, src).find((x) => x.type === type)?.share ?? 0
+      for (const r of src.routes) into[r.to] += ((r.share / 100) / m) * (share / 100)
     }
-    return out
-  }
-  let rates = { ...external }
-  for (let iter = 0; iter < 100_000; iter++) {
-    const next: Record<string, number> = { ...external }
-    for (const s of steps) {
-      for (const r of s.routes) {
-        const flow = rates[s.id] * (r.share / 100)
-        for (const c of r.spawn?.children ?? []) if (c.to in next) next[c.to] += flow * meanChildCount(c)
+    return into
+  })
+  // Every way work moves on: this fraction of the visits by a type to a step become visits by
+  // `toType` to `to`.
+  const moves: { type: number; step: string; toType: number; to: string; perVisit: number }[] = []
+  /** Chase contacts are apart: the item goes back to waiting, it does not follow the chasing step's routes. */
+  const contacts: typeof moves = []
+  types.forEach((own, type) => model.steps.forEach((s) => {
+    for (const r of stepBehaviour(s, own).routes) {
+      const along = r.turnsInto?.map((m) => ({ toType: types.indexOf(m.type), part: m.share / 100 })) ?? [{ toType: type, part: 1 }]
+      for (const { toType, part } of along) {
+        const on = (list: typeof moves, to: string, perVisit: number): void => {
+          if (ids.includes(to) && perVisit > 0) list.push({ type, step: s.id, toType, to, perVisit: (r.share / 100) * part * perVisit })
+        }
+        for (const c of r.spawn?.children ?? []) on(moves, c.to, meanChildCount(c))
         if (r.chase === undefined) {
-          if (r.to in next) next[r.to] += flow
+          on(moves, r.to, 1)
           continue
         }
-        const { unanswered } = chaseLoopOdds(r.chase)
-        if (r.to in next) next[r.to] += flow * (1 - unanswered)
-        if (r.chase.giveUpTo in next) next[r.chase.giveUpTo] += flow * unanswered
+        const odds = chaseLoopOdds(r.chase)
+        on(moves, r.to, 1 - odds.unanswered)
+        on(moves, r.chase.giveUpTo, odds.unanswered)
+        on(contacts, r.chase.by, odds.contacts)
       }
     }
-    const delta = Math.max(...steps.map((s) => Math.abs(next[s.id] - rates[s.id])))
+  }))
+  let rates = external
+  for (let iter = 0; iter < 100_000; iter++) {
+    const next = external.map((x) => ({ ...x }))
+    for (const m of moves) next[m.toType][m.to] += rates[m.type][m.step] * m.perVisit
+    const delta = Math.max(...next.flatMap((x, t) => ids.map((id) => Math.abs(x[id] - rates[t][id]))))
     rates = next
-    if (delta < 1e-14) return withChaseContacts(rates)
+    if (delta >= 1e-14) continue
+    const visits = rates.map((x) => ({ ...x }))
+    for (const c of contacts) visits[c.toType][c.to] += rates[c.type][c.step] * c.perVisit
+    return types.map((type, t) => ({ ...(type === undefined ? {} : { type }), rates: visits[t] }))
   }
   throw new Error('trafficRates: did not converge')
 }
@@ -1845,15 +1896,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   // Types come from their own random stream, so types that all behave alike leave the run
   // exactly as it is without types.
   const typeRng = createRng((cfg.seed ^ 0x7e9e5a1d) >>> 0)
-  const mixes = model.sources.map((src) => mixOf(model, src).map((m) => ({ index: typeIndex.get(m.type) as number, share: m.share })))
-  const drawType = (source: number): number => {
-    const mix = mixes[source]
-    return mix.length === 1 ? mix[0].index : pickByShare(mix, typeRng).index
-  }
+  const indexed = (mix: { type: string | undefined; share: number }[]): { index: number; share: number }[] =>
+    mix.map((m) => ({ index: typeIndex.get(m.type) as number, share: m.share }))
+  const mixes = model.sources.map((src) => indexed(mixOf(model, src)))
+  const pickType = (mix: { index: number; share: number }[]): number => (mix.length === 1 ? mix[0].index : pickByShare(mix, typeRng).index)
   const noExits = (): Record<string, number> => Object.fromEntries(model.exits.map((e) => [e, 0]))
   const types: TypeState[] = typeIds.map(() => ({
-    arrived: 0, placed: 0, spawned: 0, exited: noExits(), childrenExited: noExits(),
-    waitingExternally: 0, waitingForChildren: 0, held: 0, timeInNetworkSum: 0, exitedAfterWarmup: 0, spent: [],
+    arrived: 0, placed: 0, spawned: 0, created: 0, turnedInto: 0, exited: noExits(), childrenExited: noExits(),
+    waitingExternally: 0, waitingForChildren: 0, held: 0, timeInNetworkSum: 0, timeFromStartSum: 0, endedAfterWarmup: 0, spent: [],
     steps: steps.map(() => ({ arrived: 0, completed: 0, startingQueue: 0, waitSum: 0, waitCount: 0, started: 0, handle: 0 })),
   }))
 
@@ -1871,6 +1921,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const start = { placed: 0, exited: 0, exitedAfterWarmup: 0, timeToExitSum: 0, timeInNetworkSum: 0 }
   const arrivedBySource = model.sources.map(() => 0)
   // Spawn and join.
+  const hasTurnsInto = steps.some((s) => s.behaviour.some((b) => b.routes.some((r) => r.turnsInto !== undefined)))
   const hasSpawn = steps.some((s) => s.behaviour.some((b) => b.routes.some((r) => r.spawn !== undefined)))
   let spawned = 0
   let childrenExitedTotal = 0
@@ -2219,7 +2270,35 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
 
-  const send = (item: WorkItem, route: Route): void => {
+  /** Counts an item that ended, after warm-up, in the times of its type. */
+  const countTime = (item: WorkItem): void => {
+    const type = types[item.type]
+    type.timeInNetworkSum += now - item.createdAt
+    type.timeFromStartSum += now - (item.chainFrom ?? item.createdAt)
+    type.endedAfterWarmup++
+    if (item.spent) addSpent(type.spent, item.spent)
+  }
+
+  /** Ends an item and creates the one that takes its place. */
+  const turnInto = (item: WorkItem, mix: { index: number; share: number }[]): WorkItem => {
+    item.closed = true
+    types[item.type].turnedInto++
+    if (item.parent === undefined && !item.starting && now >= warmup) countTime(item)
+    const type = pickType(mix)
+    types[type].created++
+    const next: WorkItem = {
+      id: nextId++, type, createdAt: now, chainFrom: item.chainFrom ?? item.createdAt, enteredStepAt: now, isRework: false, reworkCount: 0,
+      serviceToken: 0, serviceEnd: 0, serviceStart: 0, lastUpdate: now, from: item.from,
+      ...(item.starting && { starting: true }),
+      // A child's time becomes its parent's, so it carries on from the child it replaces.
+      ...(item.parent ? { parent: item.parent, parentJoin: item.parentJoin, spent: item.spent, chargedTo: item.chargedTo } : { contacts: 0 }),
+    }
+    if (fd && !item.parent) scheduleCandidate(next)
+    return next
+  }
+
+  const send = (arriving: WorkItem, route: Route): void => {
+    const item = route.turnsInto === undefined ? arriving : turnInto(arriving, indexed(route.turnsInto))
     if (route.spawn !== undefined) spawnChildren(item, route, route.spawn)
     else proceed(item, route)
   }
@@ -2339,20 +2418,16 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         if (now >= warmup) {
           start.exitedAfterWarmup++
           start.timeToExitSum += now
-          start.timeInNetworkSum += now - item.createdAt
+          start.timeInNetworkSum += now - (item.chainFrom ?? item.createdAt)
         }
       } else if (now >= warmup) {
         timeInNetworkSum += now - item.createdAt
         reworkSum += item.reworkCount
         contactsSumAfterWarmup += item.contacts ?? 0
         exitedAfterWarmup++
-        type.timeInNetworkSum += now - item.createdAt
-        type.exitedAfterWarmup++
         // Work sent straight to an exit spent no time on anything.
-        if (item.spent) {
-          addSpent(spentSum, item.spent)
-          addSpent(type.spent, item.spent)
-        }
+        if (item.spent) addSpent(spentSum, item.spent)
+        countTime(item)
       }
       return
     }
@@ -2360,7 +2435,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     type.childrenExited[exit]++
     childrenExitedTotal++
     if (now >= warmup) {
-      childTimeSum += now - item.createdAt
+      childTimeSum += now - (item.chainFrom ?? item.createdAt)
       childTimeCount++
     }
     // Only the join this child was started for counts; the parent may have moved on.
@@ -2372,6 +2447,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (++join.done >= join.needed) {
       parent.join = undefined
       // This child was started when the parent began to wait, so its time is the parent's wait.
+      // The time of the items it took the place of is part of it.
       if (item.spent) addSpent((parent.spent ??= []), item.spent)
       parent.chargedTo = now
       waitingForChildren--
@@ -2582,7 +2658,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
-      const type = drawType(p.source)
+      const type = pickType(mixes[p.source])
       types[type].arrived++
       const item: WorkItem = {
         id: nextId++, type, createdAt: now, enteredStepAt: now, isRework: false, reworkCount: 0, serviceToken: 0, serviceEnd: 0,
@@ -2808,12 +2884,14 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       arrived: t.arrived,
       placedAtStart: t.placed,
       spawned: t.spawned,
+      ...(hasTurnsInto && { created: t.created, turnedInto: t.turnedInto }),
       exited: t.exited,
       childrenExited: t.childrenExited,
       workInProgressAtEnd: left[ti].reduce((n, x) => n + x.waiting + x.inService, 0) + t.waitingExternally + t.waitingForChildren + t.held,
       waitingExternallyAtEnd: t.waitingExternally,
-      meanTimeInNetwork: t.exitedAfterWarmup ? t.timeInNetworkSum / t.exitedAfterWarmup : NaN,
-      timeSplit: timeSplit(t.spent, t.exitedAfterWarmup),
+      meanTimeInNetwork: t.endedAfterWarmup ? t.timeInNetworkSum / t.endedAfterWarmup : NaN,
+      ...(hasTurnsInto && { meanTimeFromStart: t.endedAfterWarmup ? t.timeFromStartSum / t.endedAfterWarmup : NaN }),
+      timeSplit: timeSplit(t.spent, t.endedAfterWarmup),
       steps: Object.fromEntries(t.steps.map((x, si) => [steps[si].cfg.id, {
         arrived: x.arrived,
         completed: x.completed,

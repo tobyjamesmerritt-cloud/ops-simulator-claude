@@ -33,6 +33,7 @@ inside the tolerance (worst case 39% of it).
 | Calendar edge cases | Overnight shifts across midnight and the week boundary; weekend with no staff; start on a Saturday; 24/7 roster equals fixed staffing; three 8-hour shifts match M/M/c | `des-calendar.test.ts` |
 | Work types (SIM-52) | Two types on one step against M/G/1 for the mixed handle times; types with their own routes against Jackson theory | `des-validation-work-types.test.ts` |
 | Work types change nothing until they differ | One type, or several that all use the shared values, give results identical to none; conservation per type at every step | `des-work-types.test.ts` |
+| Work that turns into other work (SIM-136) | Items that end and create a new one, against Jackson theory; one ends for each one created, by type, with every building block on; identical to one item when the new type behaves like the old | `des-turns-into.test.ts` |
 | Shared teams (SIM-53, SIM-38) | Two steps that share a team, against M/M/c for the pooled work, against M/G/1 for mixed handle times, and with one step first against Cobham's formula for priorities | `des-validation-teams.test.ts` |
 | A split team (SIM-118) | A constant split, against M/M/c for each side, and identical to two teams of those sizes | `des-validation-teams.test.ts`, `des-team-split.test.ts` |
 | A team that does one step changes nothing | Results identical to that step with its own workers, with shifts, cut-off, shrinkage and every other building block on | `des-teams.test.ts` |
