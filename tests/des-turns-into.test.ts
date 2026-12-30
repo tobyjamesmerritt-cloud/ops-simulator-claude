@@ -158,6 +158,37 @@ describe('turning into a new item: details', () => {
     expect(r.failureDemand.contacts).toBeLessThan(5.2 * r.arrived)
   })
 
+  it('rework and status contacts per item count from the start of the chain', () => {
+    const m = chain({}, 50)
+    const model: NetworkModel = {
+      ...m,
+      steps: [{ ...m.steps[0], routes: [m.steps[0].routes[0], { to: 'one', share: 50, rework: true, wait: constant(1000) }] }, m.steps[1]],
+      failureDemand: { perItemPerMinute: 0.001, handledBy: 'two', contact: constant(0.01) },
+    }
+    const r = runNetwork(model, { duration: 200_000, warmup: 20_000, seed: 3 })
+    // One round of 1,000 minutes on average before the item turns.
+    expect(Math.abs(r.meanReworkPerItem - 1)).toBeLessThan(0.05)
+    expect(Math.abs(r.failureDemand.meanContactsPerItem - 1)).toBeLessThan(0.05)
+  })
+
+  it('a child still open after its parent moved on and turned is an update for the new item', () => {
+    // The parent goes on after the quick child. Contacts start only after 60 minutes without an update.
+    const open = (turns: boolean): NetworkModel => ({
+      workTypes: ['a', 'b'],
+      sources: [{ id: 'in', interarrival: constant(100_000), mix: [{ type: 'a', share: 100 }], routes: [{ to: 'open', share: 100 }] }],
+      steps: [
+        { id: 'open', servers: 1, service: constant(1), routes: [{ to: 'turn', share: 100, spawn: { join: 'any', children: [{ to: 'shut' }, { to: 'slow', wait: constant(50) }] } }] },
+        { id: 'turn', servers: 1, service: constant(1), routes: [{ to: 'late', share: 100, wait: constant(100), ...(turns && { turnsInto: [{ type: 'b', share: 100 }] }) }] },
+        { id: 'slow', servers: 1, service: constant(1), routes: [{ to: 'shut', share: 100 }] },
+        { id: 'late', servers: 1, service: constant(1), routes: [{ to: 'shut', share: 100 }] },
+      ],
+      exits: ['shut'],
+      defaultShrinkage: NO_SHRINKAGE,
+      failureDemand: { perItemPerMinute: 0.000_001, escalateAfterMinutes: 60, escalationFactor: 1_000_000, handledBy: 'open', contact: constant(0.001) },
+    })
+    for (const turns of [false, true]) expect(runNetwork(open(turns), { duration: 101_000, seed: 1 }).failureDemand.contacts, String(turns)).toBe(0)
+  })
+
   it('a new item is new to a limit on new work', () => {
     const m = chain({ to: 'one' }, 100)
     const model: NetworkModel = {
@@ -180,8 +211,9 @@ describe('turning into a new item: what is refused', () => {
     expect(messages(chain({ turnsInto: 'b' as never }))).toEqual(['steps[0].routes[0].turnsInto: must be a list of work type shares'])
   })
 
-  it('a wait by type on the same route, and a source that does it', () => {
+  it('rework, a wait by type on the same route, and a source that does it', () => {
     expect(messages(chain({ waitByType: { a: constant(1) } }))[0]).toMatch(/cannot be combined with waitByType/)
+    expect(messages(chain({ rework: true }))[0]).toMatch(/a rework route brings the same work back/)
     const m = chain()
     m.sources[0].routes = [{ to: 'one', share: 100, turnsInto: [{ type: 'b', share: 100 }] }]
     expect(messages(m)[0]).toMatch(/a source route cannot turn work into other work/)
@@ -222,6 +254,12 @@ describe('turning into a new item matches queueing theory', () => {
     expect(by[1].rates.two).toBeCloseTo(second / 2)
     expect(by[2].rates.two).toBeCloseTo(second / 2)
     expect(trafficRates(model, { in: 1 / 0.8 }).two).toBeCloseTo(second)
+  })
+
+  it('work that multiplies without end has no expected visits', () => {
+    const m = chain({}, 100)
+    m.steps[1].routes = [{ to: 'one', share: 50, spawn: { children: [{ to: 'one', count: 3 }] } }, { to: 'done', share: 50 }]
+    expect(() => trafficRates(m, { in: 10 })).toThrow(/did not converge/)
   })
 
   it('waits at both steps and time from the start (Jackson)', () => {

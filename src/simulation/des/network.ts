@@ -61,11 +61,12 @@ export interface Route {
   /**
    * An item taking this route ends here, and a new item takes its place: the new one goes along
    * the route, with its external wait and children, if any. Its type is drawn from these shares,
-   * which total exactly 100. It is new in every way (age, rework, limits on new work), but
-   * remembers when the first item of its chain was created (`WorkTypeResult.meanTimeFromStart`).
+   * which total exactly 100. It has an age of its own and is new to every limit on new work. It
+   * carries on the counts of rework and status contacts per item, and remembers when the first
+   * item of its chain was created (`WorkTypeResult.meanTimeFromStart`).
    *
    * One item ends for each one created, so open work and exits add up as if it were one item. If
-   * the item was a child, the new one is that child from then on. Only on step routes.
+   * the item was a child, the new one is that child from then on. Only on step routes that are not rework.
    */
   turnsInto?: WorkTypeShare[]
 }
@@ -715,7 +716,7 @@ export interface WorkTypeStepResult {
 
 /**
  * One work type's results, whole run unless stated. For every type:
- * arrived + placedAtStart + spawned = Σ exited + Σ childrenExited + workInProgressAtEnd.
+ * arrived + placedAtStart + spawned + created = Σ exited + Σ childrenExited + turnedInto + workInProgressAtEnd.
  */
 export interface WorkTypeResult {
   /** Items created by sources. */
@@ -1003,6 +1004,7 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
         const tp = `${rp}.turnsInto`
         if (isSource) issues.push({ path: tp, message: 'a source route cannot turn work into other work; use the source\'s mix' })
         if (r.waitByType !== undefined) issues.push({ path: tp, message: 'cannot be combined with waitByType; use wait' })
+        if (r.rework) issues.push({ path: tp, message: 'a rework route brings the same work back; it cannot turn it into other work' })
         if (Array.isArray(r.turnsInto)) checkMix(r.turnsInto, tp)
         else issues.push({ path: tp, message: 'must be a list of work type shares' })
       }
@@ -1466,6 +1468,8 @@ interface WorkItem {
   createdAt: number
   /** When the first item of its chain was created, if this one took the place of another. */
   chainFrom?: number
+  /** The item that took the place of this one. */
+  becameItem?: WorkItem
   /** Time the item joined its current step's queue. */
   enteredStepAt: number
   /** Whether the current visit came via a rework route. */
@@ -1781,6 +1785,8 @@ export function trafficRatesByType(model: NetworkModel, meanInterarrival: Record
     for (const m of moves) next[m.toType][m.to] += rates[m.type][m.step] * m.perVisit
     const delta = Math.max(...next.flatMap((x, t) => ids.map((id) => Math.abs(x[id] - rates[t][id]))))
     rates = next
+    // Work that multiplies has no steady rate.
+    if (!Number.isFinite(delta)) break
     if (delta >= 1e-14) continue
     const visits = rates.map((x) => ({ ...x }))
     for (const c of contacts) visits[c.toType][c.to] += rates[c.type][c.step] * c.perVisit
@@ -2287,12 +2293,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const type = pickType(mix)
     types[type].created++
     const next: WorkItem = {
-      id: nextId++, type, createdAt: now, chainFrom: item.chainFrom ?? item.createdAt, enteredStepAt: now, isRework: false, reworkCount: 0,
+      id: nextId++, type, createdAt: now, chainFrom: item.chainFrom ?? item.createdAt, enteredStepAt: now, isRework: false, reworkCount: item.reworkCount,
       serviceToken: 0, serviceEnd: 0, serviceStart: 0, lastUpdate: now, from: item.from,
       ...(item.starting && { starting: true }),
       // A child's time becomes its parent's, so it carries on from the child it replaces.
-      ...(item.parent ? { parent: item.parent, parentJoin: item.parentJoin, spent: item.spent, chargedTo: item.chargedTo } : { contacts: 0 }),
+      ...(item.parent ? { parent: item.parent, parentJoin: item.parentJoin, spent: item.spent, chargedTo: item.chargedTo } : { contacts: item.contacts }),
     }
+    item.becameItem = next
     if (fd && !item.parent) scheduleCandidate(next)
     return next
   }
@@ -2687,7 +2694,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       types[p.item.type].steps[p.step].completed++
       // A finished touch (a chase contact included) is an update: it restarts the
       // failure-demand clock. Work on a child (e.g. an exposure) updates its parents too.
-      for (let it: WorkItem | undefined = p.item; it !== undefined; it = it.parent) it.lastUpdate = now
+      for (let it: WorkItem | undefined = p.item; it !== undefined; it = it.parent) {
+        // A child still open after its parent moved on may have an ended parent.
+        while (it.becameItem) it = it.becameItem
+        it.lastUpdate = now
+      }
       if (p.item.chaseContact) {
         // Chase contact made: the item goes back to waiting for the next round.
         const state = p.item.chase as { route: Route; round: number }
