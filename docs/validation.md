@@ -38,6 +38,8 @@ inside the tolerance (worst case 39% of it).
 | A split team (SIM-118) | A constant split, against M/M/c for each side, and identical to two teams of those sizes | `des-validation-teams.test.ts`, `des-team-split.test.ts` |
 | A team that does one step changes nothing | Results identical to that step with its own workers, with shifts, cut-off, shrinkage and every other building block on | `des-teams.test.ts` |
 | Waiting by party (SIM-56) | Touch time plus waiting by party adds up to the end-to-end time, with every building block on; M/M/1 wait next to an outside delay | `des-time-split.test.ts`, `des-combined-invariants.test.ts` |
+| Work that leaves a queue after waiting too long (SIM-137) | Random patience against Erlang A, no patience against Erlang B, for a step's own workers and for a shared team | `des-validation-send-away.test.ts` |
+| Work sent away outside opening hours (SIM-65) | Exact cases on the minute; the share outside the reference hours (7.6%) against the hand calculation; conservation per type and with every building block on | `des-send-away.test.ts`, `des-combined-invariants.test.ts` |
 | Shift end | Cut-off boundary, hand-on to the first free worker, no work lost | `des-shift-cutoff.test.ts` |
 
 ## Known gaps (next)
