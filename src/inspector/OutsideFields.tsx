@@ -1,6 +1,7 @@
 import { useWorkflowStore } from '../store/workflowStore'
 import type { CurveSpec } from '../simulation/des/curves'
 import Tip from '../tips/Tip'
+import { TIME_AWAY_CHOICES, TIME_AWAY_UNIT } from '../tips/time-away-tips'
 import { TIPS } from '../tips/tips'
 import type { ProcessorParams, WorkflowNode } from '../types'
 import { addParty, needsPercent, OWN_PARTY, ownTimeAway, partiesOf, partyName, removeParty, renameParty, usedBy, waitsOn } from '../utils/parties'
@@ -43,6 +44,8 @@ export default function OutsideFields({ node, setParams }: { node: WorkflowNode;
       <CurveEditor
         label="Time away"
         tip={TIPS.timeOutside}
+        choiceHelp={TIME_AWAY_CHOICES}
+        unitTip={TIME_AWAY_UNIT}
         unit="min"
         dayMinutes={DAY_AWAY}
         curve={curve}
@@ -84,7 +87,7 @@ export default function OutsideFields({ node, setParams }: { node: WorkflowNode;
                       label={`${name} that needs this (%)`} min={0} value={needsPercent(p, type.id)}
                       onChange={(v) => setParams(`${name} that needs this`, { needsByType: withNeed(p.needsByType, type.id, v) }, `needsByType ${type.id}`)}
                     />
-                    <CurveEditor label={`Time away for ${name}`} unit="min" dayMinutes={DAY_AWAY} curve={time ?? curve} onChange={setTime} />
+                    <CurveEditor label={`Time away for ${name}`} tip={TIPS.timeOutside} choiceHelp={TIME_AWAY_CHOICES} unitTip={TIME_AWAY_UNIT} unit="min" dayMinutes={DAY_AWAY} curve={time ?? curve} onChange={setTime} />
                   </div>
                 )}
               </div>
