@@ -107,14 +107,17 @@ export interface TeamOverload {
 /**
  * The work of some of a team's steps against the time of the whole team. A step can't be
  * judged alone: time that the team has left could go to any step, so several steps would each
- * count all of it. `steps` are the ones judged, and `all` is every step the team does.
+ * count all of it. `steps` are the ones judged, and `all` is every step the same people do.
+ * `whole` gives an average handle time when none of the judged steps started anything.
  */
-function teamBalance(steps: StepTimeline[], all: StepTimeline[], periodEnd: number[]): TeamOverload {
+function teamBalance(steps: StepTimeline[], all: StepTimeline[], periodEnd: number[], whole = steps): TeamOverload {
   const firsts = steps.map((st) => st.arrived.findIndex((n) => n > 0)).filter((i) => i >= 0)
   const first = firsts.length > 0 ? Math.min(...firsts) : 0
   const days = ((periodEnd[periodEnd.length - 1] ?? 0) - (first > 0 ? periodEnd[first - 1] : 0)) / DAY
-  const handleAll = steps.reduce((n, st) => n + total(st.handleMinutes), 0)
-  const startedAll = steps.reduce((n, st) => n + total(st.started), 0)
+  const startedHere = steps.some((st) => total(st.started) > 0)
+  const known = startedHere ? steps : whole
+  const handleAll = known.reduce((n, st) => n + total(st.handleMinutes), 0)
+  const startedAll = known.reduce((n, st) => n + total(st.started), 0)
   let arrived = 0
   let needed = 0
   let waiting = 0
@@ -151,13 +154,14 @@ function sidesOf(model: Staffed, team: TeamConfig): string[][] {
 
 /**
  * Each team in one run, over all its steps. A team with a split is behind when either side is,
- * because one side can't help the other; `sides` has the chosen steps first, then the rest.
+ * because one side can't help the other. Its time to clear is that of the slower side, and does
+ * not exist (NaN) when a side has work waiting and nobody to do it. `sides` has the chosen steps first, then the rest.
  */
 export function detectTeamOverload(timeline: NetworkTimeline, model: Staffed): Record<string, TeamOverload> {
   return Object.fromEntries((model.teams ?? []).map((t) => {
     const sides = sidesOf(model, t).map((ids) => {
       const all = ids.map((id) => timeline.steps[id])
-      return teamBalance(all, all, timeline.periodEnd)
+      return teamBalance(all, all, timeline.periodEnd, model.steps.filter((s) => s.team === t.id).map((s) => timeline.steps[s.id]))
     })
     if (sides.length === 1) return [t.id, sides[0]]
     return [t.id, {

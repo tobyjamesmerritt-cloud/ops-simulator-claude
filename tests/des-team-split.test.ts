@@ -96,6 +96,29 @@ describe('when the share changes', () => {
   })
 })
 
+describe('at the end of a shift', () => {
+  it('each side hands on only what is beyond its own people', () => {
+    // 4 people until 16:00 and then 2, always half and half. The items of side a are the longest held.
+    const m = model({
+      shifts: [{ name: 'Early', start: '08:00', end: '16:00', days: MON_TO_FRI, headcount: 2 }, { name: 'Late', start: '08:00', end: '24:00', days: MON_TO_FRI, headcount: 2 }],
+      split: { steps: ['a'], percent: always(50) },
+    }, [step('a', 100), step('b', 280)], [together('x', 'a', 930, 2), together('y', 'b', 940, 2)])
+    const r = runNetwork(m, { duration: 1000, seed: 1 })
+    expect([r.steps.a.cutOffs, r.steps.b.cutOffs]).toEqual([1, 1])
+    expect([r.steps.a.inServiceAtEnd, r.steps.b.inServiceAtEnd]).toEqual([1, 1])
+  })
+
+  it('uses the share that starts at that moment', () => {
+    // At 16:00 two people leave and everyone who stays goes to side a.
+    const m = model({
+      shifts: [{ name: 'Early', start: '08:00', end: '16:00', days: MON_TO_FRI, headcount: 2 }, { name: 'Late', start: '08:00', end: '24:00', days: MON_TO_FRI, headcount: 2 }],
+      split: { steps: ['a'], percent: between(16, 24, 100, 50) },
+    }, [step('a', 100), step('b', 280)], [together('x', 'a', 930, 2), together('y', 'b', 940, 2)])
+    const r = runNetwork(m, { duration: 1000, seed: 1 })
+    expect([r.steps.a.cutOffs, r.steps.b.cutOffs]).toEqual([0, 2])
+  })
+})
+
 describe('a busy team', () => {
   const steps: StepConfig[] = [
     step('calls', 0, { service: exponential(12), routes: [{ to: 'done', share: 90 }, { to: 'callback', share: 10 }] }), step('callback', 0, { service: exponential(8) }),
@@ -118,6 +141,19 @@ describe('a busy team', () => {
       expect(split.steps[id].completed).toBe(apart.steps[id].completed)
       split.timeline!.steps[id].workableMinutes.forEach((n, i) => expect(n).toBeCloseTo(apart.timeline!.steps[id].workableMinutes[i], 5))
     }
+  })
+
+  it('and so it does with waits outside, a limit on new work and work at the start', () => {
+    const more: StepConfig[] = steps.map((s) => (s.id === 'cases'
+      ? { ...s, routes: [{ to: 'done', share: 50 }, { to: 'cases', share: 30, wait: exponential(600) }, { to: 'fix', share: 20, rework: true }], intakeLimit: { count: 30, per: 'day', whenFull: 'hold' } } : s))
+    const start = { startingInventory: [{ at: 'cases', count: 12, age: constant(100) }, { at: 'calls', count: 3 }] }
+    const split = runNetwork({ ...model({ servers: 5, split: { steps: phones, percent: always(40) } }, more, sources), ...start }, cfg)
+    const apart = runNetwork({
+      ...model({}, more.map((s) => (phones.includes(s.id) ? { ...s, team: 'phones' } : s)), sources), teams: [{ id: 'team', servers: 3 }, { id: 'phones', servers: 2 }], ...start,
+    }, cfg)
+    expect(split.steps.cases.held).toBeGreaterThan(0)
+    expect(split.meanTimeInNetwork).toBeCloseTo(apart.meanTimeInNetwork, 6)
+    for (const { id } of steps) expect([split.steps[id].arrived, split.steps[id].completed]).toEqual([apart.steps[id].arrived, apart.steps[id].completed])
   })
 
   const team: Partial<TeamConfig> = {
@@ -157,6 +193,15 @@ describe('a busy team', () => {
     expect(chosen.people[0].mean).toBe(1)
     expect(chosen.waiting[0].mean).toBeGreaterThan(rest.waiting[0].mean)
   })
+
+  it('still says how much work there is when one side has nobody', () => {
+    const m = model({ servers: 4, split: { steps: phones, percent: always(10) } }, steps, sources)
+    const { overload } = runReplications(m, { duration: 2 * WEEK, replications: 3 }).teams!.team
+    expect([overload.runsFallingBehind, overload.neededPerDay.n, overload.sides![1].neededPerDay.n]).toEqual([3, 3, 3])
+    expect(overload.neededPerDay.mean).toBeGreaterThan(overload.sides![1].neededPerDay.mean)
+    // Nobody will ever clear the calls.
+    expect(overload.minutesToClear.n).toBe(0)
+  })
 })
 
 describe('checks before a run', () => {
@@ -171,6 +216,10 @@ describe('checks before a run', () => {
     expect(issues({ steps: ['a', 'b'], percent })).toEqual(['teams[0].split.steps: at least one step of the team must be left for the rest'])
     expect(issues({ steps: ['a', 'a'], percent })).toEqual(['teams[0].split.steps[1]: step "a" is listed twice'])
     expect(issues({ steps: ['c'], percent })).toEqual(['teams[0].split.steps[0]: "c" is not a step of this team'])
+  })
+
+  it('reports a split of the wrong shape', () => {
+    for (const bad of [null, {}, { steps: ['a'] }, 'half']) expect(issues(bad as unknown as TeamSplit)).toEqual(['teams[0].split: must be an object with steps and percent'])
   })
 
   it('refuses shares outside 0 to 100, a short week and uneven slots', () => {
