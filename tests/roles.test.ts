@@ -3,7 +3,7 @@
  * can start at different times, and take the oldest item unless some steps go first.
  */
 import { describe, it, expect } from 'vitest'
-import { joinNearest } from '../src/canvas/role-shape'
+import { joinNearest, neck, pad } from '../src/canvas/role-shape'
 import { toFlowElements } from '../src/canvas/flow-elements'
 import { turnIntoSubProcess } from '../src/canvas/sub-process-edit'
 import { addNode, connect, removeNodes, updateNode } from '../src/canvas/workflow-edit'
@@ -194,10 +194,21 @@ describe('the shape behind the steps', () => {
   it('joins every box once, to the nearest', () => {
     const box = (x: number) => ({ x, y: 0, width: 10, height: 10 })
     expect(joinNearest([])).toEqual([])
-    expect(joinNearest([box(0), box(200), box(100)])).toEqual([
-      [{ x: 5, y: 5 }, { x: 105, y: 5 }],
-      [{ x: 105, y: 5 }, { x: 205, y: 5 }],
-    ])
+    expect(joinNearest([box(0), box(200), box(100)])).toEqual([[box(0), box(100)], [box(100), box(200)]])
+  })
+
+  it('draws a pad that covers its whole box, and a neck that is thinner in the middle', () => {
+    const points = (d: string) => d.slice(1, -1).split('L').map((p) => p.split(' ').map(Number))
+    const box = { x: 0, y: 0, width: 180, height: 82 }
+    for (let i = 0; i < 6; i++) {
+      // No point of the outline is inside the box.
+      expect(points(pad(box, i)).filter(([x, y]) => x > 0 && x < 180 && y > 0 && y < 82)).toEqual([])
+    }
+    const line = points(neck(box, { ...box, x: 500 }))
+    const width = (at: number) => Math.abs(line[at][1] - line[line.length - 1 - at][1])
+    expect(width(12)).toBeCloseTo(60, 0)
+    expect(width(0)).toBeGreaterThan(100)
+    expect(neck(box, box)).toBe('')
   })
 
   it('puts the name of the role on its steps', () => {
