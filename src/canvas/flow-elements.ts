@@ -1,7 +1,7 @@
 /** Converts a saved workflow into React Flow nodes and edges, so an opened file is drawn. */
 import type { Edge, Node } from '@xyflow/react'
 import type { Workflow, WorkflowNode } from '../types'
-import { isOutside, overflowProblem, sendsOutside } from '../utils/new-work-limit'
+import { firstStepInside, isOutside, overflowProblem, paramsOf, sendsOutside } from '../utils/new-work-limit'
 import { partiesOf, partyName, waitsOn } from '../utils/parties'
 import { unreachedSteps } from '../utils/reach'
 import { roleName, roleOf } from '../utils/roles'
@@ -34,7 +34,7 @@ export function toFlowElements(workflow: Workflow, whole: Workflow = workflow): 
       label: n.label,
       params: n.params,
       ...(unreached.has(n.id) && { unreached: true }),
-      ...(n.inside ? { ways: waysOutOf(n), steps: stepsInside(n), times: subProcessTimes(workflow, n) } : n.type === 'processor' ? {
+      ...(n.inside ? { ways: waysOutOf(n), steps: stepsInside(n), times: subProcessTimes(workflow, n), limit: paramsOf(firstStepInside(n)).newWorkLimit, overflowProblem: overflowProblem(workflow, n.id) !== null } : n.type === 'processor' ? {
         splits: stepSplits(workflow, n.id),
         ...(role && { role: roleName(role) }),
         ...(isOutside(n) && { waitsOn: partyName(partiesOf(workflow), waitsOn(n)) }),
