@@ -7,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell, type TimeView } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type TimeView } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -64,6 +64,40 @@ function Days({ days }: { days: DaysView }) {
         </table>
       </div>
     </div>
+  )
+}
+
+/** Each role over all its steps: its people count once (SIM-53). */
+function Roles({ rows }: { rows: RoleRow[] }) {
+  return (
+    <table className="text-xs w-full">
+      <thead className="text-gray-400 text-left">
+        <tr>
+          <th className="font-normal pr-4">Role</th>
+          <th className="font-normal pr-4">Busy <Tip text={TIPS.busy} /></th>
+          <th className="font-normal pr-4">Work that comes in, a day</th>
+          <th className="font-normal pr-4">Time it has, a day <Tip text={TIPS.roleTime} /></th>
+          <th className="font-normal">Short of time <Tip text={TIPS.roleShort} /></th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} className="border-t border-gray-700 align-top">
+            <td className="pr-4 py-1 text-ink">
+              {r.label}: {r.people}
+              <div className="text-[11px] text-gray-400">{r.steps.join(' · ')}</div>
+            </td>
+            <td className="pr-4 py-1"><Cell c={r.utilisation} /></td>
+            <td className="pr-4 py-1"><Cell c={r.needed} /></td>
+            <td className="pr-4 py-1"><Cell c={r.available} /></td>
+            <td className={`py-1 ${OVERLOAD_COLOUR[r.overload.level]}`}>
+              {r.overload.text}
+              {r.overload.detail && <span className="text-gray-500 text-[11px] ml-1">({r.overload.detail})</span>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
 
@@ -211,6 +245,7 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
           </div>
           {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           {view.time && <TimeSplit time={view.time} />}
+          {view.roles.length > 0 && <Roles rows={view.roles} />}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>

@@ -79,7 +79,7 @@ export default function App() {
 
   const newWorkflow = (): void => {
     const current = useWorkflowStore.getState().workflow
-    const empty = current.nodes.length === 0 && !current.workTypes?.length && !current.stages && !current.lanes && !current.closedWithoutPayment
+    const empty = current.nodes.length === 0 && !current.workTypes?.length && !current.teams?.length && !current.stages && !current.lanes && !current.closedWithoutPayment
     if (!empty && !window.confirm('Start a new project? Anything not saved is lost.')) return
     resetRun()
     loadProject(emptyProject(current.settings), null)

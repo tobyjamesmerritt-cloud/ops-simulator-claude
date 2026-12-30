@@ -1,4 +1,5 @@
 /** Undo and redo (REQ-017, SIM-51): every edit can be stepped back and forward exactly. */
+import { addGroup, addRole, removeRole } from '../src/utils/roles'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   addNode, connect, describeItems, joinExits, moveNode, reconnect, removeConnections, removeNodes, splitStep, updateNode,
@@ -41,6 +42,9 @@ const EVERY_KIND: readonly [string, () => void][] = [
   ['rename a step', () => edit((w) => updateNode(w, 'step-1', { label: 'Review' }))],
   ['change a setting', () => edit((w) => updateNode(w, 'step-1', { params: { staffCount: 4 } }))],
   ['give a step its own hours', () => edit((w) => updateNode(w, 'step-1', { params: { workingHours: AROUND_THE_CLOCK } }))],
+  ['make a role', () => edit((w) => addRole(w, 'step-1').workflow)],
+  ['add a start time to it', () => edit((w) => addGroup(w, w.teams![0]))],
+  ['delete the role', () => edit((w) => removeRole(w, 'role-1'))],
   ['split the work', () => edit((w) => splitStep(w, 'step-1'))],
   ['connect a second exit', () => edit((w) => connected(w, 'step-1', 'nigo', 'end-1', 'claims'))],
   ['use one exit', () => edit((w) => joinExits(w, 'step-1'))],

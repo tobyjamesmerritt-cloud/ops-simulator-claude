@@ -46,12 +46,12 @@ export default function WorkingHoursEditor({ value, onChange }: {
         <label className="flex-1 min-w-0">
           <span className="block text-xs text-gray-400">Start</span>
           <input
-            type="time" className={inputClass} value={value.start} disabled={hours === 24}
+            type="time" className={`${inputClass} min-w-0`} value={value.start} disabled={hours === 24}
             onChange={(e) => { if (e.target.value) onChange(withDay(value, e.target.value, hours), 'start') }}
           />
         </label>
-        <label className="w-24">
-          <span className="block text-xs text-gray-400">Hours a day</span>
+        <label className="w-[4.25rem] shrink-0">
+          <span className="block whitespace-nowrap text-xs text-gray-400">Hours a day</span>
           <input
             type="number" className={inputClass} min={0} max={24} step="any"
             value={draft ?? +hours.toFixed(2)} onChange={(e) => typeHours(e.target.value)} onBlur={() => setDraft(null)}

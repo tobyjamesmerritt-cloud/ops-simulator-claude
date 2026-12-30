@@ -36,6 +36,9 @@ export function turnIntoSubProcess(workflow: Workflow, stepId: string): Workflow
   const closed = workflow.closedWithoutPayment
   return {
     ...workflow,
+    ...(workflow.teams && {
+      teams: workflow.teams.map((t) => (t.goesFirst ? { ...t, goesFirst: t.goesFirst.map((id) => (id === stepId ? inner.id : id)) } : t)),
+    }),
     ...(closed?.stepId === stepId && { closedWithoutPayment: { ...closed, stepId: inner.id } }),
     nodes: workflow.nodes.map((n) => (n.id === stepId
       ? {

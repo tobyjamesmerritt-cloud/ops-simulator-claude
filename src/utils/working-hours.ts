@@ -1,7 +1,7 @@
 /**
  * Working hours (SIM-112): one setting for every step, and a step can have its own.
  *
- * Saved in the same shape as a team's shift, so teams (SIM-53) can take over later.
+ * Saved in the same shape as a team's shift. A step with a role (SIM-53) works the hours of the role.
  * A project saved before this setting has none and uses the default.
  */
 import type { TeamShift } from '../project/project'

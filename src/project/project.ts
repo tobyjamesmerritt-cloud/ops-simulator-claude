@@ -18,16 +18,21 @@ export interface TeamShift {
   start: string
   /** "HH:MM", 00:00 to 24:00. */
   end: string
+  /** In a team: how many of its people work this shift. Missing means all of them. */
+  headcount?: number
 }
 
-/** People who do steps. A team is a headcount, never a list of names (REQ-012). */
+/** People who do steps, called a role on screen. A team is a headcount, never a list of names (REQ-012). */
 export interface Team {
   id: string
   name: string
+  /** Everyone. When the shifts have a headcount of their own, this is their total. */
   headcount: number
   shifts: TeamShift[]
   /** Paid time not available for work, as a percentage. */
   shrinkagePercent: number
+  /** Ids of steps whose work goes first, the most urgent first. Missing means the oldest item goes first. */
+  goesFirst?: string[]
 }
 
 /** A kind of work with its own share of volume, touches and touch time (REQ-038). */
@@ -127,13 +132,14 @@ export function emptyProject(settings: Workflow['settings']): Project {
   }
 }
 
-/** The part of the project that the map editor and the run use: the current state, the work types and the settings. */
+/** The part of the project that the map editor and the run use: the current state, the roles, the work types and the settings. */
 export function currentWorkflow(project: Project): Workflow {
   return {
     nodes: project.currentState.nodes,
     connections: project.currentState.connections,
     ...(project.currentState.stages && { stages: project.currentState.stages }),
     ...(project.currentState.lanes && { lanes: project.currentState.lanes }),
+    ...(project.teams.length > 0 && { teams: project.teams }),
     ...(project.workTypes.length > 0 && { workTypes: project.workTypes }),
     ...(project.closedWithoutPayment && { closedWithoutPayment: project.closedWithoutPayment }),
     ...(project.parties && { parties: project.parties }),
@@ -147,6 +153,7 @@ export function withCurrentWorkflow(project: Project, workflow: Workflow): Proje
   const { stages: _oldStages, lanes: _oldLanes, ...map } = project.currentState
   return {
     ...rest,
+    teams: workflow.teams ?? project.teams,
     workTypes: workflow.workTypes ?? project.workTypes,
     ...(workflow.closedWithoutPayment && { closedWithoutPayment: workflow.closedWithoutPayment }),
     ...(workflow.parties && { parties: workflow.parties }),

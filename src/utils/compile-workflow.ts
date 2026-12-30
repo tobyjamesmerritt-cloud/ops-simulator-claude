@@ -12,6 +12,8 @@
  *                without one, `meanHandleTime` minutes with the "flat"/"bell" shape.
  *                Finished work is split IGO / NIGO / escalate.
  *                NIGO back to a step is marked as rework.
+ *                A step with a role (SIM-53) shares the people, hours and shrinkage of that
+ *                role, which becomes an engine team.
  *                A limit on new work (SIM-117) becomes the engine's intake limit, for all
  *                its people together. An outside step has no limit on people.
  * - junction  -> removed; work entering a junction goes straight to its target.
@@ -25,16 +27,17 @@
  * setting the engine does not use yet is a warning. The canvas is claims-flavoured
  * (port names), so this lives outside src/simulation, which stays generic.
  */
-import type { Party } from '../project/project'
+import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Connection, NewWorkLimit, StepTime, WhenFull, Workflow, WorkflowNode } from '../types'
 import { parseClock } from '../simulation/des/calendar'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
-import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type WhenFull as EngineWhenFull } from '../simulation/des/network'
+import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
 import { flattenSubProcesses, mapHolding } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
+import { firstStart, goesFirst, groupPeople, peopleIn, roleIssues, roleName, rolesOf } from './roles'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, mixIssues, oneTouch, ownMix, timeIssues, typesWithMix, workTypeIssues, workTypeName, type EngineType } from './work-types'
@@ -93,10 +96,12 @@ export interface CompileResult {
   overloadMultiple: Record<string, number>
   /** Display label per source, step and exit id. */
   labels: Record<string, string>
-  /** Shrinkage percentage applied to every step (SIM-45). */
+  /** Shrinkage percentage applied to every step without a role (SIM-45). */
   shrinkagePercent: number
-  /** Hours each step works, by step id (SIM-112). */
-  workingHours: Record<string, WorkingHours>
+  /** Hours each step works, by step id (SIM-112). A role has a set for each start time. */
+  workingHours: Record<string, readonly WorkingHours[]>
+  /** The roles that do steps on this map. */
+  roles: Team[]
   /** Steps with a limit on new work, by step id (SIM-117). */
   limits: Record<string, StepLimit>
   /** Ids of the steps whose work is done by others. */
@@ -124,7 +129,8 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   const warnings: CompileIssue[] = [...subProcessWarnings]
   const overloadMultiple: Record<string, number> = {}
   const labels: Record<string, string> = {}
-  const workingHours: Record<string, WorkingHours> = {}
+  const workingHours: Record<string, readonly WorkingHours[]> = {}
+  const roles = new Map<string, { role: Team; ok: boolean }>()
   const limits: Record<string, StepLimit> = {}
   const outsideSteps: string[] = []
   const parties = partiesOf(workflow)
@@ -247,7 +253,19 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       const outside = isOutside(n)
       if (outside) outsideSteps.push(n.id)
       let ok = true
-      if (!outside && !(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
+      const teamId = outside ? undefined : (p?.teamId as string | undefined)
+      const role = teamId === undefined ? undefined : rolesOf(workflow).find((r) => r.id === teamId)
+      if (role && !roles.has(role.id)) {
+        // Said once, however many steps the role does.
+        const issues = roleIssues(role)
+        for (const message of issues) err(n.id, `Role "${roleName(role)}": ${message}`)
+        roles.set(role.id, { role, ok: issues.length === 0 })
+      }
+      if (teamId !== undefined && !roles.get(teamId)?.ok) {
+        if (!role) err(n.id, `Step "${name}": choose who's working this.`)
+        ok = false
+      }
+      if (!outside && teamId === undefined && !(staff !== undefined && Number.isInteger(staff) && staff >= 1)) {
         err(n.id, `Step "${name}": "People on the step" must be a whole number, 1 or more.`); ok = false
       }
       if (curve !== undefined) {
@@ -277,10 +295,10 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
         if (issues.length) ok = false
       }
 
-      const ownHours = p?.workingHours as WorkingHours | undefined
+      const ownHours = role ? undefined : (p?.workingHours as WorkingHours | undefined)
       const hours = ownHours ?? defaultHours
-      if (!outside) workingHours[n.id] = hours
-      const hoursIssue = outside ? null : workingHoursIssue(hours)
+      if (!outside) workingHours[n.id] = role ? role.shifts : [hours]
+      const hoursIssue = outside || role ? null : workingHoursIssue(hours)
       if (hoursIssue) {
         // The shared setting is reported once, below.
         if (ownHours) err(n.id, `Step "${name}": ${hoursIssue}`)
@@ -343,7 +361,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       const purple = lineFrom('overflow')
       let intakeLimit: IntakeLimit | undefined
       if (limit) {
-        const people = staff ?? NaN
+        const people = role ? peopleIn(role) : staff ?? NaN
         const issues = newWorkLimitIssues(limit, people)
         // Without a number of people there is no limit to check; that is reported above.
         for (const message of people >= 1 ? issues : []) err(n.id, `Step "${name}": ${message}`)
@@ -365,7 +383,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
             per: limit.per,
             whenFull: ENGINE_WHEN_FULL[limit.whenFull],
             // A shift that runs past midnight is one working day.
-            dayStart: isAroundTheClock(hours) ? 0 : parseClock(hours.start),
+            dayStart: role ? firstStart(role) : isAroundTheClock(hours) ? 0 : parseClock(hours.start),
             ...(divertTo !== undefined ? { divertTo, costPerItem: limit.costPerItem } : {}),
           }
         }
@@ -389,6 +407,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
           : dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
         const staffing = outside
           ? { unlimited: true, doneBy: { party: waitsOn(n), reason: String(p?.pendingReason ?? '').trim() || name } }
+          : role ? { team: role.id }
           : isAroundTheClock(hours)
           ? { servers: staff! }
           : { shifts: [{ name: 'Working hours', ...hours, headcount: staff! }] }
@@ -417,7 +436,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   if (!workflow.nodes.some((n) => n.type === 'input')) err('', 'Add an input, so that work arrives.')
   if (!workflow.nodes.some((n) => n.type === 'endpoint')) err('', 'Add an end point, so that work can finish.')
 
-  const usesDefaultHours = workflow.nodes.some((n) => n.type === 'processor' && !isOutside(n) && !(n.params as Params | undefined)?.workingHours)
+  const usesDefaultHours = workflow.nodes.some((n) => n.type === 'processor' && !isOutside(n) && !(n.params as Params | undefined)?.workingHours && (n.params as Params | undefined)?.teamId === undefined)
   const defaultHoursIssue = usesDefaultHours ? workingHoursIssue(defaultHours) : null
   if (defaultHoursIssue) err('', `Working hours for every step: ${defaultHoursIssue}`)
 
@@ -425,7 +444,9 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
   if (shrinkageIssue) err('', shrinkageIssue)
 
-  const parts = { sources, steps, exits, ownParty: OWN_PARTY, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
+  const used = [...roles.values()]
+  const teams = used.filter((r) => r.ok).map(({ role }) => engineTeam(role, goesFirst(workflow, role)))
+  const parts = { sources, steps, ...(teams.length > 0 ? { teams } : {}), exits, ownParty: OWN_PARTY, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
   const model: NetworkModel = shrinkageIssue
     ? parts
     : { ...parts, defaultShrinkage: shrinkageFromPercent(shrinkagePercent) }
@@ -439,24 +460,41 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
         err(id, `Step "${step}": its work can never finish. Follow its lines and make sure at least one route leads to an end point.`)
         continue
       }
-      const text = issue.message.replace(/"([^"]+)"/g, (_, x: string) => `"${labels[x] ?? x}"`)
+      const text = issue.message.replace(/"([^"]+)"/g, (_, x: string) => `"${labels[x] ?? (roles.has(x) ? roleName(roles.get(x)!.role) : x)}"`)
       err(id, text)
     }
   }
   if (errors.length === 0 && steps.length > 0) {
-    // One setting covers every step, so report a low or zero value once, not per step.
-    const [first] = shrinkageWarnings(model)
-    if (first) {
+    const low = shrinkageWarnings(model)
+    const warn = (of: string, percent: number): void => {
       warnings.push({
         id: '',
-        message: shrinkagePercent === 0
-          ? 'Shrinkage is 0%: every paid minute is assumed available for work, so staffing will look better than it is'
-          : `Shrinkage is only ${shrinkagePercent}%, which is low for most offices; staffing may look better than it is`,
+        message: percent === 0
+          ? `${of} is 0%: every paid minute is assumed available for work, so staffing will look better than it is`
+          : `${of} is only ${percent}%, which is low for most offices; staffing may look better than it is`,
       })
     }
+    // One setting covers every step without a role, so report it once, not per step.
+    if (low.some((w) => w.path.startsWith('steps['))) warn('Shrinkage', shrinkagePercent)
+    used.forEach(({ role }, i) => {
+      if (low.some((w) => w.path === `teams[${i}].shrinkage`)) warn(`Shrinkage of role "${roleName(role)}"`, role.shrinkagePercent)
+    })
   }
   if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, limits, outside: outsideSteps, parties }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, roles: used.map((r) => r.role), limits, outside: outsideSteps, parties }
+}
+
+/** A role as the engine's team. A single group around the clock has no roster, like a step's own people. */
+function engineTeam(role: Team, priority: string[]): TeamConfig {
+  const [first, ...rest] = role.shifts
+  return {
+    id: role.id,
+    ...(rest.length === 0 && isAroundTheClock(first)
+      ? { servers: groupPeople(role, first) }
+      : { shifts: role.shifts.map((g, i) => ({ name: `Start ${i + 1}`, days: g.days, start: g.start, end: g.end, headcount: groupPeople(role, g) })) }),
+    ...(priority.length > 0 && { priority }),
+    shrinkage: shrinkageFromPercent(role.shrinkagePercent),
+  }
 }
 
 /** The step or end point chosen for work closed without payment. No choice means the map's only one. */

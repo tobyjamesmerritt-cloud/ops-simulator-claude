@@ -22,12 +22,14 @@ future states (REQ-064). It is JSON text, saved as `<project name>.project.json`
 Every entry in a list has an `id` that is unique in that list. Names can repeat and change; ids do not.
 
 ## Teams
+Called roles on screen. A step names its team in `teamId`; a team can do many steps, and its people count once.
 | Field | Type | Meaning |
 |---|---|---|
 | `id`, `name` | text | |
-| `headcount` | number | People on the team. No person names are stored (REQ-012). |
+| `headcount` | number | Everyone on the team, each counted once. When the shifts have a `headcount`, it is their total. No person names are stored (REQ-012). |
 | `shrinkagePercent` | number | Paid time not available for work. |
-| `shifts` | list | When the team is on duty: `days` (`"mon"` to `"sun"`, the day the shift starts), `start` and `end` (`"HH:MM"`). An `end` before the `start` runs past midnight; `"24:00"` is the end of the day. |
+| `shifts` | list | When the team is on duty: `days` (`"mon"` to `"sun"`, the day the shift starts), `start` and `end` (`"HH:MM"`). An `end` before the `start` runs past midnight; `"24:00"` is the end of the day. Optional `headcount`: how many of the people work this shift, for groups that start at different times. Missing means all of them. |
+| `goesFirst` | list | Optional. Ids of steps whose work goes first, the most urgent first. Steps left out come after them. Missing means the oldest item goes first, whichever step it is at. A step the team does not do is ignored. |
 
 ## Work types
 | Field | Type | Meaning |
@@ -58,7 +60,7 @@ our vendor, vendor's supplier and outside organization. The id `"us"` is always 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
 | `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes` |
-| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `newWorkLimit` and `outside`, see below |
+| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `newWorkLimit` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 
@@ -94,8 +96,8 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 
 ## Settings
 `granularity` (`"minute"`, `"hour"` or `"day"`) and `runDuration` give the run length: 30 with `"day"` is
-30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step until steps use teams (10 when missing).
-`workingHours` (`days`, `start`, `end`, as in a team's shift) is when every step works, unless the step has its own
+30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step without a team (10 when missing).
+`workingHours` (`days`, `start`, `end`, as in a team's shift) is when every step works, unless the step has a team or hours of its own
 (8 hours from 09:00, Monday to Friday, when missing). For around the clock, use all seven days, `"00:00"` and `"24:00"`. `speed` is not used.
 
 ## Curves
@@ -117,8 +119,8 @@ for days of 8 hours. A run uses `mean` (in minutes) and `cv`, which the app work
 file where they disagree opens, but does not run until the times are entered again.
 
 ## What a run uses today
-A run uses `currentState`, `workTypes`, `closedWithoutPayment` and `settings`. Teams (SIM-53) and future states
-(SIM-81) have a place in the file but no screen yet. The app says so when it opens a file with teams.
+A run uses `currentState`, `workTypes`, `closedWithoutPayment`, `settings` and the `teams` that do steps. Future states
+(SIM-81) have a place in the file but no screen yet.
 
 ## Opening a file
 1. **Read.** Text that is not JSON, or JSON that is not a project, is refused.

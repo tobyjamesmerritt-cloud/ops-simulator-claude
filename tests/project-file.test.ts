@@ -116,6 +116,9 @@ describe('a bad file is refused and the message says why', () => {
     ['no name', (f) => { delete f.name }, /the project needs a name/],
     ['no teams list', (f) => { delete f.teams }, /teams must be a list/],
     ['a team with text for headcount', (f) => { f.teams[0].headcount = '5' }, /teams\[1\] needs headcount as a number/],
+    ['a shift with text for headcount', (f) => { f.teams[0].shifts[0].headcount = '5' }, /teams\[1\]\.shifts\[1\] needs headcount as a number/],
+    ['a team whose order is not a list', (f) => { f.teams[0].goesFirst = 'triage' }, /teams\[1\]\.goesFirst must be a list of step ids/],
+    ['a step done by an unknown team', (f) => { f.currentState.nodes[1].params.teamId = 'nobody' }, /is done by "nobody", which is not in the list of teams/],
     ['a shift on an unknown day', (f) => { f.teams[0].shifts[0].days = ['Monday'] }, /teams\[1\]\.shifts\[1\] needs days from mon/],
     ['a shift with a bad time', (f) => { f.teams[0].shifts[0].end = '25:00' }, /start and a different end/],
     ['two work types with one id', (f) => { f.workTypes[1].id = 'w1' }, /workTypes\[2\] repeats the id "w1"/],
@@ -158,16 +161,17 @@ describe('an unfinished project opens, and says what is left', () => {
   it('work type shares that do not total 100%, and empty boxes', () => {
     const p = fullProject()
     p.workTypes[0].sharePercent = 30
-    p.teams[0].headcount = NaN
     const notices = projectNotices(p).join('\n')
     expect(notices).toMatch(/shares must total exactly 100% \(they total 96.7%\)/)
-    expect(notices).toMatch(/"Adjusters": headcount/)
   })
 
-  it('says that teams do not affect a run yet', () => {
-    expect(projectNotices(fullProject())).toEqual([
-      expect.stringMatching(/^teams are kept .* does not use them yet/),
-    ])
+  it('a role with an empty number of people, once a step uses it (SIM-53)', () => {
+    const p = fullProject()
+    expect(projectNotices(p)).toEqual([])
+    p.teams[0].headcount = NaN
+    const w = updateNode(currentWorkflow(p), 'triage', { params: { teamId: 't1' } })
+    const reopened = parseProject(serializeProject(withCurrentWorkflow(p, w)))
+    expect(projectNotices(reopened).join('\n')).toMatch(/Role "Adjusters": "People" must be a whole number/)
   })
 
   it('has nothing to say about a new project', () => {

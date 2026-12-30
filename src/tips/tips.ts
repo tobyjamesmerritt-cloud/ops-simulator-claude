@@ -19,6 +19,10 @@ export const TIPS = {
   arrivalsByWeekday: 'Off, every day gets the same amount. On, set how busy each weekday is. The total for the week stays the same.',
 
   people: 'How many people work on this step at the same time, during its working hours.',
+  who: 'A step has people of its own, or a role that can do many steps. The people of a role count once, however many steps they do.',
+  roleStart: 'People can start at different times. Each group works its own days and hours, for example 6 people from 8 am and 4 from noon.',
+  roleShrinkage: 'Of the time you pay this role for, the part people are not available to work: holidays, sickness, breaks, meetings, training.',
+  goesFirst: 'When someone in the role is free, they take the oldest item, whichever step it is at. Steps listed here go before the rest, from the top. Nobody drops work they have in hand.',
   workingHours: 'When people are at work. Work that arrives outside these hours waits until the next working day starts.',
   ownHours: 'Give this step different hours from the rest, for example longer days to clear a backlog.',
   handleTime: 'Hands-on time for one person to do one item. Real work varies, so pick the curve that looks most like yours.',
@@ -54,7 +58,9 @@ export const TIPS = {
 
   timeSplit: 'Touch time is when someone works on the item. The rest is waiting, by who it waits on. Only finished items count, so when work piles up the real waits are longer. Work closed without payment counts in the time, but not in the work type columns.',
   timeSplitShare: 'Part of all the waiting. The shares are medians, so they may not add up to exactly 100%.',
-  busy: 'Share of available time spent working. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',
+  roleTime: 'Hours the people of this role can work on an average day, days off included, less shrinkage.',
+  roleShort: 'Yes when, in at least half of the runs, more work reaches the role than it has time for. More people, or less work for each item, solves it.',
+  busy: 'Share of available time spent working. For a step that shares a role, it is the part of the time of the whole role. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',
   meanWait: 'Average time items waited at this step before someone started them, counting nights and days off. Items still waiting are not counted.',
   newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works. Rework that comes back, or waiting for the next shift to start, makes it longer.',
   backlogAtEnd: 'Items waiting at this step when the run stopped.',

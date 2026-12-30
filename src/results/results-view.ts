@@ -13,6 +13,7 @@ import { describePeriod } from '../utils/run-period'
 import type { StepLimit } from '../utils/compile-workflow'
 import { partyName } from '../utils/parties'
 import { whenFullLabel } from '../utils/new-work-limit'
+import { describePeople, describeRoleHours, roleName } from '../utils/roles'
 import { describeWorkingHours } from '../utils/working-hours'
 
 const MINUTES_PER_HOUR = 60
@@ -33,6 +34,21 @@ export interface StepRow {
   backlogAtEnd: RangeCell
   /** How long an item arriving at the end of the run would wait here. */
   newItemWait: RangeCell
+  overload: OverloadCell
+}
+
+/** A role over all its steps (SIM-53). */
+export interface RoleRow {
+  id: string
+  label: string
+  /** e.g. "10 people". */
+  people: string
+  /** Names of the steps it does. */
+  steps: string[]
+  utilisation: RangeCell
+  /** Hours of work that reach it in a day, and hours it has for them. */
+  needed: RangeCell
+  available: RangeCell
   overload: OverloadCell
 }
 
@@ -102,6 +118,8 @@ export type ResultsView =
       /** What the average times leave out, when a step is overloaded; empty otherwise. */
       caution: string
       steps: StepRow[]
+      /** One row for each role that does steps. */
+      roles: RoleRow[]
       /** Where the time of finished items goes. Null when none finished. */
       time: TimeView | null
       /** One row for each step with a limit on new work. */
@@ -174,6 +192,50 @@ export function overloadCell(summary: NetworkSummary, id: string): OverloadCell 
     return { level: 'yes', text, detail }
   }
   return o.runsOverloaded >= n / 2 ? { level: 'yes', text: 'Yes', detail } : { level: 'sometimes', text: 'At times', detail }
+}
+
+type Done = Extract<RunOutcome, { status: 'done' }>
+
+const hours = (minutes: number): string => (Number.isFinite(minutes) ? `${perDay(minutes / MINUTES_PER_HOUR)} h` : '–')
+
+/** The steps of each role, by role id. */
+function stepsByRole(outcome: Done): Record<string, string[]> {
+  return Object.fromEntries(outcome.roles.map((r) => [r.id, Object.keys(outcome.roleOfStep).filter((id) => outcome.roleOfStep[id] === r.id)]))
+}
+
+/** A role is short of time when, in at least half of the runs, more work reached it than it had hours for. */
+export function roleRows(outcome: Done): RoleRow[] {
+  const { summary, labels } = outcome
+  const steps = stepsByRole(outcome)
+  return outcome.roles.map((r): RoleRow => {
+    const team = summary.teams![r.id]
+    const { runsFallingBehind: behind, neededPerDay, workablePerDay } = team.overload
+    const detail = behind > 0 ? `in ${behind} of ${summary.replications} runs` : ''
+    const level = behind === 0 ? 'no' : behind >= summary.replications / 2 ? 'yes' : 'sometimes'
+    const gap = neededPerDay.p50 > workablePerDay.p50 && hours(neededPerDay.p50) !== hours(workablePerDay.p50)
+    return {
+      id: r.id,
+      label: roleName(r),
+      people: describePeople(r),
+      steps: steps[r.id].map((id) => label(labels, id)),
+      utilisation: rangeCell(team.utilisation, formatPercent),
+      needed: rangeCell(neededPerDay, hours),
+      available: rangeCell(workablePerDay, hours),
+      overload: {
+        level,
+        text: level === 'no' ? 'No' : level === 'sometimes' ? 'At times'
+          : gap ? `Yes: needs ${hours(neededPerDay.p50)} a day, has ${hours(workablePerDay.p50)}` : 'Yes: needs about all the time it has',
+        detail,
+      },
+    }
+  })
+}
+
+/** For a step that shares its people, what it could do alone says little. The row of the role has the numbers. */
+function sharedOverload(cell: OverloadCell, roles: RoleRow[], roleId: string | undefined): OverloadCell {
+  const role = roles.find((r) => r.id === roleId)
+  if (cell.level !== 'yes' || !role || role.steps.length < 2) return cell
+  return { ...cell, text: `Yes: not enough time left in ${role.label}` }
 }
 
 /** The runs in which nobody worked have no wait to give; say so rather than drop them. */
@@ -251,13 +313,14 @@ export function timeView(outcome: Extract<RunOutcome, { status: 'done' }>): Time
   }
 }
 
-export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}): string {
+export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}, roles: readonly RoleRow[] = []): string {
   const arrived = formatCount(summary.arrived.p50)
   const open = formatCount(summary.workInProgressAtEnd.p50)
   // Medians are not additive, so the headline gives no "finished" total; each exit has its own row.
   const base = `About ${arrived} items arrived and ${open} were still open at the end (medians of ${summary.replications} runs).`
   const named = (level: OverloadCell['level']): string =>
     Object.keys(summary.steps).filter((id) => overloadCell(summary, id).level === level).map((id) => label(labels, id)).join(', ')
+  const short = roles.filter((r) => r.overload.level === 'yes').map((r) => `${r.label} ${r.overload.text.replace(/^Yes: /, '')}.`)
   const over = named('yes')
   const sometimes = named('sometimes')
   const limited = limitSentences(summary, labels, limits)
@@ -266,22 +329,28 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
     const holding = Object.keys(limits).some((id) => (summary.steps[id]?.heldAtEnd.p50 ?? 0) > 0)
     return [base, ...limited, ...(holding ? [] : ['No step was overloaded.'])].join(' ')
   }
-  return [base, ...limited, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
+  return [base, ...limited, ...short, over && `Overloaded: ${over}.`, sometimes && `Overloaded in some runs: ${sometimes}.`].filter(Boolean).join(' ')
 }
 
 /** Who works when, less shrinkage, and how the run starts. Steps with other hours are named. */
 function buildAssumptions(outcome: Extract<RunOutcome, { status: 'done' }>): string {
   const { shared, byStep } = outcome.workingHours
   const usual = describeWorkingHours(shared)
-  const own = Object.entries(byStep)
-    .map(([id, w]) => ({ id, hours: describeWorkingHours(w) }))
+  const ownPeople = Object.entries(byStep).filter(([id]) => outcome.roleOfStep[id] === undefined)
+  const own = ownPeople
+    .map(([id, [w]]) => ({ id, hours: describeWorkingHours(w) }))
     .filter((s) => s.hours !== usual)
     .map((s) => `${label(outcome.labels, s.id)} (${s.hours})`)
   const except = own.length ? `, except ${own.join('; ')}` : ''
   const shaped = Object.entries(outcome.arrivalShapes)
     .map(([id, shape]) => `New work at “${label(outcome.labels, id)}” ${describeShape(shape)} `)
   const even = !outcome.hasEvenArrivals ? '' : `${shaped.length ? 'Other new' : 'New'} work arrives at any hour, nights and weekends included. `
-  return `Assumes people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage (paid time not available for work). ` +
+  const people = [
+    ...(ownPeople.length > 0 ? [`people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage`] : []),
+    ...outcome.roles.map((r) => `${roleName(r)}: ${describeRoleHours(r)}, less ${r.shrinkagePercent}% shrinkage`),
+  ]
+  // A map with outside steps only has nobody of our own at work.
+  return (people.length === 0 ? '' : `Assumes ${people.join('. ')} (paid time not available for work). `) +
     `${shaped.join('')}${even}The run starts with no work waiting, so the first days look better than usual.`
 }
 
@@ -302,6 +371,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     { label: 'Time in the shop (mean, finished items)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) },
     { label: 'Rework per item', value: rangeCell(summary.meanReworkPerItem, (v) => oneDp.format(v)) },
   ]
+  const roles = roleRows(outcome)
   const steps: StepRow[] = Object.entries(summary.steps).filter(([id]) => !outcome.outside.includes(id)).map(([id, s]) => ({
     id,
     label: label(labels, id),
@@ -309,7 +379,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     meanWait: rangeCell(s.meanWait, formatDuration),
     backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
     newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
-    overload: overloadCell(summary, id),
+    overload: sharedOverload(overloadCell(summary, id), roles, outcome.roleOfStep[id]),
   }))
   const held = Object.keys(outcome.limits).some((id) => Math.round(summary.steps[id].heldAtEnd.p50) > 0)
   const overloaded = steps.some((s) => s.overload.level === 'yes')
@@ -322,12 +392,13 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     : ''
   return {
     kind: 'done',
-    headline: buildHeadline(summary, labels, outcome.limits),
+    headline: buildHeadline(summary, labels, outcome.limits, roles),
     period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
     assumptions: buildAssumptions(outcome),
     totals,
     caution,
     steps,
+    roles,
     time: timeView(outcome),
     limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
     days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),
