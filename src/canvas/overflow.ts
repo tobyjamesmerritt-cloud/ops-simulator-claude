@@ -3,8 +3,8 @@
  * new workflow, so one undo takes the whole edit back.
  */
 import type { NewWorkLimit, Workflow } from '../types'
-import { firstStepInside, NEW_WORK_LIMIT, overflowProblem, paramsOf, purpleLine, vendorFor, vendorTarget } from '../utils/new-work-limit'
-import { openMap, withOpenMap, wayOutPort } from '../utils/sub-process'
+import { firstStepInside, NEW_WORK_LIMIT, overflowProblem, paramsOf, purpleLine, purpleWayOut, vendorFor, vendorTarget } from '../utils/new-work-limit'
+import { boxHolding, openMap, withOpenMap, wayOutPort } from '../utils/sub-process'
 import { addWayOut } from './sub-process-edit'
 import { addNode, connect, removeConnections, removeNodes, updateNode } from './workflow-edit'
 
@@ -40,7 +40,7 @@ export function setBoxLimit(workflow: Workflow, boxId: string, limit: NewWorkLim
 /** Joins the purple dot of a step inside a sub-process to the purple way out, and adds that when it isn't there. */
 function connectToWayOut(map: Workflow, stepId: string): Workflow {
   let next = map
-  let wayOutId = map.nodes.find((n) => wayOutPort(n) === 'overflow')?.id
+  let wayOutId = purpleWayOut(map)?.id
   if (wayOutId === undefined) {
     const ways = map.nodes.filter((n) => n.type === 'wayout').map((n) => n.position)
     const at = ways.length > 0 ? { x: Math.max(...ways.map((p) => p.x)), y: Math.max(...ways.map((p) => p.y)) + 110 } : { x: 620, y: 210 }
@@ -80,6 +80,7 @@ export function fixOverflow(workflow: Workflow, stepId: string): Workflow {
     if (limit?.whenFull === 'sendOutside') next = setBoxLimit(next, stepId, withCost(limit))
     if (overflowProblem(next, stepId) === null) return next
   }
+  if (purpleWayOut(workflow)) return connectToWayOut(setNewWorkLimit(next, stepId, withCost(limit!)), stepId)
   let vendorId = vendorFor(workflow, stepId)?.id
   if (vendorId === undefined) {
     const added = addNode(next, 'outside', placeBelow(next, step.position))
@@ -100,4 +101,22 @@ export function fixOverflow(workflow: Workflow, stepId: string): Workflow {
     if (target) line(vendorId, 'igo', target.node, target.port)
   }
   return next
+}
+
+/**
+ * The same for a step anywhere in the project. Extra work that leaves the sub-process holding the
+ * step also gets its line on the main map, so one fix takes it all the way to a vendor.
+ */
+export function fixOverflowAnywhere(workflow: Workflow, stepId: string): Workflow {
+  const boxId = boxHolding(workflow, stepId)
+  if (boxId === null) return fixOverflow(workflow, stepId)
+  const next = withOpenMap(workflow, fixOverflow(openMap(workflow, boxId), stepId))
+  return overflowProblem(next, boxId) === null ? next : fixOverflow(next, boxId)
+}
+
+/** Puts the unused purple way out of a sub-process to use: the step gets a limit that sends extra work outside, and the lines for it. */
+export function putWayOutToUse(workflow: Workflow, stepId: string): Workflow {
+  const map = openMap(workflow, boxHolding(workflow, stepId))
+  const limit = paramsOf(map.nodes.find((n) => n.id === stepId)).newWorkLimit ?? NEW_WORK_LIMIT
+  return fixOverflowAnywhere(withOpenMap(workflow, setNewWorkLimit(map, stepId, { ...limit, whenFull: 'sendOutside' })), stepId)
 }

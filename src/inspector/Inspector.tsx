@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, typeName, updateNode } from '../canvas/workflow-edit'
 import { canHoldSteps, stepsInside, turnIntoSubProcess } from '../canvas/sub-process-edit'
-import { WAYS_OUT } from '../utils/sub-process'
+import { mapHolding, WAYS_OUT } from '../utils/sub-process'
+import { putWayOutToUse } from '../canvas/overflow'
 import { subProcessTimes } from '../utils/sub-process-times'
 import { formatDuration } from '../results/results-view'
 import type { WorkflowNode } from '../types'
@@ -12,7 +13,7 @@ import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } fr
 import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { roleDayMinutes, peopleOn, roleOf } from '../utils/roles'
-import { firstStepInside, isOutside, paramsOf } from '../utils/new-work-limit'
+import { firstStepInside, isOutside, NEW_WORK_LIMIT, paramsOf, unusedWayOut } from '../utils/new-work-limit'
 import { unreachedSteps, whyUnreached } from '../utils/reach'
 import { groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import CreatesFields from './CreatesFields'
@@ -188,6 +189,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
               Work that reaches this leaves the sub-process by the {WAYS_OUT.find((o) => o.id === node.params?.port)?.dot} dot, “{node.label}”.
             </p>
           )}
+          {node.type === 'wayout' && node.params?.port === 'overflow' && <UnusedWayOut editable={editable} />}
           {node.type === 'junction' && (
             <p className="text-xs text-gray-500">Joins two flows into one. It has no settings.</p>
           )}
@@ -219,6 +221,35 @@ function Unreached({ node }: { node: WorkflowNode }) {
   if (!unreached.has(node.id)) return null
   const why = whyUnreached(workflow, node)
   return <p role="status" className="rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">{why[0].toUpperCase() + why.slice(1)}</p>
+}
+
+/** What to do with a purple way out that nothing leads to, and a button that does it. */
+function UnusedWayOut({ editable }: { editable: boolean }) {
+  const workflow = useWorkflowStore((s) => s.workflow)
+  const boxId = useWorkflowStore((s) => s.openBoxId)
+  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
+  const unused = boxId === null ? null : unusedWayOut(workflow, boxId)
+  if (!unused) return null
+  const step = mapHolding(workflow, unused.stepId ?? '').nodes.find((n) => n.id === unused.stepId)
+  const limit = paramsOf(step).newWorkLimit ?? NEW_WORK_LIMIT
+  return (
+    <div role="status" className="space-y-2 rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">
+      <p>{unused.why}</p>
+      {step && editable && (
+        <>
+          <button
+            type="button" className="rounded bg-blue-600 px-2 py-1 font-medium text-white hover:bg-blue-700"
+            onClick={() => setWorkflow(putWayOutToUse(workflow, step.id), { description: `Send extra work of “${step.label || step.id}” outside`, map: boxId })}
+          >
+            Set it up
+          </button>
+          <p>
+            “{step.label || step.id}” then takes {Number.isFinite(limit.perPerson) ? limit.perPerson : '?'} new for each person a {limit.per}. The rest leaves by this, and goes to a vendor on the main map. You can change the numbers on that step.
+          </p>
+        </>
+      )}
+    </div>
+  )
 }
 
 /** What is inside a sub-process, and how to get there. Its people and times are on the steps inside. */

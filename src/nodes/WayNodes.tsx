@@ -16,7 +16,7 @@ export function WayInNode({ selected }: NodeProps) {
 }
 
 /** Inside a sub-process: work that reaches this leaves by the matching dot on the box. */
-export function WayOutNode({ data, selected }: NodeProps<Node<{ label: string; params?: WayOutParams }>>) {
+export function WayOutNode({ data, selected }: NodeProps<Node<{ label: string; params?: WayOutParams; unused?: boolean }>>) {
   const colour = WAYS_OUT.find((o) => o.id === data.params?.port)?.colour
   return (
     <div className={box(selected)}>
@@ -26,6 +26,7 @@ export function WayOutNode({ data, selected }: NodeProps<Node<{ label: string; p
         <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full" style={{ background: colour }} />
         {data.label}
       </div>
+      {data.unused && <div className="text-xs text-yellow-300">Not used yet. Click to see how.</div>}
     </div>
   )
 }

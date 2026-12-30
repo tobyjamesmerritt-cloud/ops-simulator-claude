@@ -7,7 +7,7 @@ import { unreachedSteps } from '../utils/reach'
 import { roleName, roleOf } from '../utils/roles'
 import { subProcessTimes } from '../utils/sub-process-times'
 import { stepsInside } from './sub-process-edit'
-import { waysOutOf } from '../utils/sub-process'
+import { wayOutPort, waysOutOf } from '../utils/sub-process'
 import { createsAt, groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import { stepSplits } from './workflow-edit'
 
@@ -34,6 +34,7 @@ export function toFlowElements(workflow: Workflow, whole: Workflow = workflow): 
       label: n.label,
       params: n.params,
       ...(unreached.has(n.id) && { unreached: true }),
+      ...(wayOutPort(n) === 'overflow' && !workflow.connections.some((c) => c.toNode === n.id) && { unused: true }),
       ...(n.inside ? { ways: waysOutOf(n), steps: stepsInside(n), times: subProcessTimes(workflow, n), limit: paramsOf(firstStepInside(n)).newWorkLimit, overflowProblem: overflowProblem(workflow, n.id) !== null } : n.type === 'processor' ? {
         splits: stepSplits(workflow, n.id),
         ...(role && { role: roleName(role) }),
