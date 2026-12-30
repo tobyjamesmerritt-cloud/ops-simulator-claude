@@ -5,7 +5,8 @@ import { TIME_AWAY_CHOICES, TIME_AWAY_UNIT } from '../tips/time-away-tips'
 import { TIPS } from '../tips/tips'
 import type { ProcessorParams, WorkflowNode } from '../types'
 import { addParty, needsPercent, OWN_PARTY, ownTimeAway, partiesOf, partyName, removeParty, renameParty, usedBy, waitsOn } from '../utils/parties'
-import { withNeed, withStepTime, workTypeName, workTypesOf } from '../utils/work-types'
+import { withNeed, withStepTime, workTypeName } from '../utils/work-types'
+import { typesAt } from '../utils/work-groups'
 import { curveWithMean, safeCurveMean, stepHandleTimeCurve } from './curve-edit'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
@@ -22,7 +23,7 @@ export default function OutsideFields({ node, setParams }: { node: WorkflowNode;
   const parties = partiesOf(workflow)
   const party = waitsOn(node)
   const curve = stepHandleTimeCurve(node.params ?? {})
-  const types = workTypesOf(workflow)
+  const types = typesAt(workflow, node.id)
 
   return (
     <>

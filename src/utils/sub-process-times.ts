@@ -12,6 +12,8 @@ import type { ProcessorParams, StepTime, Workflow, WorkflowNode } from '../types
 import { compileWorkflow } from './compile-workflow'
 import { isOutside, paramsOf } from './new-work-limit'
 import { needsPercent, ownTimeAway } from './parties'
+import { mapAllNodes } from './sub-process'
+import { createsAt, groupsByStep } from './work-groups'
 import { minutesPerTouch } from './work-types'
 
 export interface SubProcessTimes {
@@ -28,14 +30,20 @@ export function subProcessTimes(workflow: Workflow, box: WorkflowNode): SubProce
   if (!box.inside) return null
   const ends = box.inside.nodes.filter((n) => n.type === 'wayout')
   const { closedWithoutPayment: _closed, stages: _stages, lanes: _lanes, ...shared } = workflow
+  const [group] = groupsByStep(workflow).get(box.id) ?? []
+  // Work that ends inside without creating anything leaves by some end point. Which one makes no difference here.
+  const inner = mapAllNodes([box], (n) => {
+    const creates = createsAt(workflow, n)
+    return creates ? { ...n, params: { ...n.params, creates: { ...creates, endId: `end ${ends[0]?.id}` } } } : n
+  })[0]
   // The inside on its own: one item a day in, and an end point at each way out.
   const alone: Workflow = {
     ...shared,
     // How the people of a role split their time has no say in this, and their other steps are not here.
     teams: workflow.teams?.map(({ split: _split, ...role }) => role),
     nodes: [
-      { id: ENTRY, type: 'input', position: box.position, label: '', params: { demandRate: 1, demandUnit: 'day' } },
-      box,
+      { id: ENTRY, type: 'input', position: box.position, label: '', params: { demandRate: 1, demandUnit: 'day', groupId: group } },
+      inner,
       ...ends.map((n): WorkflowNode => ({ id: `end ${n.id}`, type: 'endpoint', position: n.position, label: '' })),
     ],
     connections: [

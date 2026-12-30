@@ -6,6 +6,7 @@
  * median with the P10–P90 spread, never a single run.
  */
 import { describeShape } from '../utils/arrival-shape'
+import type { WorkResult } from '../run/group-results'
 import type { RunOutcome } from '../run/run-workflow'
 import type { Range, NetworkSummary } from '../simulation/des/run-summary'
 import { buildDaysView, type DaysView } from './day-view'
@@ -112,6 +113,21 @@ export interface TimeView {
   rows: TimeRow[]
 }
 
+/** How much work of a group, or of one work type in it, came in, was created and ended. */
+export interface WorkRow {
+  id: string
+  label: string
+  /** A group. Its work types follow it. */
+  isGroup: boolean
+  arrived: RangeCell
+  created: RangeCell
+  turnedInto: RangeCell
+  finished: RangeCell
+  open: RangeCell
+  time: RangeCell
+  timeFromStart: RangeCell
+}
+
 export interface OverloadCell {
   /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
   level: 'no' | 'sometimes' | 'yes'
@@ -149,6 +165,8 @@ export type ResultsView =
       roles: RoleRow[]
       /** One for each role whose people are split between two kinds of work. */
       splits: SplitView[]
+      /** One row for each group of work types and each type in it. Empty with one group only. */
+      work: WorkRow[]
       /** Where the time of finished items goes. Null when none finished. */
       time: TimeView | null
       /** One row for each step with a limit on new work. */
@@ -368,6 +386,20 @@ export function timeView(outcome: Extract<RunOutcome, { status: 'done' }>): Time
   }
 }
 
+const workRow = (w: WorkResult, isGroup: boolean): WorkRow => ({
+  id: `${isGroup ? 'group' : 'type'} ${w.id}`,
+  label: w.name,
+  isGroup,
+  arrived: rangeCell(w.arrived, formatCount),
+  created: rangeCell(w.created, formatCount),
+  turnedInto: rangeCell(w.turnedInto, formatCount),
+  finished: rangeCell(w.finished, formatCount),
+  open: rangeCell(w.open, formatCount),
+  time: rangeCell(w.time, formatDuration),
+  // Work that nothing created started when it arrived.
+  timeFromStart: w.created.mean > 0 ? rangeCell(w.timeFromStart, formatDuration) : { mid: '–', spread: '' },
+})
+
 export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}, roles: readonly RoleRow[] = []): string {
   const arrived = formatCount(summary.arrived.p50)
   const open = formatCount(summary.workInProgressAtEnd.p50)
@@ -423,7 +455,8 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     { label: 'Arrived', value: rangeCell(summary.arrived, formatCount) },
     ...Object.entries(summary.exited).map(([id, r]) => ({ label: `Finished: ${label(labels, id)}`, value: rangeCell(r, formatCount) })),
     { label: 'Open at end', value: rangeCell(summary.workInProgressAtEnd, formatCount) },
-    { label: 'Time in the shop (mean, finished items)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) },
+    // One average over calls and claims together says nothing about either. Each group has its own.
+    ...(outcome.groups.length > 0 ? [] : [{ label: 'Time in the shop (mean, finished items)', value: rangeCell(summary.meanTimeInNetwork, formatDuration) }]),
     { label: 'Rework per item', value: rangeCell(summary.meanReworkPerItem, (v) => oneDp.format(v)) },
   ]
   const roles = roleRows(outcome)
@@ -456,6 +489,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     roles,
     splits: splitViews(outcome),
     time: timeView(outcome),
+    work: outcome.groups.flatMap((g) => [workRow(g, true), ...(g.types.length > 1 ? g.types.map((t) => workRow(t, false)) : [])]),
     limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
     days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),
     warnings: outcome.warnings.map((w) => w.message),

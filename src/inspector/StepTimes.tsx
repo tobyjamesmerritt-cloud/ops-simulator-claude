@@ -2,7 +2,8 @@ import { useWorkflowStore } from '../store/workflowStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import type { StepTime } from '../types'
-import { minutesPerTouch, withStepTime, workTypeName, workTypesOf } from '../utils/work-types'
+import { minutesPerTouch, withStepTime, workTypeName } from '../utils/work-types'
+import { typesAt } from '../utils/work-groups'
 import type { CurveSpec } from '../simulation/des/curves'
 import { curveWithMean, safeCurveMean } from './curve-edit'
 import CurveEditor from './CurveEditor'
@@ -11,7 +12,8 @@ import { inputClass } from './fields'
 const minutes = (n: number): string => (Number.isFinite(n) ? `${Math.round(n * 10) / 10} min` : 'not set')
 
 /** How long each work type takes at a step: as the step says, one touch of the work type, or a time of its own (SIM-54). */
-export default function StepTimes({ stepCurve, times, dayMinutes, onChange }: {
+export default function StepTimes({ stepId, stepCurve, times, dayMinutes, onChange }: {
+  stepId: string
   stepCurve: CurveSpec | null
   times: Record<string, StepTime> | undefined
   /** Length of a working day here, for a time entered in days. */
@@ -19,7 +21,7 @@ export default function StepTimes({ stepCurve, times, dayMinutes, onChange }: {
   /** `box` names the box typed in; it is left out for a one-off choice. */
   onChange: (workType: string, times: Record<string, StepTime>, box?: string) => void
 }) {
-  const types = workTypesOf(useWorkflowStore((s) => s.workflow))
+  const types = typesAt(useWorkflowStore((s) => s.workflow), stepId)
   if (types.length === 0) return null
   const stepMean = stepCurve ? safeCurveMean(stepCurve) : NaN
 

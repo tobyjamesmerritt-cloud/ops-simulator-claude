@@ -208,8 +208,14 @@ function shapeProblems(file: Json): string[] {
     if (!isNumber(percent) && !week) bad(`${at}.split.percent`, 'must be a number, or 7 days of 24 numbers')
   })
 
+  const groupIds = file.workTypeGroups === undefined ? new Set<string>() : list(file.workTypeGroups, 'workTypeGroups', (group, at) => text(group, 'name', at))
+  const inGroup = (item: Json, at: string): void => {
+    if (item.groupId !== undefined && !groupIds.has(item.groupId as string)) bad(at, `is in the group "${String(item.groupId)}", which is not in the list of groups`)
+  }
+
   const workTypeIds = list(file.workTypes, 'workTypes', (type, at) => {
     text(type, 'name', at)
+    inGroup(type, at)
     number(type, 'sharePercent', at)
     number(type, 'touches', at)
     curve(type.touchTime, `${at}.touchTime`)
@@ -224,6 +230,7 @@ function shapeProblems(file: Json): string[] {
     if (!isObject(closed)) bad('closedWithoutPayment', 'must be an object')
     else {
       number(closed, 'sharePercent', 'closedWithoutPayment')
+      inGroup(closed, 'closedWithoutPayment')
       curve(closed.touchTime, 'closedWithoutPayment.touchTime')
       text(closed, 'stepId', 'closedWithoutPayment')
       text(closed, 'endId', 'closedWithoutPayment')
@@ -281,6 +288,7 @@ function shapeProblems(file: Json): string[] {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
       if (type === 'input' && node.params.arrivalShape !== undefined) arrivalShape(node.params.arrivalShape, `${at}.arrivalShape`)
+      if (type === 'input') inGroup(node.params, at)
       const mix = type === 'input' ? node.params.workTypeMix : undefined
       if (mix !== undefined && !isObject(mix)) bad(`${at}.workTypeMix`, 'must be an object')
       else for (const typeId of Object.keys(mix ?? {})) {
@@ -302,6 +310,17 @@ function shapeProblems(file: Json): string[] {
       else for (const typeId of Object.keys(needs ?? {})) {
         if (!workTypeIds.has(typeId)) bad(`${at}.needsByType`, `names "${typeId}", which is not a work type`)
         else number(needs as Json, typeId, `${at}.needsByType`)
+      }
+      const creates = node.params.creates
+      if (creates !== undefined) {
+        const where = `${at}.creates`
+        if (!isObject(creates)) bad(where, 'must be an object')
+        else {
+          if (!groupIds.has(creates.groupId as string)) bad(where, `names the group "${String(creates.groupId)}", which is not in the list of groups`)
+          text(creates, 'endId', where)
+          if (!Array.isArray(creates.except)) bad(where, 'needs except as a list of work type ids')
+          else for (const typeId of creates.except) if (!workTypeIds.has(typeId as string)) bad(where, `names "${String(typeId)}", which is not a work type`)
+        }
       }
       const limit = node.params.newWorkLimit
       if (limit !== undefined) {
@@ -386,7 +405,7 @@ export function projectNotices(project: Project): string[] {
   const { nodes } = project.currentState
   // A new, empty map is not a mistake.
   if (nodes.length > 0) out.push(...compileWorkflow(currentWorkflow(project)).errors.map((e) => e.message))
-  else out.push(...workTypeIssues(project.workTypes, project.closedWithoutPayment))
+  else out.push(...workTypeIssues(project.workTypes, project.closedWithoutPayment, project.workTypeGroups))
 
   if (project.settings.workingHours === undefined && nodes.some((n) => n.type === 'processor')) {
     out.push(`this file was saved before working hours were added, when people worked around the clock; steps now work ${describeWorkingHours(DEFAULT_WORKING_HOURS)}, so results will differ. You can change this under Simulation settings`)

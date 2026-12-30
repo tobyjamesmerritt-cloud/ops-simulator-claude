@@ -15,6 +15,7 @@
 import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
 import { workTypeName, workTypesOf } from '../utils/work-types'
+import { groupResults, type GroupResult } from './group-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
 import {
@@ -77,6 +78,8 @@ export type RunOutcome =
       parties: readonly Party[]
       /** Name of each work type in the results. Work closed without payment is left out. */
       workTypeNames: Record<string, string>
+      /** By group of work types. Empty when the project has one group only (SIM-136). */
+      groups: GroupResult[]
       /** Inputs whose arrivals follow a shape, by input id (SIM-63). The rest arrive evenly. */
       arrivalShapes: Record<string, ArrivalShape>
       /** Whether any input arrives evenly, day and night. */
@@ -184,6 +187,7 @@ export async function runWorkflow(
     outside: compiled.outside,
     parties: compiled.parties,
     workTypeNames: Object.fromEntries(workTypesOf(workflow).map((t) => [t.id, workTypeName(t)])),
+    groups: groupResults(workflow, results.flat().map((r) => r.result)),
     period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }
