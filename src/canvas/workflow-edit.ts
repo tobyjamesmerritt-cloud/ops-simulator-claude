@@ -7,6 +7,7 @@
  */
 import { lognormalFromTypicalSlow } from '../simulation/des/curves'
 import { sendsOutside } from '../utils/new-work-limit'
+import { STARTING_TIME_AWAY } from '../utils/send-out'
 import { allNodes, insideOf, mapAllNodes, wayOutPort } from '../utils/sub-process'
 import type { Connection, InputParams, ProcessorParams, Workflow, WorkflowNode } from '../types'
 
@@ -49,7 +50,7 @@ export const NEW_STEP_PARAMS: ProcessorParams = {
  * 9 in 10 within 10, in days of 24 hours.
  */
 export function newOutsideParams(): Pick<ProcessorParams, 'outside' | 'handleTimeCurve' | 'meanHandleTime' | 'igoRate' | 'nigoRate' | 'escalationRate'> {
-  const handleTimeCurve = lognormalFromTypicalSlow({ typical: 5, slow: 10, unitMinutes: 1440 })
+  const handleTimeCurve = lognormalFromTypicalSlow(STARTING_TIME_AWAY)
   return { outside: true, handleTimeCurve, meanHandleTime: handleTimeCurve.mean, igoRate: 1, nigoRate: 0, escalationRate: 0 }
 }
 
@@ -226,7 +227,7 @@ export function connect(workflow: Workflow, fromNode: string, fromPort: string, 
   if (from.inside) {
     if (!insideOf(from).some((n) => wayOutPort(n) === fromPort)) return { ok: false, reason: 'that sub-process has no way out by that dot' }
   } else if (fromPort === 'overflow' && !sendsOutside(from)) {
-    return { ok: false, reason: 'that step does not send work outside when it is full' }
+    return { ok: false, reason: 'that step does not send work outside' }
   }
   if (!(IN_PORTS[to.type] as readonly string[]).includes(toPort)) {
     return { ok: false, reason: `a ${to.type} cannot receive work on "${toPort}"` }

@@ -6,7 +6,7 @@ import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import type { NewWorkLimit, WhenFull } from '../types'
 import { NEW_WORK_LIMIT, newWorkLimitIssues, overflowProblem, stepLimit, WHEN_FULL_CHOICES } from '../utils/new-work-limit'
-import { Field, inputClass, NumberField } from './fields'
+import { Field, FixBox, inputClass, NumberField } from './fields'
 
 /**
  * How much new work a step takes, and what happens to the rest (SIM-117). With `firstInside`,
@@ -61,16 +61,8 @@ export default function NewWorkLimitFields({ stepId, limit, people, firstInside 
               {WHEN_FULL_CHOICES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
           </Field>
-          {problem && (
-            <div role="status" className="space-y-1 rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">
-              <p>{problem}</p>
-              <button
-                type="button" className="rounded bg-blue-600 px-2 py-1 font-medium text-white hover:bg-blue-700"
-                onClick={() => fixOverflow(stepId)}
-              >
-                Fix it
-              </button>
-            </div>
+          {problem && limit.whenFull === 'sendOutside' && (
+            <FixBox text={problem} onFix={() => fixOverflow(stepId)} />
           )}
           {limit.whenFull === 'sendOutside' && (
             <NumberField

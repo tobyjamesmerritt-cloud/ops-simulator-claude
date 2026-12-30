@@ -7,7 +7,7 @@ import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SplitView, type TimeView, type WorkRow } from './results-view'
+import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -172,6 +172,36 @@ function Limits({ rows }: { rows: LimitRow[] }) {
                 {r.extra.some((x) => x.label === 'Mean time held') && <Tip text={TIPS.heldTime} />}
               </div>
             </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** Work sent outside after hours or for waiting, and what it cost (SIM-65). */
+function SentOut({ rows }: { rows: SentOutRow[] }) {
+  return (
+    <table className="text-xs w-full">
+      <thead className="text-gray-400 text-left">
+        <tr>
+          <th className="font-normal pr-4">Sent outside</th>
+          <th className="font-normal pr-4">To</th>
+          <th className="font-normal pr-4">After hours</th>
+          <th className="font-normal pr-4">Waited too long</th>
+          <th className="font-normal pr-4">Share of all its work <Tip text={TIPS.sentOutShare} /></th>
+          <th className="font-normal">Cost</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} className="border-t border-gray-700 align-top">
+            <td className="pr-4 py-1 text-ink">{r.label}</td>
+            <td className="pr-4 py-1 text-ink">{r.to}</td>
+            <td className="pr-4 py-1">{r.afterHours ? <Cell c={r.afterHours} /> : <span className="text-gray-500">off</span>}</td>
+            <td className="pr-4 py-1">{r.afterWait ? <Cell c={r.afterWait} /> : <span className="text-gray-500">off</span>}</td>
+            <td className="pr-4 py-1 text-ink">{r.share}</td>
+            <td className="py-1"><Cell c={r.cost} /></td>
           </tr>
         ))}
       </tbody>
@@ -350,6 +380,7 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
             </tbody>
           </table>
           {view.limits.length > 0 && <Limits rows={view.limits} />}
+          {view.sentOut.length > 0 && <SentOut rows={view.sentOut} />}
           </>}
           <p className="text-gray-500 text-[11px]">
             Median of {view.replications} runs, with the P10–P90 spread in brackets.

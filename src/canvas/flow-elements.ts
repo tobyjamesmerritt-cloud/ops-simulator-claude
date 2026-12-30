@@ -1,9 +1,10 @@
 /** Converts a saved workflow into React Flow nodes and edges, so an opened file is drawn. */
 import type { Edge, Node } from '@xyflow/react'
 import type { Workflow, WorkflowNode } from '../types'
-import { firstStepInside, isOutside, overflowProblem, paramsOf, sendsOutside } from '../utils/new-work-limit'
+import { firstStepInside, isOutside, overflowProblem, paramsOf, sendsOut, sendsOutside } from '../utils/new-work-limit'
 import { partiesOf, partyName, waitsOn } from '../utils/parties'
 import { unreachedSteps } from '../utils/reach'
+import { describeSendOut, vendorProblem } from '../utils/send-out'
 import { roleName, roleOf } from '../utils/roles'
 import { subProcessTimes } from '../utils/sub-process-times'
 import { stepsInside } from './sub-process-edit'
@@ -42,6 +43,8 @@ export function toFlowElements(workflow: Workflow, whole: Workflow = workflow): 
         // A line in the file keeps its dot, so that it can be seen and removed.
         ...(sendsOutside(n) || workflow.connections.some((c) => c.fromNode === n.id && c.fromPort === 'overflow') ? { overflow: true } : {}),
         ...(overflowProblem(workflow, n.id) !== null ? { overflowProblem: true } : {}),
+        ...(sendsOut(paramsOf(n)) && !isOutside(n) && { sendOut: describeSendOut(paramsOf(n).sendOut!) }),
+        ...(vendorProblem(whole, n.id) !== null && { vendorProblem: true }),
         ...creating(workflow, n),
       } : n.type === 'input' && hasGroups(workflow) ? { group: nameOf(workflow, inputGroup(workflow, n)) } : {}),
     },

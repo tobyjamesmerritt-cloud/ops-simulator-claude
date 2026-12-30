@@ -37,7 +37,7 @@ export const closedGroup = (workflow: Workflow): string | undefined => workflow.
 
 /** What a step creates from the work it finishes. Only counts in a project with groups. */
 export const createsAt = (workflow: Workflow, node: WorkflowNode): CreatesWork | undefined =>
-  hasGroups(workflow) && node.type === 'processor' && !node.inside && !(node.params as Partial<ProcessorParams> | undefined)?.outside
+  hasGroups(workflow) && node.type === 'processor' && !node.inside
     ? (node.params as Partial<ProcessorParams> | undefined)?.creates
     : undefined
 
@@ -61,7 +61,7 @@ export function groupsByStep(workflow: Workflow): Map<string, Set<string>> {
     const creates = createsAt(workflow, node)
     for (const c of connections) {
       if (c.fromNode !== id) continue
-      // Extra work sent outside was never done here, and work sent back to this step is the same work again.
+      // Work sent outside was never done here, and work sent back to this step is the same work again.
       const same = !creates || c.fromPort === 'overflow' || c.toNode === id
       toVisit.push({ id: c.toNode, group: same ? group : creates.groupId })
     }
