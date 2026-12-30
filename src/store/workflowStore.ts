@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import type { Workflow } from '../types'
 import { currentWorkflow, emptyProject, withCurrentWorkflow, type Project } from '../project/project'
-import { EMPTY_HISTORY, endTyping, record, redo, undo, type EditNote, type History } from '../project/history'
+import { EMPTY_HISTORY, endTyping, record, redo, undo, type Edit, type EditNote, type History } from '../project/history'
+import { openMap, withOpenMap } from '../utils/sub-process'
 import { DEFAULT_SHRINKAGE_PERCENT } from '../utils/shrinkage-setting'
 import { DEFAULT_WORKING_HOURS } from '../utils/working-hours'
 
@@ -18,6 +19,10 @@ interface WorkflowState {
    * get a stable object. Only this store sets it, always together with `project`.
    */
   workflow: Workflow
+  /** The sub-process whose inside is on screen, by the id of its box. Null is the main map. */
+  openBoxId: string | null
+  /** The map on screen: `workflow`, or the inside of the open sub-process with the same settings. */
+  map: Workflow
   /** Goes up each time a whole project is loaded, so the canvas redraws it. */
   loadRevision: number
   selectedNodeId: string | null
@@ -33,6 +38,10 @@ interface WorkflowState {
    * note is required, so that no kind of edit can be left out of undo.
    */
   setWorkflow: (workflow: Workflow, note: EditNote) => void
+  /** Puts back the map on screen after an edit to it. */
+  setMap: (map: Workflow, note: EditNote) => void
+  /** Shows the inside of a sub-process, or the main map with null. */
+  openBox: (boxId: string | null) => void
   setProjectName: (name: string) => void
   undo: () => void
   redo: () => void
@@ -45,22 +54,28 @@ interface WorkflowState {
   openProperties: (id: string) => void
 }
 
+/** The project with the parts taken from it. A sub-process that is gone gives the main map. */
+function shown(project: Project, boxId: string | null): Pick<WorkflowState, 'project' | 'workflow' | 'openBoxId' | 'map'> {
+  const workflow = currentWorkflow(project)
+  const map = openMap(workflow, boxId)
+  return { project, workflow, openBoxId: map.within ?? null, map }
+}
+
 /** The state after an edit. An edit that changes nothing leaves the state as it is. */
 function edited(s: WorkflowState, project: Project, note: EditNote): Partial<WorkflowState> {
   const history = record(s.history, s.project, project, note, new Date().toISOString())
-  return history === s.history ? {} : { project, workflow: currentWorkflow(project), history, lastStep: null }
+  return history === s.history ? {} : { ...shown(project, s.openBoxId), history, lastStep: null }
 }
 
-/** The state after an undo or redo. A step that is no longer on the map is not selected. */
-function stepped(s: WorkflowState, project: Project, history: History, lastStep: string): Partial<WorkflowState> {
-  const workflow = currentWorkflow(project)
-  const stillThere = workflow.nodes.some((n) => n.id === s.selectedNodeId)
-  return { project, workflow, history, lastStep, selectedNodeId: stillThere ? s.selectedNodeId : null }
+/** The state after an undo or redo, on the map where it shows. A step that is not on that map is not selected. */
+function stepped(s: WorkflowState, project: Project, at: Edit['map'], history: History, lastStep: string): Partial<WorkflowState> {
+  const view = shown(project, at === undefined ? s.openBoxId : at)
+  const stillThere = view.map.nodes.some((n) => n.id === s.selectedNodeId)
+  return { ...view, history, lastStep, selectedNodeId: stillThere ? s.selectedNodeId : null }
 }
 
 export const useWorkflowStore = create<WorkflowState>((set) => ({
-  project: DEFAULT_PROJECT,
-  workflow: currentWorkflow(DEFAULT_PROJECT),
+  ...shown(DEFAULT_PROJECT, null),
   loadRevision: 0,
   selectedNodeId: null,
   propertiesRevision: 0,
@@ -68,15 +83,21 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   lastStep: null,
 
   setWorkflow: (workflow, note) => set((s) => edited(s, withCurrentWorkflow(s.project, workflow), note)),
+  setMap: (map, note) =>
+    set((s) => edited(s, withCurrentWorkflow(s.project, withOpenMap(s.workflow, map)), { ...note, map: s.openBoxId })),
+  openBox: (boxId) => set((s) => {
+    const view = shown(s.project, boxId)
+    return view.openBoxId === s.openBoxId ? {} : { ...view, selectedNodeId: null }
+  }),
   setProjectName: (name) =>
     set((s) => edited(s, { ...s.project, name }, { description: `Rename the project to “${name}”`, box: 'project name' })),
   undo: () => set((s) => {
     const step = undo(s.history)
-    return step ? stepped(s, step.edit.before, step.history, `Undid: ${step.edit.description}`) : {}
+    return step ? stepped(s, step.edit.before, step.edit.map, step.history, `Undid: ${step.edit.description}`) : {}
   }),
   redo: () => set((s) => {
     const step = redo(s.history)
-    return step ? stepped(s, step.edit.after, step.history, `Redid: ${step.edit.description}`) : {}
+    return step ? stepped(s, step.edit.after, step.edit.map, step.history, `Redid: ${step.edit.description}`) : {}
   }),
   endTyping: () => set((s) => {
     const history = endTyping(s.history)
@@ -84,7 +105,7 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   }),
   loadProject: (project) =>
     set((s) => ({
-      project, workflow: currentWorkflow(project), loadRevision: s.loadRevision + 1, selectedNodeId: null,
+      ...shown(project, null), loadRevision: s.loadRevision + 1, selectedNodeId: null,
       history: EMPTY_HISTORY, lastStep: null,
     })),
   selectNode: (id) => set({ selectedNodeId: id }),

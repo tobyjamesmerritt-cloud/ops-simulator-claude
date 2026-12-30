@@ -67,7 +67,7 @@ Types/interfaces/classes: PascalCase · functions/variables: camelCase · consta
 Tests: *.test.ts
 Engine term for a unit of work: "work item" (WorkItem). Claims is only a label in project data.
 Words on screen come from the Glossary: Project, Map, Current state, Future state, Change, Stage,
-Step, Work type, Team, Run, Touch time, Touches, Lead time, Cycle time, Pending (WIP), Read-out.
+Step, Sub-process, Work type, Team, Run, Touch time, Touches, Lead time, Cycle time, Pending (WIP), Read-out.
 Retired on screen: Persona, Connector, node, work item, Baseline, Scenario. Code keeps its
 existing names (for example WorkflowNode) until a task changes them.
 

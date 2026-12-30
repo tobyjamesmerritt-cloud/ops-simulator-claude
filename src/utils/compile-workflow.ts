@@ -16,6 +16,7 @@
  *                its people together. An outside step has no limit on people.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
+ * - sub-process -> the steps inside it, joined to the lines of its box (sub-process.ts).
  * - work types -> the engine's types. An input uses the shared mix unless it has a
  *                `workTypeMix` of its own (SIM-124). A step takes its
  *                handle time for each, unless `timeByType` says otherwise (SIM-54).
@@ -29,6 +30,7 @@ import { parseClock } from '../simulation/des/calendar'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type WhenFull as EngineWhenFull } from '../simulation/des/network'
+import { flattenSubProcesses, mapHolding } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
@@ -54,9 +56,12 @@ const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPort'][]>
   processor: ['igo', 'nigo', 'escalate', 'overflow'],
   junction: ['merged'],
   endpoint: [],
+  // Gone once sub-processes are flattened.
+  wayin: [],
+  wayout: [],
 }
 const RECEIVES_WORK: Record<WorkflowNode['type'], boolean> = {
-  input: false, processor: true, junction: true, endpoint: true,
+  input: false, processor: true, junction: true, endpoint: true, wayin: false, wayout: false,
 }
 
 export interface CompileIssue {
@@ -109,9 +114,10 @@ export function runLengthMinutes(settings: Workflow['settings']): number {
   return settings.runDuration * per
 }
 
-export function compileWorkflow(workflow: Workflow): CompileResult {
+export function compileWorkflow(drawn: Workflow): CompileResult {
+  const { workflow, deadEnds, reworkExits, warnings: subProcessWarnings } = flattenSubProcesses(drawn)
   const errors: CompileIssue[] = []
-  const warnings: CompileIssue[] = []
+  const warnings: CompileIssue[] = [...subProcessWarnings]
   const overloadMultiple: Record<string, number> = {}
   const labels: Record<string, string> = {}
   const workingHours: Record<string, WorkingHours> = {}
@@ -149,8 +155,9 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
     outgoing.set(c.fromNode, list)
   }
 
-  /** Follows junctions to the step or exit that actually receives the work. */
-  const resolveTarget = (nodeId: string, connId: string): string | null => {
+  /** Follows junctions to the step or exit that actually receives the work, noting the way in `through`. */
+  const reported = new Set<string>()
+  const resolveTarget = (nodeId: string, connId: string, through?: string[]): string | null => {
     const seen = new Set<string>()
     let id = nodeId
     for (;;) {
@@ -158,7 +165,15 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       if (n.type !== 'junction') return id
       if (seen.has(id)) { err(connId, `junctions form a loop at "${n.label || id}"`); return null }
       seen.add(id)
+      through?.push(id)
       const next = outgoing.get(id)?.[0]
+      const deadEnd = deadEnds[id]
+      if (!next && deadEnd !== undefined) {
+        // Several steps can lead here. It is one mistake.
+        if (!reported.has(id)) err(id, deadEnd)
+        reported.add(id)
+        return null
+      }
       if (!next) { err(id, `junction "${n.label || id}" has no outgoing connection`); return null }
       id = next.toNode
     }
@@ -303,10 +318,12 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         const conn = lineFrom(port)
         const share = shares[port]
         if (!conn || !(share > 0)) continue
-        const to = resolveTarget(conn.toNode, conn.id)
+        const through: string[] = []
+        const to = resolveTarget(conn.toNode, conn.id, through)
         if (!to) { ok = false; continue }
         const toStep = nodes.get(to)?.type === 'processor'
-        routes.push(port === 'nigo' && toStep ? { to, share, rework: true } : { to, share })
+        const notInGoodOrder = port === 'nigo' || through.some((id) => reworkExits.has(id))
+        routes.push(notInGoodOrder && toStep ? { to, share, rework: true } : { to, share })
       }
 
       const limit = outside ? undefined : (p?.newWorkLimit as NewWorkLimit | undefined)
@@ -320,7 +337,7 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
         if (issues.length) ok = false
         let divertTo: string | undefined
         if (limit.whenFull === 'sendOutside') {
-          const problem = overflowProblem(workflow, n.id)
+          const problem = overflowProblem(mapHolding(drawn, n.id), n.id)
           if (problem) errors.push({ id: n.id, message: `Step "${name}": ${problem}`, fixOverflow: true })
           divertTo = (purple && resolveTarget(purple.toNode, purple.id)) ?? undefined
           if (divertTo === undefined) ok = false

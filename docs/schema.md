@@ -44,7 +44,8 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 
 ## Current state
 - `nodes`: the boxes. Each has `id`, `type`, `position` (`x`, `y`), `label` and `params`.
-  The types are `input`, `processor` (a step), `junction` and `endpoint`.
+  The types are `input`, `processor` (a step), `junction` and `endpoint`. A `processor` with an `inside` is a
+  sub-process, see below.
 - `connections`: the arrows. Each has `id`, `fromNode`, `fromPort`, `toNode` and `toPort`.
 - `stages` and `lanes` (swimlanes): optional lists that divide the map, left to right and top to bottom. Each
   entry has an `id`, a `name` and `from`, where its line is (`x` for a stage, `y` for a swimlane). The first has no
@@ -62,6 +63,19 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 before) or `"sendOutside"` (leaves by `overflow`, the purple dot, which only this choice uses). A step with
 `outside: true` is work done by others, such as a vendor: only its handle time counts, around the clock, and any
 people, hours, times by work type or limit are not used.
+
+### Sub-processes
+A `processor` with an `inside` is a sub-process: a step with a map of its own (SIM-129). It has no `params`. `inside`
+holds `nodes`, `connections` and optional `stages` and `lanes`, like `currentState`, with these differences:
+
+- It has `processor` and `junction` boxes, exactly one `wayin` (leaves by `claims`) and any number of `wayout` boxes
+  (arrive by `claims`). It has no `input` or `endpoint`, and no sub-process of its own.
+- Each `wayout` has `params.port`: the dot on the outer box that its work leaves by (`igo`, `nigo`, `escalate` or
+  `overflow`), each used once. The outer box has only the dots that have a `wayout`.
+- Ids are unique across the main map and every `inside`.
+
+A run replaces the box with the steps inside it. Work sent back to a step by the `nigo` way out counts as rework.
+Copies of the app from before SIM-129 open the file, but show the box as a step without settings and will not run it.
 
 ## Future states
 Each has an `id`, a `name` and `changes`: a list of differences from the current state, each with a

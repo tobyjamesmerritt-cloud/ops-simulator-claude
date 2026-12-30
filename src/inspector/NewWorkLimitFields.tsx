@@ -10,12 +10,12 @@ import { Field, inputClass, NumberField } from './fields'
 
 /** How much new work a step takes, and what happens to the rest (SIM-117). */
 export default function NewWorkLimitFields({ stepId, limit, people }: { stepId: string; limit: NewWorkLimit | undefined; people: number }) {
-  const workflow = useWorkflowStore((s) => s.workflow)
-  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
+  const workflow = useWorkflowStore((s) => s.map)
+  const setMap = useWorkflowStore((s) => s.setMap)
   const fixOverflow = useFixOverflow()
   const set = (next: NewWorkLimit | undefined, what: string, box?: string): void => {
-    const current = useWorkflowStore.getState().workflow
-    setWorkflow(setNewWorkLimit(current, stepId, next), {
+    const current = useWorkflowStore.getState().map
+    setMap(setNewWorkLimit(current, stepId, next), {
       description: `Change ${describeNode(current, stepId)}: ${what}`,
       box: box && `${stepId} newWorkLimit ${box}`,
     })

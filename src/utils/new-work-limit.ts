@@ -25,7 +25,7 @@ export const isOutside = (node: WorkflowNode | undefined): boolean => node?.type
 
 /** The step has a purple dot. */
 export const sendsOutside = (node: WorkflowNode | undefined): boolean =>
-  node?.type === 'processor' && !isOutside(node) && paramsOf(node).newWorkLimit?.whenFull === 'sendOutside'
+  node?.type === 'processor' && !node.inside && !isOutside(node) && paramsOf(node).newWorkLimit?.whenFull === 'sendOutside'
 
 /** New items the whole step takes in a day or week. NaN when a number is missing. */
 export function stepLimit(limit: Pick<NewWorkLimit, 'perPerson'>, people: number): number {
@@ -48,7 +48,7 @@ export function newWorkLimitIssues(limit: NewWorkLimit, people: number): string[
 export function vendorTarget(workflow: Workflow, stepId: string): { node: string; port: string } | undefined {
   const own = workflow.connections.find((c) => c.fromNode === stepId && c.fromPort === 'igo')
   if (own) return { node: own.toNode, port: own.toPort }
-  const end = workflow.nodes.find((n) => n.type === 'endpoint')
+  const end = workflow.nodes.find((n) => n.type === 'endpoint' || (n.type === 'wayout' && n.params?.port === 'igo'))
   return end && { node: end.id, port: 'claims' }
 }
 

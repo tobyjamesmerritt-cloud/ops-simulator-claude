@@ -14,6 +14,9 @@ export const STEP_OUTPUTS = [
  */
 export const OVERFLOW_OUTPUT = { id: 'overflow', dot: 'purple', name: 'Sent outside (everyone is full)', colour: '#A855F7' } as const
 
+/** The single way out of a sub-process, drawn plain like a step's. */
+export const plainWhenAlone = <T extends { id: string }>(ways: readonly T[]) => (ways.length === 1 && ways[0].id === 'igo' ? ONE_EXIT : ways)
+
 export type StepOutput = (typeof STEP_OUTPUTS)[number]
 
 /** For example: green dot, "In good order (IGO)". */

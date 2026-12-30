@@ -2,17 +2,22 @@
 import type { Edge, Node } from '@xyflow/react'
 import type { Workflow } from '../types'
 import { overflowProblem, sendsOutside } from '../utils/new-work-limit'
+import { subProcessTimes } from '../utils/sub-process-times'
+import { stepsInside } from './sub-process-edit'
+import { waysOutOf } from '../utils/sub-process'
 import { stepSplits } from './workflow-edit'
 
 export function toFlowElements(workflow: Workflow): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = workflow.nodes.map((n) => ({
     id: n.id,
-    type: n.type,
+    type: n.inside ? 'subprocess' : n.type,
+    // Work always needs its way in.
+    ...(n.type === 'wayin' && { deletable: false }),
     position: { ...n.position },
     data: {
       label: n.label,
       params: n.params,
-      ...(n.type === 'processor' ? {
+      ...(n.inside ? { ways: waysOutOf(n), steps: stepsInside(n), times: subProcessTimes(workflow, n) } : n.type === 'processor' ? {
         splits: stepSplits(workflow, n.id),
         // A line in the file keeps its dot, so that it can be seen and removed.
         ...(sendsOutside(n) || workflow.connections.some((c) => c.fromNode === n.id && c.fromPort === 'overflow') ? { overflow: true } : {}),
