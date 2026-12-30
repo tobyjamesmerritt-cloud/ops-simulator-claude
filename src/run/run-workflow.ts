@@ -43,6 +43,9 @@ export type ChunkResponse =
   | { ok: true; runs: ReplicationRun[] }
   | { ok: false; message: string }
 
+/** What a worker sends: first that its code has loaded, then the answer for its chunk. */
+export type WorkerMessage = { loaded: true } | ChunkResponse
+
 /** Runs one chunk somewhere (this thread, a worker) and resolves with its runs. */
 export type ChunkExecutor = (request: ChunkRequest, signal?: AbortSignal) => Promise<ReplicationRun[]>
 
