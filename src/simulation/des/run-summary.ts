@@ -17,7 +17,7 @@
  *
  * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
  */
-import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline } from './network'
+import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline, type TimeSplit, type WaitTime } from './network'
 import { type Summary } from './replications'
 
 const DAY = 1440
@@ -186,6 +186,27 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
   heldFrom?: Record<string, Range>
 }
 
+/**
+ * Where the time of finished items went, as ranges across runs. Each figure is a run's mean
+ * per item. Within one run they add up exactly; the medians of several runs need not.
+ */
+export interface TimeSplitSummary {
+  touch: Range
+  /** All waiting together. */
+  waiting: Range
+  /** By party, in the order the model names them. No party: time without a label. */
+  parties: PartySummary[]
+}
+
+export interface PartySummary {
+  party?: string
+  minutes: Range
+  /** Part of all waiting, 0 to 1. n = 0 when nothing waited. */
+  share: Range
+  /** What makes it up. One entry for each kind and reason. */
+  waits: (Pick<WaitTime, 'kind' | 'reason'> & { minutes: Range })[]
+}
+
 export interface NetworkSummary {
   replications: number
   baseSeed: number
@@ -195,6 +216,9 @@ export interface NetworkSummary {
   workInProgressAtEnd: Range
   waitingExternallyAtEnd: Range
   meanTimeInNetwork: Range
+  timeSplit: TimeSplitSummary
+  /** By work type id. Present only when the model has work types. */
+  timeSplitByType?: Record<string, TimeSplitSummary>
   meanReworkPerItem: Range
   /** Status contacts about open work (all zero without failure demand). */
   failureDemand: { [K in keyof FailureDemandSummary]: Range }
@@ -244,6 +268,27 @@ function rangesByIndex(series: number[][]): Range[] {
   const out: Range[] = []
   for (let i = 0; i < len; i++) out.push(rangeOf(series.map((s) => (i < s.length ? s[i] : NaN))))
   return out
+}
+
+/** Every run of a model has the same waits in the same order, so they are matched by position. */
+function timeSplitSummary(runs: TimeSplit[]): TimeSplitSummary {
+  const waiting = runs.map((r) => total(r.waits.map((w) => w.minutes)))
+  const { waits } = runs[0]
+  const at = (i: number): number[] => runs.map((r) => r.waits[i].minutes)
+  return {
+    touch: rangeOf(runs.map((r) => r.touch)),
+    waiting: rangeOf(waiting),
+    parties: [...new Set(waits.map((w) => w.party))].map((party) => {
+      const own = waits.flatMap((w, i) => (w.party === party ? [i] : []))
+      const minutes = runs.map((_, run) => total(own.map((i) => at(i)[run])))
+      return {
+        party,
+        minutes: rangeOf(minutes),
+        share: rangeOf(minutes.map((m, run) => (waiting[run] > 0 ? m / waiting[run] : NaN))),
+        waits: own.map((i) => ({ kind: waits[i].kind, reason: waits[i].reason, minutes: rangeOf(at(i)) })),
+      }
+    }),
+  }
 }
 
 /** Work held before a step: how much at the end of each day, and where it was at the end of the run. */
@@ -353,6 +398,10 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
     workInProgressAtEnd: pick((r) => r.workInProgressAtEnd),
     waitingExternallyAtEnd: pick((r) => r.waitingExternallyAtEnd),
     meanTimeInNetwork: pick((r) => r.meanTimeInNetwork),
+    timeSplit: timeSplitSummary(runs.map((r) => r.result.timeSplit)),
+    ...(model.workTypes !== undefined
+      ? { timeSplitByType: Object.fromEntries(model.workTypes.map((t) => [t, timeSplitSummary(runs.map((r) => r.result.workTypes![t].timeSplit))])) }
+      : {}),
     meanReworkPerItem: pick((r) => r.meanReworkPerItem),
     failureDemand: {
       contacts: pick((r) => r.failureDemand.contacts),
