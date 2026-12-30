@@ -45,6 +45,7 @@ import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, mixIssues, oneTouch, ownMix, timeIssues, typesWithMix, workTypeIssues, workTypeName, type EngineType } from './work-types'
 import { closedGroup, createsAt, groupName, groupOfType, groupsOf, hasGroups, inputGroup, typesInGroup } from './work-groups'
+import { groupGuide } from './group-guide'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -508,6 +509,12 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
     used.forEach(({ role }, i) => {
       if (low.some((w) => w.path === `teams[${i}].shrinkage`)) warn(`Shrinkage of role "${roleName(role)}"`, role.shrinkagePercent)
     })
+  }
+  if (errors.length === 0 && hasGroups(workflow)) {
+    for (const g of groupsOf(workflow)) {
+      if (typesInGroup(workflow, g.id).length === 0 || groupGuide(workflow, g.id).arrives.length > 0) continue
+      warnings.push({ id: '', message: `Nothing on the map brings in ${groupName(g)}, so this run has none. On the Work types screen, choose the input that does.` })
+    }
   }
   if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
   return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, roles: used.map((r) => r.role), limits, outside: outsideSteps, parties }

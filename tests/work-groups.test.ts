@@ -10,6 +10,7 @@ import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import type { CreatesWork, Workflow } from '../src/types'
 import { compileWorkflow } from '../src/utils/compile-workflow'
 import { subProcessTimes } from '../src/utils/sub-process-times'
+import { bringIn, createAt, groupGuide } from '../src/utils/group-guide'
 import {
   addGroup, groupsByStep, newCreates, removeGroup, renameGroup, scaleShares, typesAt, typesInGroup, whyKeepGroup,
 } from '../src/utils/work-groups'
@@ -205,6 +206,31 @@ describe('a call that creates a claim', () => {
     let w = updateNode(office(), 'step-2', { params: { timeByType: { 'type-1': { type: 'constant', value: 100 }, 'type-2': { type: 'constant', value: 20 } } } })
     w = turnIntoSubProcess(w, 'step-2')
     expect(subProcessTimes(w, w.nodes.find((n) => n.id === 'step-2')!)!.work).toBeCloseTo(80)
+  })
+})
+
+describe('the screen says how each group moves', () => {
+  it('in words, with where it comes in, what it creates and what just ends', () => {
+    expect(groupGuide(office(), 'group-2')).toMatchObject({
+      arrives: ['Comes in at New input.'],
+      creates: [{ text: 'At Phones, each finished FNOL call creates one new item in Claims, and Inquiry call just ends.' }],
+      canCreateAt: [],
+    })
+    expect(groupGuide(office(), 'group-1')).toMatchObject({
+      arrives: ['Comes in at New input.', 'Created at Phones, from finished Calls.'],
+      creates: [],
+    })
+  })
+
+  it('what is missing can be set from there, and the run warns about it', () => {
+    const missing = updateNode(office(null), 'input-1', { params: { groupId: undefined } })
+    expect(groupGuide(missing, 'group-2')).toEqual({ arrives: [], created: false, creates: [], canCreateAt: [] })
+    const warned = (w: Workflow): boolean => compileWorkflow(w).warnings.some((x) => x.message.startsWith('Nothing on the map brings in Calls'))
+    expect(warned(missing)).toBe(true)
+    const w = bringIn(missing, 'input-1', 'group-2')
+    expect(warned(w)).toBe(false)
+    expect(groupGuide(w, 'group-2').canCreateAt.map((n) => n.id)).toContain('step-1')
+    expect(groupGuide(createAt(w, 'step-1'), 'group-2').creates[0].text).toBe('At Phones, each finished FNOL call or Inquiry call creates one new item in Claims.')
   })
 })
 
