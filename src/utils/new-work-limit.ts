@@ -43,6 +43,9 @@ export function firstStepInside(box: WorkflowNode | undefined): WorkflowNode | u
 export const purpleLine = (connections: readonly Connection[], stepId: string): Connection | undefined =>
   connections.find((c) => c.fromNode === stepId && c.fromPort === 'overflow')
 
+/** On the inside of a sub-process: the way out for extra work, when it has one. */
+export const purpleWayOut = (map: Workflow): WorkflowNode | undefined => map.nodes.find((n) => wayOutPort(n) === 'overflow')
+
 /** Extra work sent outside by the first step of this sub-process has no line to follow inside it. */
 const stuckInside = (box: WorkflowNode): boolean => {
   const first = firstStepInside(box)
@@ -93,6 +96,32 @@ export function vendorFor(workflow: Workflow, stepId: string): WorkflowNode | un
   })
 }
 
+export interface UnusedWayOut {
+  why: string
+  /** The step whose extra work can leave by it, when the app can set that up. */
+  stepId?: string
+}
+
+/**
+ * Why no work leaves by the purple way out of the sub-process `boxId`, and which step could use
+ * it (SIM-141). Null when it has a line, or when there is no such way out.
+ */
+export function unusedWayOut(workflow: Workflow, boxId: string): UnusedWayOut | null {
+  const box = workflow.nodes.find((n) => n.id === boxId)
+  const inner = box ? insideOf(box) : []
+  const lines = box?.inside?.connections ?? []
+  const wayOut = inner.find((n) => wayOutPort(n) === 'overflow')
+  if (!wayOut || lines.some((c) => c.toNode === wayOut.id)) return null
+  const nothing = 'Nothing leaves by this yet. It is for new work that a full step sends outside.'
+  const named = (n: WorkflowNode): string => `“${n.label || n.id}”`
+  const waiting = inner.find((n) => sendsOutside(n) && !purpleLine(lines, n.id))
+  if (waiting) return { why: `${nothing} ${named(waiting)} sends extra work outside, but its purple dot isn’t connected to this.`, stepId: waiting.id }
+  const first = firstStepInside(box)
+  if (!first) return { why: `${nothing} First draw a line from the way in to a step with people.` }
+  if (sendsOutside(first)) return { why: `${nothing} ${named(first)} already sends its extra work to a step in here, so you can delete this.` }
+  return { why: `${nothing} So far no step in here does that: a step gets a purple dot once its limit on new work sends the rest outside.`, stepId: first.id }
+}
+
 /**
  * The warning when a step or sub-process sends work outside and the work has nowhere to go;
  * null when there is no such problem. `fixOverflow` puts it right.
@@ -105,6 +134,8 @@ export function overflowProblem(workflow: Workflow, stepId: string): string | nu
     return `You’ve chosen to send extra work outside, but inside the sub-process the purple dot of “${first.label || first.id}” isn’t connected.`
   }
   if (!(step.inside ? passesOnExtraWork(step) : sendsOutside(step)) || purpleLine(workflow.connections, stepId)) return null
+  const wayOut = purpleWayOut(workflow)
+  if (wayOut) return `You’ve chosen to send extra work outside, but the purple dot isn’t connected to the way out “${wayOut.label}”.`
   const vendor = vendorFor(workflow, stepId)
   if (!vendor && workflow.nodes.some(isOutside)) {
     return 'You’ve chosen to send extra work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'
