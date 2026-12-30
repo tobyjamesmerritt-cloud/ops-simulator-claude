@@ -102,6 +102,23 @@ describe('a team that does several steps', () => {
     expect(waits(['b', 'a'])).toEqual([40, 20, 100])
   })
 
+  it('takes work stopped at the same moment by priority and then by age, in any order of the steps', () => {
+    // Two people on Monday, one on Tuesday. Both have an item in hand at 17:00; b's is older.
+    const waits = (order: string[], priority?: string[]) => {
+      const shifts: ShiftTemplate[] = [
+        { name: 'Mon', start: '09:00', end: '17:00', days: ['mon'], headcount: 2 },
+        { name: 'Tue', start: '09:00', end: '17:00', days: ['tue'], headcount: 1 },
+      ]
+      const m = model({ shifts, shiftEndCutoffMinutes: 0, priority }, order.map((id) => step(id, 200)), [at('x', 'a', 16 * 60 + 1), at('y', 'b', 16 * 60)])
+      const r = runNetwork(m, { duration: DAY + 13 * 60, seed: 1 }) // Only one is done by 13:00.
+      return [r.steps.a.completed, r.steps.b.completed]
+    }
+    for (const order of [['a', 'b'], ['b', 'a']]) {
+      expect(waits(order)).toEqual([0, 1])
+      expect(waits(order, ['a'])).toEqual([1, 0])
+    }
+  })
+
   it('has people who start at different times (SIM-125)', () => {
     const shifts: ShiftTemplate[] = [
       { name: 'Early', start: '08:00', end: '16:00', days: MON_TO_FRI, headcount: 6 },
@@ -201,6 +218,24 @@ describe('a team that does several steps', () => {
     expect(o.a.minutesToClear).toBeCloseTo(1000)
     expect(o.b.minutesToClear).toBe(o.a.minutesToClear)
     expect([o.a.fallingBehind, o.b.fallingBehind]).toEqual([false, true])
+  })
+
+  it('does not call a step behind when it always goes first in a team that is short of time', () => {
+    const s = runReplications(model(
+      { shifts: dayShift(10), priority: ['hot'] }, [step('hot', 10), step('cold', 60)],
+      [{ id: 'h', interarrival: exponential(DAY), routes: [{ to: 'hot', share: 100 }] }, { id: 'c', interarrival: exponential(15), routes: [{ to: 'cold', share: 100 }] }],
+    ), { duration: 28 * DAY, replications: 10 })
+    expect(s.steps.hot.overload.runsFallingBehind).toBe(0)
+    expect(s.steps.hot.overload.minutesToClear.p90).toBeLessThan(60)
+    expect(s.steps.cold.overload.runsFallingBehind).toBe(10)
+    expect(s.teams!.team.overload.runsFallingBehind).toBe(10)
+  })
+
+  it('does not call a team behind for work that was there at the start', () => {
+    const m = { ...model({ shifts: dayShift(1) }, [step('a', 10), step('b', 10)], [at('none', 'a')]), startingInventory: [{ at: 'a', count: 5 }] }
+    const s = runReplications(m, { duration: 2 * DAY, replications: 2, startDate: '2027-01-02' })
+    expect(s.steps.a.waitingAtEnd.p50).toBe(5)
+    expect([s.teams!.team.overload.runsFallingBehind, s.steps.a.overload.runsFallingBehind]).toEqual([0, 0])
   })
 
   it('reports the team as ranges over the repeats', () => {

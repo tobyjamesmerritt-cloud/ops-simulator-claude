@@ -94,24 +94,26 @@ function workBalance(st: StepTimeline, periodEnd: number[]): Pick<StepOverload, 
 export interface TeamOverload {
   /** The team got more work than it had time for, so work was left waiting. */
   fallingBehind: boolean
-  /** Minutes of work that reached its steps per day, at each step's average handle time. */
+  /** Minutes of work that reached its steps per day, at each step's average handle time. NaN if it started nothing. */
   neededPerDay: number
   /** Minutes per day that its workers had for work. */
   workablePerDay: number
-  /** Minutes to work through everything waiting at its steps, at the pace of the run. */
+  /** Minutes to work through everything waiting at its steps, at the pace of the run. NaN if it started nothing. */
   minutesToClear: number
 }
 
 /**
- * The balance of a team as a whole. A step of a team can't be judged alone: time that the
- * team has left could go to any step, so several steps would each count all of it.
+ * The work of some of a team's steps against the time of the whole team. A step can't be
+ * judged alone: time that the team has left could go to any step, so several steps would each
+ * count all of it. `steps` are the ones judged, and `all` is every step the team does.
  */
-function teamBalance(steps: StepTimeline[], periodEnd: number[]): TeamOverload {
+function teamBalance(steps: StepTimeline[], all: StepTimeline[], periodEnd: number[]): TeamOverload {
   const firsts = steps.map((st) => st.arrived.findIndex((n) => n > 0)).filter((i) => i >= 0)
   const first = firsts.length > 0 ? Math.min(...firsts) : 0
   const days = ((periodEnd[periodEnd.length - 1] ?? 0) - (first > 0 ? periodEnd[first - 1] : 0)) / DAY
   const handleAll = steps.reduce((n, st) => n + total(st.handleMinutes), 0)
   const startedAll = steps.reduce((n, st) => n + total(st.started), 0)
+  let arrived = 0
   let needed = 0
   let waiting = 0
   let waitingMinutes = 0
@@ -120,15 +122,16 @@ function teamBalance(steps: StepTimeline[], periodEnd: number[]): TeamOverload {
     // Nobody got to this step: the team's average is the best there is.
     const each = started > 0 ? total(st.handleMinutes) / started : handleAll / startedAll
     const left = st.waitingAtEnd[st.waitingAtEnd.length - 1] ?? 0
+    arrived += total(st.arrived)
     if (total(st.arrived) > 0) needed += total(st.arrived) * each
     if (left > 0) waitingMinutes += left * each
     waiting += left
   }
   // A step's workable time leaves out what the team spent on the others, so add that back.
-  const workable = total(steps[0].workableMinutes.slice(first)) +
-    steps.slice(1).reduce((n, st) => n + total(st.busyMinutes.slice(first)), 0)
+  const workable = total(all[0].workableMinutes.slice(first)) +
+    all.slice(1).reduce((n, st) => n + total(st.busyMinutes.slice(first)), 0)
   return {
-    fallingBehind: waiting > 0 && (workable === 0 || needed > workable),
+    fallingBehind: waiting > 0 && arrived > 0 && (workable === 0 || needed > workable),
     neededPerDay: needed / days,
     workablePerDay: workable / days,
     minutesToClear: waiting === 0 ? 0 : workable > 0 ? (waitingMinutes / workable) * days * DAY : NaN,
@@ -137,16 +140,32 @@ function teamBalance(steps: StepTimeline[], periodEnd: number[]): TeamOverload {
 
 type Staffed = Pick<NetworkModel, 'steps' | 'teams'>
 
-/** Each team in one run. Teams that do one step are judged by that step's own rule. */
+/** Each team in one run, over all its steps. */
 export function detectTeamOverload(timeline: NetworkTimeline, model: Staffed): Record<string, TeamOverload> {
-  return Object.fromEntries((model.teams ?? []).map((t) => [
-    t.id, teamBalance(model.steps.filter((s) => s.team === t.id).map((s) => timeline.steps[s.id]), timeline.periodEnd),
-  ]))
+  return Object.fromEntries((model.teams ?? []).map((t) => {
+    const all = model.steps.filter((s) => s.team === t.id).map((s) => timeline.steps[s.id])
+    return [t.id, teamBalance(all, all, timeline.periodEnd)]
+  }))
 }
 
 /**
- * Applies the overload rule to one run's timeline. Give the model when it has teams: steps that
- * share a team fall behind together, when the team does and they have work waiting. The timeline's periods must fit
+ * How a step that shares its team stands: the work that goes before it or level with it,
+ * against the team's time. Undefined for a step that has its workers to itself.
+ */
+function sharedStepBalance(timeline: NetworkTimeline, model: Staffed, id: string): TeamOverload | undefined {
+  const team = model.teams?.find((t) => t.id === model.steps.find((s) => s.id === id)?.team)
+  const ids = model.steps.filter((s) => team !== undefined && s.team === team.id).map((s) => s.id)
+  if (ids.length < 2) return undefined
+  const priority = team!.priority ?? []
+  const place = priority.indexOf(id)
+  const judged = place < 0 ? ids : priority.slice(0, place + 1)
+  const of = (list: string[]): StepTimeline[] => list.map((x) => timeline.steps[x])
+  return teamBalance(of(judged), of(ids), timeline.periodEnd)
+}
+
+/**
+ * Applies the overload rule to one run's timeline. Give the model when it has teams: a step
+ * that shares a team is behind when the team is short of time for it and what goes before it. The timeline's periods must fit
  * whole into a day (bucketMinutes divides 1440: e.g. 60, 360, 1440).
  */
 export function detectOverload(
@@ -162,7 +181,6 @@ export function detectOverload(
   }
   const dayEnds = dayEndPeriods(timeline.periodEnd)
 
-  const teams = model ? detectTeamOverload(timeline, model) : {}
   const out: Record<string, StepOverload> = {}
   for (const [id, st] of Object.entries(timeline.steps)) {
     const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, ...workBalance(st, timeline.periodEnd), backlogByDay: [], intakeByDay: [] }
@@ -184,12 +202,11 @@ export function detectOverload(
         }
       }
     })
-    const teamId = model?.steps.find((s) => s.id === id)?.team
-    if (teamId !== undefined && model!.steps.filter((s) => s.team === teamId).length > 1) {
-      const team = teams[teamId]
-      res.fallingBehind = team.fallingBehind && st.waitingAtEnd[st.waitingAtEnd.length - 1] > 0
-      // Oldest first, a new item waits for everything the team has waiting, at any step.
-      if (!model!.teams!.find((t) => t.id === teamId)!.priority?.length) res.minutesToClear = team.minutesToClear
+    const shared = model && sharedStepBalance(timeline, model, id)
+    if (shared) {
+      res.fallingBehind = shared.fallingBehind && st.waitingAtEnd[st.waitingAtEnd.length - 1] > 0
+      // A new item waits for all that goes before it, at any of the team's steps.
+      res.minutesToClear = shared.minutesToClear
     }
     out[id] = res
   }

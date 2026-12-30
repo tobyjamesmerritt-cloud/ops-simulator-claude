@@ -1981,6 +1981,9 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   /** The item `nextInQueue` would take from a step, stopped work aside. */
   const peekQueue = (s: StepState): WorkItem | undefined => s.rework.peek() ?? s.firstPass.peek()
 
+  /** Below 0 when the team puts the first step before the second, 0 when it makes no difference. */
+  const rankLead = (a: number, b: number): number => (steps[a].rank === steps[b].rank ? 0 : steps[a].rank - steps[b].rank)
+
   /** The step that a free worker goes to next; undefined when nothing is waiting. See `TeamConfig`. */
   const nextStep = (c: Crew): number | undefined => {
     if (c.steps.length === 1) return c.steps[0]
@@ -1988,13 +1991,18 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     let first: WorkItem | undefined
     for (const si of c.steps) {
       const stopped = steps[si].resume[0]
-      if (stopped && (first === undefined || stopped.enteredStepAt < first.enteredStepAt)) [best, first] = [si, stopped]
+      if (!stopped) continue
+      // Work is often stopped at the same moment. Then it goes in the order of any other work.
+      const lead = first === undefined || best === undefined
+        ? -1
+        : stopped.enteredStepAt - first.enteredStepAt || rankLead(si, best) || (isOlder(stopped, first) ? -1 : 1)
+      if (lead < 0) [best, first] = [si, stopped]
     }
     if (best !== undefined) return best
     for (const si of c.steps) {
       const item = peekQueue(steps[si])
       if (!item) continue
-      const lead = best === undefined ? -1 : Math.sign(steps[si].rank - steps[best].rank) || 0
+      const lead = best === undefined ? -1 : rankLead(si, best)
       if (lead < 0 || (lead === 0 && isOlder(item, first as WorkItem))) [best, first] = [si, item]
     }
     return best
