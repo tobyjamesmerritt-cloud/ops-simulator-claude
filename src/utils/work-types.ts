@@ -8,7 +8,7 @@
 import type { ClosedWithoutPayment, WorkType } from '../project/project'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import type { Sampler } from '../simulation/des/distributions'
-import type { ProcessorParams, StepTime, Workflow } from '../types'
+import type { InputParams, ProcessorParams, StepTime, Workflow, WorkflowNode } from '../types'
 
 const SHARE_TOLERANCE = 1e-9
 const tidy = (n: number): number => +n.toFixed(6)
@@ -54,12 +54,30 @@ export function updateWorkType(workflow: Workflow, id: string, change: Partial<O
   return { ...workflow, workTypes: workTypesOf(workflow).map((t) => (t.id === id ? { ...t, ...change } : t)) }
 }
 
-/** Removes a work type and every time a step kept for it. */
+/** The input's own mix, or undefined when it uses the shared one. */
+export const ownMix = (node: WorkflowNode): InputParams['workTypeMix'] =>
+  node.type === 'input' ? (node.params as Partial<InputParams> | undefined)?.workTypeMix : undefined
+
+/** The work types with the shares one input has. Without a mix of its own, the shared shares. */
+export function typesWithMix(types: readonly WorkType[], mix: Record<string, number> | undefined): readonly WorkType[] {
+  return mix ? types.map((t) => ({ ...t, sharePercent: mix[t.id] ?? 0 })) : types
+}
+
+/** Each work type's share as a mix, for an input to start from or change. */
+export const mixOf = (types: readonly WorkType[]): Record<string, number> => Object.fromEntries(types.map((t) => [t.id, t.sharePercent]))
+
+/** Removes a work type, with every time a step and every share an input kept for it. */
 export function removeWorkType(workflow: Workflow, id: string): Workflow {
   return {
     ...workflow,
     workTypes: workTypesOf(workflow).filter((t) => t.id !== id),
     nodes: workflow.nodes.map((n) => {
+      const mix = ownMix(n)
+      if (mix) {
+        const { [id]: _old, ...others } = mix
+        // Without any work types left there is nothing to mix.
+        return { ...n, params: { ...n.params, workTypeMix: workTypesOf(workflow).some((t) => t.id !== id) ? others : undefined } }
+      }
       const times = (n.params as Partial<ProcessorParams> | undefined)?.timeByType
       return times && id in times ? { ...n, params: { ...n.params, timeByType: withStepTime(times, id, undefined) } } : n
     }),
@@ -94,19 +112,31 @@ export function workTypeIssues(types: readonly WorkType[], closed?: ClosedWithou
   const out: string[] = []
   for (const t of types) {
     const at = `Work type "${workTypeName(t)}"`
-    if (!(t.sharePercent >= 0 && t.sharePercent <= 100)) out.push(`${at}: the share of volume must be between 0% and 100%.`)
+    if (!shareOk(t)) out.push(`${at}: the share of volume must be between 0% and 100%.`)
     if (!(t.touches > 0 && Number.isFinite(t.touches))) out.push(`${at}: touches must be more than 0.`)
     out.push(...timeIssues(t.touchTime).map((m) => `${at}, touch time: ${m}.`))
   }
-  const total = totalShare(types)
-  if (types.length > 0 && Number.isFinite(total) && !sharesTotal100(types)) {
-    out.push(`Work type shares must total exactly 100% (they total ${total}%).`)
-  }
+  const total = totalIssue(types)
+  if (total) out.push(`Work type shares ${total}`)
   if (closed) {
     if (!(closed.sharePercent >= 0 && closed.sharePercent <= 100)) out.push('Closed without payment: the share must be between 0% and 100%.')
     out.push(...timeIssues(closed.touchTime).map((m) => `Closed without payment, touch time: ${m}.`))
   }
   return out
+}
+
+const shareOk = (t: WorkType): boolean => t.sharePercent >= 0 && t.sharePercent <= 100
+
+function totalIssue(types: readonly WorkType[]): string | null {
+  const total = totalShare(types)
+  return types.length > 0 && Number.isFinite(total) && !sharesTotal100(types) ? `must total exactly 100% (they total ${total}%).` : null
+}
+
+/** What stops a run in the shares of one input, from `typesWithMix`. */
+export function mixIssues(types: readonly WorkType[]): string[] {
+  const out = types.filter((t) => !shareOk(t)).map((t) => `the share of "${workTypeName(t)}" must be between 0% and 100%.`)
+  const total = totalIssue(types)
+  return total ? [...out, `its work type shares ${total}`] : out
 }
 
 export function sharesTotal100(types: readonly WorkType[]): boolean {
@@ -122,7 +152,7 @@ export function targetIssue({ halfClosedDays: half, mostClosedDays: most }: NonN
 /** One kind of work as the engine sees it. */
 export interface EngineType {
   id: string
-  /** Percent of all volume. */
+  /** Percent of the volume the shares are for: all of it, or one input's. */
   share: number
   /** The work type it comes from. None when the project has no work types. */
   workType?: WorkType

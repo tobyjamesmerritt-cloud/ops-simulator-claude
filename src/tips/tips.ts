@@ -29,7 +29,8 @@ export const TIPS = {
   timeOutside: 'How long an item is away, from being sent until it is done. A day is 24 hours here.',
   shrinkage: 'Of the time you pay for, the part people are not available to work. 10% means about 54 minutes of a 9-hour day.',
 
-  workTypeShare: 'How much of all the work is of this type. All types together must total exactly 100%.',
+  workTypeShare: 'How much of the work is of this type. All types together must total exactly 100%. An input can have a mix of its own: right-click it on the map and choose Properties.',
+  ownMix: 'Give this input different shares from the Work types screen. For example, one channel may bring in only new claims while another brings a blend.',
   touches: 'How many times someone works on it from start to finish, on average.',
   touchTime: 'Hands-on time for the whole piece of work, all touches together.',
   target: 'When you want this work to be closed. Results do not compare with it yet, and it never changes a run.',

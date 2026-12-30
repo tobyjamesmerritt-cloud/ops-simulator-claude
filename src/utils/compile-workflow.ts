@@ -16,7 +16,8 @@
  *                its people together. An outside step has no limit on people.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
- * - work types -> the engine's types, with the same mix at every input. A step takes its
+ * - work types -> the engine's types. An input uses the shared mix unless it has a
+ *                `workTypeMix` of its own (SIM-124). A step takes its
  *                handle time for each, unless `timeByType` says otherwise (SIM-54).
  *
  * Nothing is defaulted silently: a missing or inconsistent setting is an error, and a
@@ -32,7 +33,7 @@ import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
-import { engineTypes, oneTouch, timeIssues, workTypeIssues, workTypeName, type EngineType } from './work-types'
+import { engineTypes, mixIssues, oneTouch, ownMix, timeIssues, typesWithMix, workTypeIssues, workTypeName, type EngineType } from './work-types'
 import { shrinkageFromPercent, shrinkagePercentIssue, shrinkagePercentOf } from './shrinkage-setting'
 
 export const MINUTES_PER_HOUR = 60
@@ -168,7 +169,6 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
   const typeIssues = workTypeIssues(workTypes, closed)
   for (const message of typeIssues) err('', message)
   const types = typeIssues.length === 0 ? engineTypes(workTypes, closed) : []
-  const mix = types.length > 0 ? { mix: types.map((t) => ({ type: t.id, share: t.share })) } : {}
   const closing = types.some((t) => t.closes)
     ? {
         step: closingNode(workflow, 'processor', closed!.stepId, 'step that closes it', err),
@@ -201,11 +201,16 @@ export function compileWorkflow(workflow: Workflow): CompileResult {
       const shape = (p?.arrivalShape ?? {}) as ArrivalShape
       const shapeIssues = SHAPE_KINDS.flatMap((kind) => (shape[kind] && shapeIssue(kind, shape[kind])) || [])
       for (const message of shapeIssues) err(n.id, `Input "${name}": ${message}`)
+      const own = ownMix(n)
+      const inputTypes = typesWithMix(workTypes, own)
+      const inputMixIssues = own ? mixIssues(inputTypes) : []
+      for (const message of inputMixIssues) err(n.id, `Input "${name}": ${message}`)
+      const mix = types.length > 0 ? { mix: engineTypes(inputTypes, closed).map((t) => ({ type: t.id, share: t.share })) } : {}
       const conn = outgoing.get(n.id)?.[0]
       if (!conn) err(n.id, `Input "${name}" has no line. Drag from its blue dot to the step that receives the work.`)
       const to = conn ? resolveTarget(conn.toNode, conn.id) : null
       if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
-      if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to && shapeIssues.length === 0) {
+      if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to && shapeIssues.length === 0 && inputMixIssues.length === 0) {
         const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
         const arrivals = shape.hourly || shape.weekly
           ? { pattern: { perDay: averagePerDay(p), hourly: shape.hourly, weekly: shape.weekly } }
@@ -436,7 +441,15 @@ function closingNode(
  * run would do more or less than their touch time. Work that comes back counts as a touch again.
  */
 function touchWarnings(workflow: Workflow, model: NetworkModel, types: readonly EngineType[]): CompileIssue[] {
-  const regular = types.filter((t) => t.workType && !t.closes && t.share > 0)
+  // Average arrivals a day: in all, and of each type, because inputs can have their own mix.
+  const meanInterarrival: Record<string, number> = {}
+  const arrivals = new Map<string, number>()
+  for (const source of model.sources) {
+    const perDay = averagePerDay(workflow.nodes.find((n) => n.id === source.id)?.params)
+    meanInterarrival[source.id] = 1 / perDay
+    for (const { type, share } of source.mix ?? []) arrivals.set(type, (arrivals.get(type) ?? 0) + (perDay * share) / 100)
+  }
+  const regular = types.filter((t) => t.workType && !t.closes && arrivals.get(t.id)! > 0)
   if (regular.length === 0) return []
   const usesTouch = (stepId: string, typeId: string): boolean => {
     const times = workflow.nodes.find((n) => n.id === stepId)?.params?.timeByType as Record<string, StepTime> | undefined
@@ -449,14 +462,6 @@ function touchWarnings(workflow: Workflow, model: NetworkModel, types: readonly 
   }))
 
   // Average touches = visits to those steps, divided by arrivals, both per day.
-  const meanInterarrival: Record<string, number> = {}
-  let arrivals = 0
-  for (const n of workflow.nodes) {
-    if (n.type !== 'input') continue
-    const perDay = (num(n.params, 'demandRate') ?? 0) * (n.params?.demandUnit === 'hour' ? 24 : 1)
-    meanInterarrival[n.id] = 1 / perDay
-    arrivals += perDay
-  }
   let rates: ReturnType<typeof trafficRatesByType>
   try {
     rates = trafficRatesByType(model, meanInterarrival)
@@ -468,7 +473,7 @@ function touchWarnings(workflow: Workflow, model: NetworkModel, types: readonly 
     if (unused.includes(t)) continue
     const visits = rates.find((r) => r.type === t.id)!.rates
     const type = t.workType!
-    const onMap = model.steps.reduce((sum, s) => sum + (usesTouch(s.id, type.id) ? visits[s.id] : 0), 0) / ((arrivals * t.share) / 100)
+    const onMap = model.steps.reduce((sum, s) => sum + (usesTouch(s.id, type.id) ? visits[s.id] : 0), 0) / arrivals.get(t.id)!
     if (Math.abs(onMap - type.touches) <= 0.05 * type.touches) continue
     out.push({
       id: '',

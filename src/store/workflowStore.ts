@@ -21,6 +21,8 @@ interface WorkflowState {
   /** Goes up each time a whole project is loaded, so the canvas redraws it. */
   loadRevision: number
   selectedNodeId: string | null
+  /** Goes up each time a box's properties are asked for, so the Inspector shows where they are. */
+  propertiesRevision: number
   /** Every edit since the project was opened, for undo and redo. */
   history: History
   /** What the last undo or redo did, e.g. "Undid: Add step “New step”". Cleared by the next edit. */
@@ -39,6 +41,8 @@ interface WorkflowState {
   /** Replaces the project with a new or opened one, starts a new history, and redraws the canvas. */
   loadProject: (project: Project) => void
   selectNode: (id: string | null) => void
+  /** Selects a box and draws attention to its settings. */
+  openProperties: (id: string) => void
 }
 
 /** The state after an edit. An edit that changes nothing leaves the state as it is. */
@@ -59,6 +63,7 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   workflow: currentWorkflow(DEFAULT_PROJECT),
   loadRevision: 0,
   selectedNodeId: null,
+  propertiesRevision: 0,
   history: EMPTY_HISTORY,
   lastStep: null,
 
@@ -83,4 +88,5 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
       history: EMPTY_HISTORY, lastStep: null,
     })),
   selectNode: (id) => set({ selectedNodeId: id }),
+  openProperties: (id) => set((s) => ({ selectedNodeId: id, propertiesRevision: s.propertiesRevision + 1 })),
 }))

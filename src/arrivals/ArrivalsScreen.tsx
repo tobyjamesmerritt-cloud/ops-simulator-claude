@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { describeNode, updateNode } from '../canvas/workflow-edit'
 import { Field, inputClass, NumberField } from '../inspector/fields'
 import { useWorkflowStore } from '../store/workflowStore'
@@ -17,8 +18,8 @@ function edit(node: WorkflowNode, change: (w: Workflow) => Workflow, what: strin
   setWorkflow(change(workflow), { description: `Change ${describeNode(workflow, node.id)}: ${what}`, box: box && `${node.id} ${box}` })
 }
 
-/** How much work arrives at each input, and when (REQ-046). */
-export default function ArrivalsScreen() {
+/** How much work arrives at each input, and when (REQ-046). `inputId` is the one to start at. */
+export default function ArrivalsScreen({ inputId }: { inputId: string | null }) {
   const nodes = useWorkflowStore((s) => s.workflow.nodes)
   const inputs = nodes.filter((n) => n.type === 'input')
   return (
@@ -31,20 +32,31 @@ export default function ArrivalsScreen() {
             {inputs.length === 0 && ' There is no input on the map yet. Add one in Build, then set its arrivals here.'}
           </p>
         </div>
-        {inputs.map((node) => <InputCard key={node.id} node={node} />)}
+        {inputs.map((node) => <InputCard key={node.id} node={node} startHere={node.id === inputId} />)}
       </div>
     </main>
   )
 }
 
-function InputCard({ node }: { node: WorkflowNode }) {
+function InputCard({ node, startHere }: { node: WorkflowNode; startHere: boolean }) {
+  const card = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!startHere) return
+    card.current?.scrollIntoView({ block: 'start' })
+    card.current?.focus({ preventScroll: true })
+  }, [startHere])
   const p = node.params ?? {}
   const shape = p.arrivalShape as ArrivalShape | undefined
   const perDay = averagePerDay(p)
   const setParams = (what: string, params: Record<string, unknown>, box?: string): void =>
     edit(node, (w) => updateNode(w, node.id, { params }), what, box)
   return (
-    <section aria-label={node.label || node.id} className="space-y-4 rounded-lg border border-gray-700 bg-gray-800 p-4">
+    <section
+      ref={card}
+      tabIndex={-1}
+      aria-label={node.label || node.id}
+      className="scroll-mt-6 space-y-4 rounded-lg border border-gray-700 bg-gray-800 p-4 focus:outline focus:outline-2 focus:outline-blue-500"
+    >
       <h2 className="font-semibold">{node.label || node.id}</h2>
       <div className="flex flex-wrap items-end gap-4">
         <div className="w-40">

@@ -33,7 +33,7 @@ Every entry in a list has an `id` that is unique in that list. Names can repeat 
 | Field | Type | Meaning |
 |---|---|---|
 | `id`, `name` | text | |
-| `sharePercent` | number | Share of volume. All work types together total exactly 100. |
+| `sharePercent` | number | Share of volume, at every input without a `workTypeMix` of its own. All work types together total exactly 100. |
 | `touches` | number | Times someone works on it, on average. |
 | `touchTime` | curve | Hands-on minutes for the whole piece of work. |
 | `target` | object | Optional. `halfClosedDays` and `mostClosedDays` (90%): days by which the work should be closed. Kept to compare results with; a run never uses it. |
@@ -52,7 +52,7 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
-| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly |
+| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes` |
 | `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `newWorkLimit` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |

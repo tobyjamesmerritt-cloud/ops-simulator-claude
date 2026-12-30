@@ -105,4 +105,9 @@ export interface InputParams {
   startTime: number
   /** Optional so older files still open; missing means evenly, day and night. */
   arrivalShape?: ArrivalShape
+  /**
+   * This input's own share of each work type, in percent by work type id. Together they total
+   * exactly 100; a type not listed is 0. Missing means the shares on the Work types screen.
+   */
+  workTypeMix?: Record<string, number>
 }
