@@ -20,6 +20,7 @@ import { DEFAULT_PARTIES, OWN_PARTY } from '../utils/parties'
 import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
 import { WAYS_OUT, wayOutPort } from '../utils/sub-process'
 import { compileWorkflow } from '../utils/compile-workflow'
+import { unreachedIssues } from '../utils/reach'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
 import { workTypeIssues } from '../utils/work-types'
@@ -404,7 +405,10 @@ export function projectNotices(project: Project): string[] {
   const out: string[] = []
   const { nodes } = project.currentState
   // A new, empty map is not a mistake.
-  if (nodes.length > 0) out.push(...compileWorkflow(currentWorkflow(project)).errors.map((e) => e.message))
+  if (nodes.length > 0) {
+    const workflow = currentWorkflow(project)
+    out.push(...[...unreachedIssues(workflow), ...compileWorkflow(workflow).errors].map((e) => e.message))
+  }
   else out.push(...workTypeIssues(project.workTypes, project.closedWithoutPayment, project.workTypeGroups))
 
   if (project.settings.workingHours === undefined && nodes.some((n) => n.type === 'processor')) {

@@ -92,7 +92,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
 
   // Copy the workflow into React Flow, keeping what React Flow measured and selected.
   useEffect(() => {
-    const { nodes: fresh, edges: freshEdges } = toFlowElements(workflow)
+    const { nodes: fresh, edges: freshEdges } = toFlowElements(workflow, useWorkflowStore.getState().workflow)
     setNodes((current) => {
       const byId = new Map(current.map((n) => [n.id, n]))
       return fresh.map((n) => {

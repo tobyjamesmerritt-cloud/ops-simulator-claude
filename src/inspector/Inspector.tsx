@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, typeName, updateNode } from '../canvas/workflow-edit'
 import { canHoldSteps, stepsInside, turnIntoSubProcess } from '../canvas/sub-process-edit'
@@ -13,6 +13,7 @@ import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { roleDayMinutes, roleOf, peopleIn } from '../utils/roles'
 import { isOutside } from '../utils/new-work-limit'
+import { unreachedSteps, whyUnreached } from '../utils/reach'
 import { groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import CreatesFields from './CreatesFields'
 import CurveEditor from './CurveEditor'
@@ -108,6 +109,8 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
               }}
             />
           </Field>}
+
+          <Unreached node={node} />
 
           {node.type === 'input' && (
             <>
@@ -207,6 +210,15 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
       )}
     </aside>
   )
+}
+
+/** Says when the settings below do nothing, because no work gets to this box. */
+function Unreached({ node }: { node: WorkflowNode }) {
+  const workflow = useWorkflowStore((s) => s.workflow)
+  const unreached = useMemo(() => unreachedSteps(workflow), [workflow])
+  if (!unreached.has(node.id)) return null
+  const why = whyUnreached(workflow, node)
+  return <p role="status" className="rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">{why[0].toUpperCase() + why.slice(1)}</p>
 }
 
 /** What is inside a sub-process, and how to get there. Its people and times are on the steps inside. */

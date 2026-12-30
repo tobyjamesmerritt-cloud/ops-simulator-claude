@@ -3,6 +3,7 @@ import type { Edge, Node } from '@xyflow/react'
 import type { Workflow, WorkflowNode } from '../types'
 import { isOutside, overflowProblem, sendsOutside } from '../utils/new-work-limit'
 import { partiesOf, partyName, waitsOn } from '../utils/parties'
+import { unreachedSteps } from '../utils/reach'
 import { roleName, roleOf } from '../utils/roles'
 import { subProcessTimes } from '../utils/sub-process-times'
 import { stepsInside } from './sub-process-edit'
@@ -18,7 +19,9 @@ function creating(workflow: Workflow, step: WorkflowNode): { creates?: string } 
   return creates ? { creates: nameOf(workflow, creates.groupId) } : {}
 }
 
-export function toFlowElements(workflow: Workflow): { nodes: Node[]; edges: Edge[] } {
+/** `whole` is the project's main map, for what depends on the rest of it when `workflow` is the inside of a sub-process. */
+export function toFlowElements(workflow: Workflow, whole: Workflow = workflow): { nodes: Node[]; edges: Edge[] } {
+  const unreached = unreachedSteps(whole)
   const nodes: Node[] = workflow.nodes.map((n) => {
     const role = roleOf(workflow, n)
     return {
@@ -30,6 +33,7 @@ export function toFlowElements(workflow: Workflow): { nodes: Node[]; edges: Edge
     data: {
       label: n.label,
       params: n.params,
+      ...(unreached.has(n.id) && { unreached: true }),
       ...(n.inside ? { ways: waysOutOf(n), steps: stepsInside(n), times: subProcessTimes(workflow, n) } : n.type === 'processor' ? {
         splits: stepSplits(workflow, n.id),
         ...(role && { role: roleName(role) }),

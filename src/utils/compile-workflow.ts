@@ -35,6 +35,7 @@ import { parseClock } from '../simulation/des/calendar'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
+import { unreachedIssues } from './reach'
 import { flattenSubProcesses, mapHolding } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
@@ -131,7 +132,7 @@ export function runLengthMinutes(settings: Workflow['settings']): number {
 export function compileWorkflow(drawn: Workflow): CompileResult {
   const { workflow, deadEnds, reworkExits, warnings: subProcessWarnings } = flattenSubProcesses(drawn)
   const errors: CompileIssue[] = []
-  const warnings: CompileIssue[] = [...subProcessWarnings]
+  const warnings: CompileIssue[] = [...unreachedIssues(drawn), ...subProcessWarnings]
   const overloadMultiple: Record<string, number> = {}
   const labels: Record<string, string> = {}
   const workingHours: Record<string, readonly WorkingHours[]> = {}
