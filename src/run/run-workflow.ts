@@ -12,7 +12,7 @@
  *
  * This lives outside src/simulation because it uses the canvas compiler.
  */
-import type { Party } from '../project/project'
+import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
 import { workTypeName, workTypesOf } from '../utils/work-types'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
@@ -64,7 +64,11 @@ export type RunOutcome =
       /** Shrinkage percentage the run assumed (SIM-45). */
       shrinkagePercent: number
       /** Hours worked: the shared setting, and what each step used (SIM-112). */
-      workingHours: { shared: WorkingHours; byStep: Record<string, WorkingHours> }
+      workingHours: { shared: WorkingHours; byStep: Record<string, readonly WorkingHours[]> }
+      /** The roles that do steps, for the results (SIM-53). */
+      roles: Team[]
+      /** The role of each step that has one, by step id. */
+      roleOfStep: Record<string, string>
       /** Limits on new work, by step id (SIM-117). */
       limits: Record<string, StepLimit>
       /** Ids of the steps whose work is done by others. */
@@ -174,6 +178,8 @@ export async function runWorkflow(
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,
     workingHours: { shared: workingHoursOf(workflow.settings), byStep: compiled.workingHours },
+    roles: compiled.roles,
+    roleOfStep: Object.fromEntries(compiled.model.steps.flatMap((s) => (s.team === undefined ? [] : [[s.id, s.team]]))),
     limits: compiled.limits,
     outside: compiled.outside,
     parties: compiled.parties,

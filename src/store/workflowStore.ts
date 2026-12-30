@@ -28,6 +28,8 @@ interface WorkflowState {
   selectedNodeId: string | null
   /** Goes up each time a box's properties are asked for, so the Inspector shows where they are. */
   propertiesRevision: number
+  /** The part of the settings that was asked for: who works the step, or null for all of them. */
+  propertiesPart: 'who' | null
   /** Every edit since the project was opened, for undo and redo. */
   history: History
   /** What the last undo or redo did, e.g. "Undid: Add step “New step”". Cleared by the next edit. */
@@ -51,7 +53,7 @@ interface WorkflowState {
   loadProject: (project: Project) => void
   selectNode: (id: string | null) => void
   /** Selects a box and draws attention to its settings. */
-  openProperties: (id: string) => void
+  openProperties: (id: string, part?: 'who') => void
 }
 
 /** The project with the parts taken from it. A sub-process that is gone gives the main map. */
@@ -79,6 +81,7 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   loadRevision: 0,
   selectedNodeId: null,
   propertiesRevision: 0,
+  propertiesPart: null,
   history: EMPTY_HISTORY,
   lastStep: null,
 
@@ -109,5 +112,5 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
       history: EMPTY_HISTORY, lastStep: null,
     })),
   selectNode: (id) => set({ selectedNodeId: id }),
-  openProperties: (id) => set((s) => ({ selectedNodeId: id, propertiesRevision: s.propertiesRevision + 1 })),
+  openProperties: (id, part) => set((s) => ({ selectedNodeId: id, propertiesPart: part ?? null, propertiesRevision: s.propertiesRevision + 1 })),
 }))

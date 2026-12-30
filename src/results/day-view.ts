@@ -44,7 +44,7 @@ export function buildDaysView(
   summary: NetworkSummary,
   labels: Record<string, string>,
   period: { startDate?: string; minutes: number },
-  hoursByStep: Record<string, WorkingHours>,
+  hoursByStep: Record<string, readonly WorkingHours[]>,
   /** Steps done by others. Nothing ever waits there. */
   outside: readonly string[] = [],
 ): DaysView {
@@ -53,7 +53,7 @@ export function buildDaysView(
   const firstWeekday = startDate === undefined ? 0 : weekOffsetOfDate(startDate) / MINUTES_PER_DAY
   const steps = Object.keys(summary.steps).filter((id) => !outside.includes(id)).map((id) => ({ id, label: labels[id] || id }))
   const held = steps.filter((s) => summary.steps[s.id].heldByDay)
-  const hours = Object.values(hoursByStep)
+  const hours = Object.values(hoursByStep).flat()
   const rows = summary.openByDay.map((open, i): DayRow => {
     const weekday = WEEKDAYS[(firstWeekday + i) % DAYS_PER_WEEK]
     return {

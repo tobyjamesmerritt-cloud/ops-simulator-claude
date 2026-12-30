@@ -64,7 +64,7 @@ export default function NodePalette() {
         </div>
       ))}
       <p className="pt-2 text-xs text-gray-500">
-        Connect a node’s right-hand dots to the next node. Drag either end of a line to move it. Select a node or line and press Delete to remove it, or right-click a line. Right-click a box for its properties{map.within === undefined && ', or to turn a step into a sub-process'}.
+        Connect a node’s right-hand dots to the next node. Drag either end of a line to move it. Select a node or line and press Delete to remove it, or right-click a line. Right-click a box for its properties, or a step to see who’s working it{map.within === undefined && ' or turn it into a sub-process'}.
       </p>
     </aside>
   )

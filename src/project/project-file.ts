@@ -23,7 +23,6 @@ import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
 import { workTypeIssues } from '../utils/work-types'
-import { shrinkagePercentIssue } from '../utils/shrinkage-setting'
 import { currentWorkflow, DEFAULT_PROJECT_NAME, type Project } from './project'
 
 export const PROJECT_FILE_FORMAT = 'ops-simulator-project'
@@ -189,12 +188,16 @@ function shapeProblems(file: Json): string[] {
 
   text(file, 'name', 'the project')
 
-  list(file.teams, 'teams', (team, at) => {
+  const teamIds = list(file.teams, 'teams', (team, at) => {
     text(team, 'name', at)
     number(team, 'headcount', at)
     number(team, 'shrinkagePercent', at)
     if (!Array.isArray(team.shifts)) { bad(at, 'needs a list of shifts'); return }
-    team.shifts.forEach((s: unknown, i) => shift(s, `${at}.shifts[${i + 1}]`))
+    team.shifts.forEach((s: unknown, i) => {
+      shift(s, `${at}.shifts[${i + 1}]`)
+      if (isObject(s) && s.headcount !== undefined) number(s, 'headcount', `${at}.shifts[${i + 1}]`)
+    })
+    if (team.goesFirst !== undefined && !(Array.isArray(team.goesFirst) && team.goesFirst.every(isText))) bad(`${at}.goesFirst`, 'must be a list of step ids')
   })
 
   const workTypeIds = list(file.workTypes, 'workTypes', (type, at) => {
@@ -275,6 +278,9 @@ function shapeProblems(file: Json): string[] {
       else for (const typeId of Object.keys(mix ?? {})) {
         if (!workTypeIds.has(typeId)) bad(`${at}.workTypeMix`, `names "${typeId}", which is not a work type`)
         else number(mix as Json, typeId, `${at}.workTypeMix`)
+      }
+      if (node.params.teamId !== undefined && !teamIds.has(node.params.teamId as string)) {
+        bad(at, `is done by "${String(node.params.teamId)}", which is not in the list of teams`)
       }
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
@@ -378,12 +384,5 @@ export function projectNotices(project: Project): string[] {
     out.push(`this file was saved before working hours were added, when people worked around the clock; steps now work ${describeWorkingHours(DEFAULT_WORKING_HOURS)}, so results will differ. You can change this under Simulation settings`)
   }
 
-  for (const t of project.teams) {
-    if (!(Number.isInteger(t.headcount) && t.headcount >= 0)) out.push(`team "${t.name}": headcount must be a whole number, 0 or more`)
-    const issue = shrinkagePercentIssue(t.shrinkagePercent)
-    if (issue) out.push(`team "${t.name}": ${issue}`)
-  }
-
-  if (project.teams.length > 0) out.push('teams are kept in the file, but a run does not use them yet; each step uses its own people number')
   return out
 }

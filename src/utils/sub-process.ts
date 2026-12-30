@@ -54,7 +54,7 @@ export function withOpenMap(workflow: Workflow, edited: Workflow): Workflow {
   const { within, nodes, connections, stages, lanes, ...shared } = edited
   // A map that is not divided has no `stages` or `lanes` at all, so that undo sees no change.
   if (within === undefined) return edited
-  const { workTypes: _types, closedWithoutPayment: _closed, parties: _parties, ...main } = workflow
+  const { teams: _teams, workTypes: _types, closedWithoutPayment: _closed, parties: _parties, ...main } = workflow
   const ports = new Set(nodes.map(wayOutPort))
   return {
     ...main,

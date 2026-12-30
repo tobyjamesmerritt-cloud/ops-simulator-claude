@@ -28,10 +28,12 @@ import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import MapMenu from './MapMenu'
+import RoleShapes from './RoleShapes'
 import { addFromPalette, type PaletteChoice } from './palette-choices'
 import { addLine, applyDrag, BAND_WORDS, middleOfWidestBand, moveLine, removeLine, renameBand, type BandKind, type LineDrag } from './bands'
 import { BandBar, BandLines, BandNames } from './MapBands'
 import { canHoldSteps, turnIntoSubProcess } from './sub-process-edit'
+import { isOutside } from '../utils/new-work-limit'
 import { useLineDrag } from './use-line-drag'
 import { connect, describeItems, describeNode, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE } from './workflow-edit'
 
@@ -230,11 +232,11 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
     event.preventDefault()
     setBoxMenu({ nodeId: node.id, x: event.clientX, y: event.clientY })
   }, [])
-  const showProperties = (id: string): void => {
+  const showProperties = (id: string, part?: 'who'): void => {
     // The box is outlined as if it had been clicked, and only it.
     setNodes((current) => current.map((n) => ({ ...n, selected: n.id === id })))
     setEdges((current) => current.map((e) => (e.selected ? { ...e, selected: false } : e)))
-    openProperties(id)
+    openProperties(id, part)
   }
   const closeBoxMenu = useCallback(() => setBoxMenu(null), [])
   const closeLineMenu = useCallback(() => setLineMenu(null), [])
@@ -381,6 +383,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
           maxZoom={1.5}
         >
           <Background variant={BackgroundVariant.Dots} color="rgb(var(--gray-600))" />
+          <RoleShapes workflow={workflow} nodes={nodes} />
           {lines('stages')}
           {lines('lanes')}
           <Controls />
@@ -411,6 +414,8 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
             items={[
               ...(menuNode.inside ? [{ label: 'Open sub-process', onChoose: () => openBox(menuNode.id) }] : []),
               { label: 'Properties', onChoose: () => showProperties(menuNode.id) },
+              ...(menuNode.type === 'processor' && !menuNode.inside && !isOutside(menuNode)
+                ? [{ label: 'Who’s working this', onChoose: () => showProperties(menuNode.id, 'who') }] : []),
               // Arrivals are changed on a screen of their own, which a run must not open.
               ...(build && menuNode.type === 'input' ? [{ label: 'Configure arrival', onChoose: () => onOpenArrivals(menuNode.id) }] : []),
               ...(build && canHoldSteps(workflow, menuNode) ? [{

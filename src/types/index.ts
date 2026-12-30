@@ -1,4 +1,4 @@
-import type { Band, ClosedWithoutPayment, Party, ProjectMap, TeamShift, WorkType } from '../project/project'
+import type { Band, ClosedWithoutPayment, Party, ProjectMap, Team, TeamShift, WorkType } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
@@ -38,6 +38,8 @@ export interface Workflow {
   /** Stages and swimlanes, for reading the map. A run never uses them (REQ-036, REQ-082). */
   stages?: Band[]
   lanes?: Band[]
+  /** Roles: people that several steps can share (SIM-53). Missing or empty: every step has its own people. */
+  teams?: Team[]
   /** Missing or empty: all work is alike. */
   workTypes?: WorkType[]
   closedWithoutPayment?: ClosedWithoutPayment
@@ -75,6 +77,8 @@ export interface NewWorkLimit {
 }
 
 export interface ProcessorParams {
+  /** The role that does this step (SIM-53). `staffCount` and `workingHours` are then kept but not used. */
+  teamId?: string
   staffCount: number
   ratePerStaff: number
   meanHandleTime: number

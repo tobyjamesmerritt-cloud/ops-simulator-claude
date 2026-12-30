@@ -11,12 +11,14 @@ import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-se
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
+import { roleDayMinutes, roleOf, peopleIn } from '../utils/roles'
 import { isOutside } from '../utils/new-work-limit'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
 import InputMix from './InputMix'
 import NewWorkLimitFields from './NewWorkLimitFields'
 import OutsideFields from './OutsideFields'
+import RoleFields from './RoleFields'
 import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
@@ -49,13 +51,16 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   // Properties was chosen on the map: start at the top of the settings, with an outline round them.
   const panel = useRef<HTMLElement>(null)
   const propertiesRevision = useWorkflowStore((s) => s.propertiesRevision)
+  const propertiesPart = useWorkflowStore((s) => s.propertiesPart)
   const lastProperties = useRef(propertiesRevision)
   useEffect(() => {
     if (lastProperties.current === propertiesRevision) return
     lastProperties.current = propertiesRevision
     panel.current?.scrollTo({ top: 0 })
-    panel.current?.focus()
-  }, [propertiesRevision])
+    // In Run the settings are locked, so the panel takes the focus.
+    const who = propertiesPart === 'who' ? panel.current?.querySelector<HTMLSelectElement>('select[data-who]:enabled') : null
+    ;(who ?? panel.current)?.focus()
+  }, [propertiesRevision, propertiesPart])
 
   const setParams: SetParams = (what, params, box) => {
     if (!node) return
@@ -84,7 +89,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
       )}
 
       {node && (
-        <fieldset disabled={!editable} className="space-y-3">
+        <fieldset disabled={!editable} className="min-w-0 space-y-3">
           <div className="text-xs text-gray-400">
             {isOutside(node) ? 'Outside step' : typeName(node)} <span className="font-mono text-gray-500">· {node.id}</span>
           </div>
@@ -126,7 +131,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
 
           {node.type === 'processor' && !node.inside && !isOutside(node) && (
             <StepFields
-              id={node.id}
+              node={node}
               params={p}
               setParams={setParams}
               splits={stepSplits(workflow, node.id)}
@@ -216,8 +221,8 @@ function SubProcessFields({ box }: { box: WorkflowNode }) {
   )
 }
 
-function StepFields({ id, params: p, setParams, splits, onSplit, onJoin }: {
-  id: string
+function StepFields({ node, params: p, setParams, splits, onSplit, onJoin }: {
+  node: WorkflowNode
   params: Record<string, unknown>
   setParams: SetParams
   splits: boolean
@@ -229,18 +234,22 @@ function StepFields({ id, params: p, setParams, splits, onSplit, onJoin }: {
   const nigo = pct('nigoRate')
   const esc = pct('escalationRate')
   const total = igo + nigo + esc
-  const sharedHours = workingHoursOf(useWorkflowStore((s) => s.workflow.settings))
+  const workflow = useWorkflowStore((s) => s.workflow)
+  const role = roleOf(workflow, node)
+  const dayMinutes = role ? roleDayMinutes(role) : hoursADay((p.workingHours as WorkingHours | undefined) ?? workingHoursOf(workflow.settings)) * 60
   const totalOk = Number.isFinite(total) && Math.abs(total - 100) < 1e-6
 
   return (
     <>
+      <RoleFields step={node}>
       <NumberField label="People on the step" tip={TIPS.people} value={p.staffCount} step={1} min={1} onChange={(v) => setParams('people on the step', { staffCount: v }, 'staffCount')} />
       <StepHours own={p.workingHours as WorkingHours | undefined} onChange={(w, box) => setParams('working hours', { workingHours: w }, box && `workingHours ${box}`)} />
+      </RoleFields>
       <CurveEditor
         label="Handle time"
         tip={TIPS.handleTime}
         unit="min"
-        dayMinutes={hoursADay((p.workingHours as WorkingHours | undefined) ?? sharedHours) * 60}
+        dayMinutes={dayMinutes}
         curve={stepHandleTimeCurve(p)}
         onChange={(curve, box) => {
           // Keep the average alongside, for the node card and older readers of the file.
@@ -249,13 +258,13 @@ function StepFields({ id, params: p, setParams, splits, onSplit, onJoin }: {
         }}
       />
       <StepTimes
-        dayMinutes={hoursADay((p.workingHours as WorkingHours | undefined) ?? sharedHours) * 60}
+        dayMinutes={dayMinutes}
         stepCurve={stepHandleTimeCurve(p)}
         times={p.timeByType as Record<string, StepTime> | undefined}
         onChange={(workType, timeByType, box) => setParams(`time for ${workType}`, { timeByType }, box && `timeByType ${box}`)}
       />
 
-      <NewWorkLimitFields stepId={id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={typeof p.staffCount === 'number' ? p.staffCount : NaN} />
+      <NewWorkLimitFields stepId={node.id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={role ? peopleIn(role) : typeof p.staffCount === 'number' ? p.staffCount : NaN} />
 
       {splits ? (
         <div className="pt-2 border-t border-gray-700 space-y-2">
@@ -331,12 +340,12 @@ function RunSettings({ editable }: { editable: boolean }) {
             )
           }}
         />
-        <p className="text-[11px] text-gray-500">Used by every step that does not have its own.</p>
+        <p className="text-[11px] text-gray-500">Used by every step that has no hours or role of its own.</p>
       </div>
       <NumberField
         label="Shrinkage (%)"
         tip={TIPS.shrinkage}
-        hint="Paid time not available for work: holidays, sickness, breaks, meetings, training. Applies to every step."
+        hint="Paid time not available for work: holidays, sickness, breaks, meetings, training. Applies to every step without a role."
         value={percent}
         min={0}
         onChange={(v) => {
