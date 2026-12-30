@@ -8,6 +8,7 @@
 import type { ClosedWithoutPayment, WorkType } from '../project/project'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
 import type { Sampler } from '../simulation/des/distributions'
+import { mapAllNodes } from './sub-process'
 import type { InputParams, ProcessorParams, StepTime, Workflow, WorkflowNode } from '../types'
 
 const SHARE_TOLERANCE = 1e-9
@@ -71,7 +72,7 @@ export function removeWorkType(workflow: Workflow, id: string): Workflow {
   return {
     ...workflow,
     workTypes: workTypesOf(workflow).filter((t) => t.id !== id),
-    nodes: workflow.nodes.map((n) => {
+    nodes: mapAllNodes(workflow.nodes, (n) => {
       const mix = ownMix(n)
       if (mix) {
         const { [id]: _old, ...others } = mix

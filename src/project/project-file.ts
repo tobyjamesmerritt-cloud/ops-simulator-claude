@@ -17,6 +17,7 @@ import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
 import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
+import { WAYS_OUT, wayOutPort } from '../utils/sub-process'
 import { compileWorkflow } from '../utils/compile-workflow'
 import { isRealDate } from '../utils/run-period'
 import { DEFAULT_WORKING_HOURS, describeWorkingHours } from '../utils/working-hours'
@@ -112,7 +113,7 @@ const MIGRATIONS: Record<number, (file: Json, fallbackName: string) => Json> = {
   }),
 }
 
-const NODE_WORDS: Record<WorkflowNode['type'], string> = { input: 'input', processor: 'step', junction: 'junction', endpoint: 'end point' }
+const NODE_WORDS: Record<WorkflowNode['type'], string> = { input: 'input', processor: 'step', junction: 'junction', endpoint: 'end point', wayin: 'way in', wayout: 'way out' }
 const NUMBER_PARAMS: Record<WorkflowNode['type'], readonly string[]> = {
   input: ['demandRate', 'startTime'],
   processor: [
@@ -120,6 +121,8 @@ const NUMBER_PARAMS: Record<WorkflowNode['type'], readonly string[]> = {
   ],
   junction: [],
   endpoint: [],
+  wayin: [],
+  wayout: [],
 }
 
 /** Everything that makes the file unusable. NaN passes as a number: it is an empty box. */
@@ -215,17 +218,46 @@ function shapeProblems(file: Json): string[] {
     }
   }
 
-  const map = file.currentState
-  if (!isObject(map)) bad('currentState', 'must be an object with nodes and connections')
-  else {
+  /** Boxes on the main map and inside sub-processes share one set of ids. */
+  const everyId = new Set<string>()
+  const checkMap = (map: unknown, where: string, isInside: boolean): void => {
+    if (!isObject(map)) { bad(where, 'must be an object with nodes and connections'); return }
     const nodeTypes = new Map<string, WorkflowNode['type']>()
-    const nodeIds = list(map.nodes, 'currentState.nodes', (node, at) => {
+    /** The dots of each sub-process box, by the id of the box. */
+    const boxPorts = new Map<string, readonly unknown[]>()
+    const here = new Set<string>()
+    const waysIn: string[] = []
+    const waysOut: unknown[] = []
+    const nodeIds = list(map.nodes, `${where}.nodes`, (node, at) => {
+      const id = node.id as string
+      if (everyId.has(id) && !here.has(id)) bad(at, `repeats the id "${id}" from another map`)
+      everyId.add(id)
+      here.add(id)
       text(node, 'label', at)
       const p = node.position
       if (!isObject(p) || !Number.isFinite(p.x) || !Number.isFinite(p.y)) bad(at, 'needs a position with x and y')
       if (!known(OUT_PORTS, node.type)) { bad(at, `has an unknown type "${String(node.type)}"`); return }
       const type = node.type as WorkflowNode['type']
       nodeTypes.set(node.id as string, type)
+      if (isInside ? type === 'input' || type === 'endpoint' : type === 'wayin' || type === 'wayout') {
+        bad(at, `is ${/^[aeiou]/.test(NODE_WORDS[type]) ? 'an' : 'a'} ${NODE_WORDS[type]}, which can't be ${isInside ? 'inside a sub-process' : 'on the main map'}`)
+        return
+      }
+      if (type === 'wayin') waysIn.push(node.id as string)
+      if (type === 'wayout') {
+        const port = isObject(node.params) ? node.params.port : undefined
+        if (!WAYS_OUT.some((o) => o.id === port)) bad(at, `needs a port from ${WAYS_OUT.map((o) => o.id).join(', ')}`)
+        else if (waysOut.includes(port)) bad(at, `repeats the way out "${String(port)}"`)
+        waysOut.push(port)
+      }
+      if (node.inside !== undefined) {
+        if (isInside) { bad(at, 'is a sub-process inside another one, which is not possible yet'); return }
+        if (type !== 'processor') { bad(at, 'has an inside, but only a step can be a sub-process'); return }
+        const before = out.length
+        checkMap(node.inside, `${at}.inside`, true)
+        // Read only once its shape is known to be right.
+        if (out.length === before) boxPorts.set(node.id as string, (node as unknown as WorkflowNode).inside!.nodes.map(wayOutPort))
+      }
       if (node.params === undefined) return
       if (!isObject(node.params)) { bad(at, 'has params that are not an object'); return }
       for (const key of NUMBER_PARAMS[type]) {
@@ -260,11 +292,17 @@ function shapeProblems(file: Json): string[] {
         else if (time !== 'touch') curve(time, `${at}.timeByType.${typeId}`)
       }
     })
-    list(map.connections, 'currentState.connections', (c, at) => {
+    if (isInside && waysIn.length !== 1) bad(where, 'needs exactly one way in')
+    list(map.connections, `${where}.connections`, (c, at) => {
       const end = (idKey: string, portKey: string, ports: typeof OUT_PORTS | typeof IN_PORTS, verb: string): void => {
         const id = c[idKey]
         if (!isText(id) || !nodeIds.has(id)) { bad(at, `${verb} "${String(id)}", which is not on the map`); return }
         const type = nodeTypes.get(id)
+        const dots = verb === 'leaves' ? boxPorts.get(id) : undefined
+        if (dots && !dots.includes(c[portKey])) {
+          bad(at, `leaves "${id}" by "${String(c[portKey])}", but that sub-process has no such way out`)
+          return
+        }
         if (type && !(ports[type] as readonly unknown[]).includes(c[portKey])) {
           bad(at, `${verb} "${id}" by "${String(c[portKey])}", which ${/^[aeiou]/.test(NODE_WORDS[type]) ? 'an' : 'a'} ${NODE_WORDS[type]} does not have`)
         }
@@ -276,7 +314,7 @@ function shapeProblems(file: Json): string[] {
       if (map[kind] === undefined) continue
       let last = -Infinity
       let first = true
-      list(map[kind], `currentState.${kind}`, (band, at) => {
+      list(map[kind], `${where}.${kind}`, (band, at) => {
         text(band, 'name', at)
         if (first) {
           if (band.from !== undefined) bad(at, 'is the first, so it must not have a from')
@@ -287,6 +325,7 @@ function shapeProblems(file: Json): string[] {
       })
     }
   }
+  checkMap(file.currentState, 'currentState', false)
 
   list(file.futureStates, 'futureStates', (state, at) => {
     text(state, 'name', at)

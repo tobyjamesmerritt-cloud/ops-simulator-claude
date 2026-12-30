@@ -1,12 +1,23 @@
-import type { Band, ClosedWithoutPayment, TeamShift, WorkType } from '../project/project'
+import type { Band, ClosedWithoutPayment, ProjectMap, TeamShift, WorkType } from '../project/project'
 import type { CurveSpec } from '../simulation/des/curves'
 
 export interface WorkflowNode {
   id: string
-  type: 'input' | 'processor' | 'junction' | 'endpoint'
+  /** `wayin` and `wayout` are only found inside a sub-process: where work comes in, and one for each dot on its box. */
+  type: 'input' | 'processor' | 'junction' | 'endpoint' | 'wayin' | 'wayout'
   position: { x: number; y: number }
   label: string
   params?: Record<string, unknown>
+  /**
+   * The step is a sub-process (SIM-129): this map says how its work is done, and the box has
+   * no people or times of its own. One level deep, so nothing in here has an `inside`.
+   */
+  inside?: ProjectMap
+}
+
+export interface WayOutParams {
+  /** The dot on the sub-process box that this work leaves by. */
+  port: 'igo' | 'nigo' | 'escalate' | 'overflow'
 }
 
 export interface Connection {
@@ -20,6 +31,8 @@ export interface Connection {
 
 /** One map with its work types and run settings: what the editor changes and a run needs. Saved inside a Project (src/project). */
 export interface Workflow {
+  /** Id of the sub-process box whose inside this is. Only while it is edited; never saved or run. */
+  within?: string
   nodes: WorkflowNode[]
   connections: Connection[]
   /** Stages and swimlanes, for reading the map. A run never uses them (REQ-036, REQ-082). */

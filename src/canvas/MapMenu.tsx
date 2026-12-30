@@ -17,7 +17,7 @@ interface MapMenuProps {
   onClose: () => void
 }
 
-const MENU_WIDTH = 160
+const MENU_WIDTH = 200
 const ITEM_HEIGHT = 28
 const MENU_PADDING = 12
 

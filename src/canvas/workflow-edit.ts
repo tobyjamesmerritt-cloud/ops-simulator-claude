@@ -7,6 +7,7 @@
  */
 import { lognormalFromTypicalSlow } from '../simulation/des/curves'
 import { sendsOutside } from '../utils/new-work-limit'
+import { allNodes, insideOf, wayOutPort } from '../utils/sub-process'
 import type { Connection, InputParams, ProcessorParams, Workflow, WorkflowNode } from '../types'
 
 /** Drag-and-drop data type for palette items, so the canvas ignores other drops. */
@@ -65,12 +66,16 @@ export const OUT_PORTS: Record<WorkflowNode['type'], readonly Connection['fromPo
   processor: ['igo', 'nigo', 'escalate', 'overflow'],
   junction: ['merged'],
   endpoint: [],
+  wayin: ['claims'],
+  wayout: [],
 }
 export const IN_PORTS: Record<WorkflowNode['type'], readonly Connection['toPort'][]> = {
   input: [],
   processor: ['claims'],
   junction: ['flowA', 'flowB'],
   endpoint: ['claims'],
+  wayin: [],
+  wayout: ['claims'],
 }
 
 /** What a node is called on screen. */
@@ -79,12 +84,17 @@ export const TYPE_NAMES: Record<WorkflowNode['type'], string> = {
   processor: 'Step',
   junction: 'Junction',
   endpoint: 'End point',
+  wayin: 'Way in',
+  wayout: 'Way out',
 }
+
+/** What this box is called on screen. */
+export const typeName = (node: WorkflowNode): string => (node.inside ? 'Sub-process' : TYPE_NAMES[node.type])
 
 /** A node in an edit's description, e.g. `step “Review”`. */
 export function describeNode(workflow: Workflow, id: string): string {
   const node = workflow.nodes.find((n) => n.id === id)
-  return node ? `${TYPE_NAMES[node.type].toLowerCase()} “${node.label || node.id}”` : id
+  return node ? `${typeName(node).toLowerCase()} “${node.label || node.id}”` : id
 }
 
 /** Nodes and lines in an edit's description. The lines of a node are not mentioned. */
@@ -96,7 +106,9 @@ export function describeItems(workflow: Workflow, nodeIds: readonly string[], li
 
 /** A node id not used in the workflow yet, e.g. "step-3". */
 export function nextNodeId(workflow: Workflow, type: WorkflowNode['type'] | PaletteNodeType): string {
-  const prefix = type === 'processor' ? 'step' : type === 'endpoint' ? 'end' : type
+  const word = type === 'processor' ? 'step' : type === 'endpoint' ? 'end' : type
+  // Ids inside a sub-process carry the id of its box, so that no two boxes in a project share one.
+  const prefix = workflow.within === undefined ? word : `${workflow.within}.${word}`
   const used = new Set(workflow.nodes.map((n) => n.id))
   for (let i = 1; ; i++) {
     const id = `${prefix}-${i}`
@@ -138,7 +150,9 @@ export function moveNode(workflow: Workflow, id: string, position: { x: number; 
  * forgets them: ids are used again, so it would otherwise close at a later, different step.
  */
 export function removeNodes(workflow: Workflow, ids: readonly string[]): Workflow {
-  const gone = new Set(ids)
+  // Work always needs its way in.
+  const removed = workflow.nodes.filter((n) => ids.includes(n.id) && n.type !== 'wayin')
+  const gone = new Set(allNodes(removed).map((n) => n.id))
   const closed = workflow.closedWithoutPayment
   return {
     ...workflow,
@@ -206,7 +220,9 @@ export function connect(workflow: Workflow, fromNode: string, fromPort: string, 
   if (!(OUT_PORTS[from.type] as readonly string[]).includes(fromPort)) {
     return { ok: false, reason: `a ${from.type} cannot send work from "${fromPort}"` }
   }
-  if (fromPort === 'overflow' && !sendsOutside(from)) {
+  if (from.inside) {
+    if (!insideOf(from).some((n) => wayOutPort(n) === fromPort)) return { ok: false, reason: 'that sub-process has no way out by that dot' }
+  } else if (fromPort === 'overflow' && !sendsOutside(from)) {
     return { ok: false, reason: 'that step does not send work outside when it is full' }
   }
   if (!(IN_PORTS[to.type] as readonly string[]).includes(toPort)) {

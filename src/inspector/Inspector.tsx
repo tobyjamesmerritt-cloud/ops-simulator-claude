@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
-import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, TYPE_NAMES, updateNode } from '../canvas/workflow-edit'
+import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, typeName, updateNode } from '../canvas/workflow-edit'
+import { canHoldSteps, stepsInside, turnIntoSubProcess } from '../canvas/sub-process-edit'
+import { WAYS_OUT } from '../utils/sub-process'
+import { subProcessTimes } from '../utils/sub-process-times'
+import { formatDuration } from '../results/results-view'
+import type { WorkflowNode } from '../types'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
@@ -33,9 +38,10 @@ const exitButtonClass = 'w-full rounded border border-gray-600 px-2 py-1 text-xs
 
 export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId)
-  const workflow = useWorkflowStore((s) => s.workflow)
-  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
+  const workflow = useWorkflowStore((s) => s.map)
+  const setMap = useWorkflowStore((s) => s.setMap)
   const selectNode = useWorkflowStore((s) => s.selectNode)
+  const openBox = useWorkflowStore((s) => s.openBox)
   const node = workflow.nodes.find((n) => n.id === selectedNodeId)
   const editable = mode === 'build'
 
@@ -52,8 +58,8 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
 
   const setParams: SetParams = (what, params, box) => {
     if (!node) return
-    const current = useWorkflowStore.getState().workflow
-    setWorkflow(updateNode(current, node.id, { params }), {
+    const current = useWorkflowStore.getState().map
+    setMap(updateNode(current, node.id, { params }), {
       description: `Change ${describeNode(current, node.id)}: ${what}`,
       box: box && `${node.id} ${box}`,
     })
@@ -79,19 +85,19 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
       {node && (
         <fieldset disabled={!editable} className="space-y-3">
           <div className="text-xs text-gray-400">
-            {isOutside(node) ? 'Outside step' : TYPE_NAMES[node.type]} <span className="font-mono text-gray-500">· {node.id}</span>
+            {isOutside(node) ? 'Outside step' : typeName(node)} <span className="font-mono text-gray-500">· {node.id}</span>
           </div>
 
-          <Field label="Name" tip={TIPS.name}>
+          {node.type !== 'wayin' && node.type !== 'wayout' && <Field label="Name" tip={TIPS.name}>
             <input
               className={inputClass}
               value={node.label}
               onChange={(e) => {
-                const next = updateNode(useWorkflowStore.getState().workflow, node.id, { label: e.target.value })
-                setWorkflow(next, { description: `Rename to ${describeNode(next, node.id)}`, box: `${node.id} name` })
+                const next = updateNode(useWorkflowStore.getState().map, node.id, { label: e.target.value })
+                setMap(next, { description: `Rename to ${describeNode(next, node.id)}`, box: `${node.id} name` })
               }}
             />
-          </Field>
+          </Field>}
 
           {node.type === 'input' && (
             <>
@@ -127,44 +133,97 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
             </>
           )}
 
-          {node.type === 'processor' && !isOutside(node) && (
+          {node.inside && <SubProcessFields box={node} />}
+
+          {node.type === 'processor' && !node.inside && !isOutside(node) && (
             <StepFields
               id={node.id}
               params={p}
               setParams={setParams}
               splits={stepSplits(workflow, node.id)}
               onSplit={() => {
-                const current = useWorkflowStore.getState().workflow
-                setWorkflow(splitStep(current, node.id), { description: `Split the work of ${describeNode(current, node.id)}` })
+                const current = useWorkflowStore.getState().map
+                setMap(splitStep(current, node.id), { description: `Split the work of ${describeNode(current, node.id)}` })
               }}
               onJoin={() => {
-                const current = useWorkflowStore.getState().workflow
-                setWorkflow(joinExits(current, node.id), { description: `Use one exit for ${describeNode(current, node.id)}` })
+                const current = useWorkflowStore.getState().map
+                setMap(joinExits(current, node.id), { description: `Use one exit for ${describeNode(current, node.id)}` })
               }}
             />
           )}
 
+          {editable && canHoldSteps(workflow, node) && (
+            <div className="pt-2 border-t border-gray-700 space-y-2">
+              <button
+                type="button"
+                className={exitButtonClass}
+                onClick={() => {
+                  const current = useWorkflowStore.getState().map
+                  setMap(turnIntoSubProcess(current, node.id), { description: `Turn ${describeNode(current, node.id)} into a sub-process` })
+                  openBox(node.id)
+                }}
+              >
+                Turn into a sub-process
+              </button>
+              <p className="text-[11px] text-gray-500">Gives this step a map of its own. Its settings move inside, and its lines stay.</p>
+            </div>
+          )}
+
+          {node.type === 'wayin' && <p className="text-xs text-gray-500">Work that reaches the sub-process starts here. It has no settings.</p>}
+          {node.type === 'wayout' && (
+            <p className="text-xs text-gray-500">
+              Work that reaches this leaves the sub-process by the {WAYS_OUT.find((o) => o.id === node.params?.port)?.dot} dot, “{node.label}”.
+            </p>
+          )}
           {node.type === 'junction' && (
             <p className="text-xs text-gray-500">Joins two flows into one. It has no settings.</p>
           )}
           {node.type === 'endpoint' && <p className="text-xs text-gray-500">Work that reaches here is finished.</p>}
 
-          {editable && (
+          {editable && node.type !== 'wayin' && (
             <button
               type="button"
               className="w-full rounded border border-red-700 px-2 py-1 text-xs text-red-300 hover:bg-red-900/40"
               onClick={() => {
-                const current = useWorkflowStore.getState().workflow
-                setWorkflow(removeNodes(current, [node.id]), { description: `Delete ${describeNode(current, node.id)}` })
+                const current = useWorkflowStore.getState().map
+                setMap(removeNodes(current, [node.id]), { description: `Delete ${describeNode(current, node.id)}` })
                 selectNode(null)
               }}
             >
-              Delete {TYPE_NAMES[node.type].toLowerCase()}
+              Delete {typeName(node).toLowerCase()}
             </button>
           )}
         </fieldset>
       )}
     </aside>
+  )
+}
+
+/** What is inside a sub-process, and how to get there. Its people and times are on the steps inside. */
+function SubProcessFields({ box }: { box: WorkflowNode }) {
+  const workflow = useWorkflowStore((s) => s.workflow)
+  const openBox = useWorkflowStore((s) => s.openBox)
+  const times = subProcessTimes(workflow, box)
+  const steps = stepsInside(box)
+  return (
+    <div className="space-y-2 text-xs text-gray-400">
+      <p>{steps} {steps === 1 ? 'step' : 'steps'} inside. People and times are set on those.</p>
+      {times ? (
+        <dl className="space-y-1">
+          <div className="flex items-center justify-between"><dt>Work per item</dt><dd className="flex items-center gap-1 text-ink">{formatDuration(times.work)} <Tip text={TIPS.subProcessWork} /></dd></div>
+          <div className="flex items-center justify-between"><dt>Start to finish</dt><dd className="flex items-center gap-1 text-ink">at least {formatDuration(times.atLeast)} <Tip text={TIPS.subProcessStartToFinish} /></dd></div>
+        </dl>
+      ) : <p>Its times show here once every step inside is connected and filled in.</p>}
+      {/* Not a form control, so that it still works in Run, where the settings are locked. */}
+      <a
+        href="#open"
+        role="button"
+        className={`block text-center ${exitButtonClass}`}
+        onClick={(e) => { e.preventDefault(); openBox(box.id) }}
+      >
+        Open sub-process
+      </a>
+    </div>
   )
 }
 
@@ -262,7 +321,7 @@ function StepHours({ own, onChange }: { own: WorkingHours | undefined; onChange:
 /** Settings for the whole simulation, saved in the project file. */
 function RunSettings({ editable }: { editable: boolean }) {
   const settings = useWorkflowStore((s) => s.workflow.settings)
-  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
+  const setMap = useWorkflowStore((s) => s.setMap)
   const percent = shrinkagePercentOf(settings)
   const issue = shrinkagePercentIssue(percent)
   const low = !issue && percent < LOW_SHRINKAGE_WARNING_PERCENT
@@ -276,8 +335,8 @@ function RunSettings({ editable }: { editable: boolean }) {
         <WorkingHoursEditor
           value={workingHoursOf(settings)}
           onChange={(workingHours, box) => {
-            const w = useWorkflowStore.getState().workflow
-            setWorkflow(
+            const w = useWorkflowStore.getState().map
+            setMap(
               { ...w, settings: { ...w.settings, workingHours } },
               { description: 'Change the shared working hours', box: box && `shared workingHours ${box}` },
             )
@@ -292,8 +351,8 @@ function RunSettings({ editable }: { editable: boolean }) {
         value={percent}
         min={0}
         onChange={(v) => {
-          const w = useWorkflowStore.getState().workflow
-          setWorkflow(
+          const w = useWorkflowStore.getState().map
+          setMap(
             { ...w, settings: { ...w.settings, shrinkagePercent: v } },
             { description: 'Change shrinkage', box: 'shrinkage' },
           )

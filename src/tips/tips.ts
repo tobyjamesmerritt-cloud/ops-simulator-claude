@@ -3,6 +3,10 @@ export const TIPS = {
   input: 'Where work comes in. Set how much arrives, then draw a line to the step that receives it.',
   step: 'A place where people work on each item. Set how many people there are and how long one item takes.',
   outsideStep: 'Work done by others, such as a vendor. They are never short of people: each item just takes the time you set, nights and weekends included.',
+  subProcess: 'A step with a map of its own, for work with a lot going on inside. Double-click it to open it. The main map keeps one box.',
+  wayOut: 'Work that reaches this leaves the sub-process by the matching dot on its box.',
+  subProcessWork: 'The time our people spend on an average item, counting repeat visits. Work types count by their shared mix.',
+  subProcessStartToFinish: 'The work plus the time away with others, such as a customer or a vendor. Waiting for someone here to be free comes on top of this. A run shows it for each step inside.',
   endPoint: 'Where finished work leaves. Every route through the map must reach one.',
 
   stages: 'Stages divide the map from left to right, such as Intake and Handling. Pull a line out of this bar onto the map, or click the bar. Click a name to change it. Drag a line back here to remove it. Stages never change the results.',

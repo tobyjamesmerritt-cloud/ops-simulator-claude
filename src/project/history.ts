@@ -16,6 +16,8 @@ export interface EditNote {
    * with the same name count as one, until `endTyping`. Leave out for a one-off edit.
    */
   box?: string
+  /** The map it was made on: a sub-process box, or null for the main map. Leave out for an edit made on another screen. */
+  map?: string | null
 }
 
 export interface Edit {
@@ -24,6 +26,8 @@ export interface Edit {
   at: string
   before: Project
   after: Project
+  /** Where it was made, so that undo and redo can show it. See `EditNote`. */
+  map?: string | null
 }
 
 export interface History {
@@ -46,7 +50,7 @@ export function record(history: History, before: Project, after: Project, note: 
   const earlier = joins ? history.done.slice(0, -1) : history.done
   // Typed back to what it was: there is nothing left to undo.
   if (joins && sameValue(start, after)) return { done: earlier, undone: [], openBox: null }
-  const edit: Edit = { description: note.description, at, before: start, after }
+  const edit: Edit = { description: note.description, at, before: start, after, ...(note.map !== undefined && { map: note.map }) }
   return { done: [...earlier, edit], undone: [], openBox: note.box ?? null }
 }
 

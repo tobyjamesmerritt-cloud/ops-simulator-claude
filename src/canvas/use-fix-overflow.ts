@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import { useWorkflowStore } from '../store/workflowStore'
+import { boxHolding } from '../utils/sub-process'
 import { fixOverflow } from './overflow'
 import { describeNode } from './workflow-edit'
 
@@ -9,8 +10,11 @@ export function useFixOverflow(): (stepId: string) => void {
   const { fitView } = useReactFlow()
   return useCallback(
     (stepId) => {
-      const { workflow, setWorkflow, selectNode } = useWorkflowStore.getState()
-      setWorkflow(fixOverflow(workflow, stepId), { description: `Connect ${describeNode(workflow, stepId)} to a vendor` })
+      const { workflow, openBox, setMap, selectNode } = useWorkflowStore.getState()
+      // The step can be inside a sub-process that is not on screen.
+      openBox(boxHolding(workflow, stepId))
+      const { map } = useWorkflowStore.getState()
+      setMap(fixOverflow(map, stepId), { description: `Connect ${describeNode(map, stepId)} to a vendor` })
       selectNode(stepId)
       // React Flow has to draw and measure the new box first.
       setTimeout(() => void fitView({ duration: 300 }), 100)

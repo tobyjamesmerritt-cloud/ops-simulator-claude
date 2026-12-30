@@ -14,6 +14,7 @@ import {
   type Edge,
   type NodeChange,
   type OnDelete,
+  type Viewport,
   type IsValidConnection,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -21,21 +22,31 @@ import InputNode from '../nodes/InputNode'
 import ProcessorNode from '../nodes/ProcessorNode'
 import JunctionNode from '../nodes/JunctionNode'
 import EndpointNode from '../nodes/EndpointNode'
+import SubProcessNode from '../nodes/SubProcessNode'
+import { WayInNode, WayOutNode } from '../nodes/WayNodes'
 import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
 import MapMenu from './MapMenu'
+import { addFromPalette, type PaletteChoice } from './palette-choices'
 import { addLine, applyDrag, BAND_WORDS, middleOfWidestBand, moveLine, removeLine, renameBand, type BandKind, type LineDrag } from './bands'
 import { BandBar, BandLines, BandNames } from './MapBands'
+import { canHoldSteps, turnIntoSubProcess } from './sub-process-edit'
 import { useLineDrag } from './use-line-drag'
-import { addNode, connect, describeItems, describeNode, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE, type PaletteNodeType } from './workflow-edit'
+import { connect, describeItems, describeNode, moveNode, reconnect, removeConnections, removeNodes, PALETTE_DRAG_TYPE } from './workflow-edit'
 
 const NODE_TYPES = {
   input: InputNode,
   processor: ProcessorNode,
   junction: JunctionNode,
   endpoint: EndpointNode,
+  subprocess: SubProcessNode,
+  wayin: WayInNode,
+  wayout: WayOutNode,
 }
+
+/** Time for React Flow to draw and measure new boxes, before they can be fitted in view. */
+const MEASURE_MS = 100
 
 interface CanvasProps {
   mode: 'build' | 'run'
@@ -56,13 +67,21 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
   const [connectError, setConnectError] = useState<string | null>(null)
   const [lineMenu, setLineMenu] = useState<{ lineId: string; x: number; y: number } | null>(null)
   const [boxMenu, setBoxMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  const [naming, setNaming] = useState<{ kind: BandKind; id: string } | null>(null)
+  const [bandMenu, setBandMenu] = useState<{ kind: BandKind; id: string; x: number; y: number } | null>(null)
   const selectNode = useWorkflowStore((s) => s.selectNode)
   const openProperties = useWorkflowStore((s) => s.openProperties)
-  const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
-  const workflow = useWorkflowStore((s) => s.workflow)
+  const setMap = useWorkflowStore((s) => s.setMap)
+  const workflow = useWorkflowStore((s) => s.map)
   const loadRevision = useWorkflowStore((s) => s.loadRevision)
   const theme = useThemeStore((s) => s.theme)
-  const { screenToFlowPosition, fitView } = useReactFlow()
+  const openBoxId = useWorkflowStore((s) => s.openBoxId)
+  const openBox = useWorkflowStore((s) => s.openBox)
+  const boxName = useWorkflowStore((s) => s.workflow.nodes.find((n) => n.id === s.openBoxId)?.label)
+  const { screenToFlowPosition, fitView, getViewport, setViewport } = useReactFlow()
+  const shownBoxId = useRef(openBoxId)
+  /** Zoom and place of the main map, to come back to from a sub-process. */
+  const mainViewport = useRef<Viewport | null>(null)
   const lastLoad = useRef(loadRevision)
   /** The line whose end is being dragged, so its own port does not count as used. */
   const movingLineId = useRef<string | null>(null)
@@ -85,15 +104,27 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
     })
     if (lastLoad.current !== loadRevision) {
       lastLoad.current = loadRevision
-      // Let React Flow measure the opened workflow before fitting it in view.
-      requestAnimationFrame(() => void fitView())
+      shownBoxId.current = openBoxId
+      mainViewport.current = null
+      setTimeout(() => void fitView(), MEASURE_MS)
+    } else if (shownBoxId.current !== openBoxId) {
+      if (shownBoxId.current === null) mainViewport.current = getViewport()
+      shownBoxId.current = openBoxId
+      setLineMenu(null)
+      setBoxMenu(null)
+      setBandMenu(null)
+      setNaming(null)
+      setConnectError(null)
+      const back = openBoxId === null ? mainViewport.current : null
+      if (back) void setViewport(back)
+      else setTimeout(() => void fitView({ maxZoom: 1 }), MEASURE_MS)
     }
-  }, [workflow, loadRevision, setNodes, setEdges, fitView])
+  }, [workflow, loadRevision, openBoxId, setNodes, setEdges, fitView, getViewport, setViewport])
 
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => {
       onNodesChange(changes)
-      let next = useWorkflowStore.getState().workflow
+      let next = useWorkflowStore.getState().map
       const moved: string[] = []
       for (const c of changes) {
         if (c.type !== 'position' || !c.position) continue
@@ -108,28 +139,28 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
       // Each drag is an edit. Arrow-key nudges in a row are one.
       const box = dragging.current ? undefined : `move ${moved.join(' ')}`
       dragging.current = false
-      setWorkflow(next, { description: `Move ${describeItems(next, moved)}`, box })
+      setMap(next, { description: `Move ${describeItems(next, moved)}`, box })
     },
-    [onNodesChange, setWorkflow],
+    [onNodesChange, setMap],
   )
 
   // The Delete key. Nodes and lines arrive together here, so that they are one edit.
   const onDelete = useCallback<OnDelete>(
     ({ nodes: goneNodes, edges: goneEdges }) => {
-      const { workflow: current, selectedNodeId } = useWorkflowStore.getState()
+      const { map: current, selectedNodeId } = useWorkflowStore.getState()
       const nodeIds = goneNodes.map((n) => n.id)
       const lineIds = goneEdges.map((e) => e.id)
       if (selectedNodeId !== null && nodeIds.includes(selectedNodeId)) selectNode(null)
-      setWorkflow(removeConnections(removeNodes(current, nodeIds), lineIds), {
+      setMap(removeConnections(removeNodes(current, nodeIds), lineIds), {
         description: `Delete ${describeItems(current, nodeIds, lineIds)}`,
       })
     },
-    [setWorkflow, selectNode],
+    [setMap, selectNode],
   )
 
   const isValidConnection = useCallback<IsValidConnection>(
     (c) => {
-      const current = useWorkflowStore.getState().workflow
+      const current = useWorkflowStore.getState().map
       const ends = [c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? ''] as const
       const moving = movingLineId.current
       return (moving === null ? connect(current, ...ends) : reconnect(current, moving, ...ends)).ok
@@ -146,22 +177,22 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
   const onReconnect = useCallback<OnReconnect>(
     (edge, c) => {
       const result = reconnect(
-        useWorkflowStore.getState().workflow, edge.id, c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? '',
+        useWorkflowStore.getState().map, edge.id, c.source, c.sourceHandle ?? '', c.target, c.targetHandle ?? '',
       )
       if (!result.ok) {
         setConnectError(`Can’t move that line: ${result.reason}.`)
         return
       }
       setConnectError(null)
-      setWorkflow(result.workflow, { description: 'Move a line' })
+      setMap(result.workflow, { description: 'Move a line' })
     },
-    [setWorkflow],
+    [setMap],
   )
 
   const onConnect = useCallback<OnConnect>(
     (params) => {
       const result = connect(
-        useWorkflowStore.getState().workflow,
+        useWorkflowStore.getState().map,
         params.source,
         params.sourceHandle ?? '',
         params.target,
@@ -172,14 +203,17 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
         return
       }
       setConnectError(null)
-      setWorkflow(result.workflow, {
+      setMap(result.workflow, {
         description: `Connect ${describeNode(result.workflow, params.source)} to ${describeNode(result.workflow, params.target)}`,
       })
     },
-    [setWorkflow],
+    [setMap],
   )
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => selectNode(node.id), [selectNode])
+  const onNodeDoubleClick = useCallback((_: React.MouseEvent, node: Node) => {
+    if (node.type === 'subprocess') openBox(node.id)
+  }, [openBox])
   const onPaneClick = useCallback(() => selectNode(null), [selectNode])
 
   const onEdgeContextMenu = useCallback(
@@ -213,42 +247,40 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
-      const type = event.dataTransfer.getData(PALETTE_DRAG_TYPE) as PaletteNodeType
+      const type = event.dataTransfer.getData(PALETTE_DRAG_TYPE) as PaletteChoice
       if (!type) return
       event.preventDefault()
       const position = screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      const { workflow: next, id } = addNode(useWorkflowStore.getState().workflow, type, position)
-      setWorkflow(next, { description: `Add ${describeNode(next, id)}` })
+      const { workflow: next, id } = addFromPalette(useWorkflowStore.getState().map, type, position)
+      setMap(next, { description: `Add ${describeNode(next, id)}` })
       selectNode(id)
     },
-    [screenToFlowPosition, setWorkflow, selectNode],
+    [screenToFlowPosition, setMap, selectNode],
   )
 
   // Stages and swimlanes.
   const map = useRef<HTMLDivElement>(null)
-  const [naming, setNaming] = useState<{ kind: BandKind; id: string } | null>(null)
-  const [bandMenu, setBandMenu] = useState<{ kind: BandKind; id: string; x: number; y: number } | null>(null)
   const closeBandMenu = useCallback(() => setBandMenu(null), [])
 
   const addBandLine = useCallback(
     (kind: BandKind, at: number) => {
-      const added = addLine(useWorkflowStore.getState().workflow, kind, at)
+      const added = addLine(useWorkflowStore.getState().map, kind, at)
       if (!added) {
         setConnectError('Can’t add a line there: it is too close to another line.')
         return
       }
       setConnectError(null)
-      setWorkflow(added.workflow, { description: `Add a ${BAND_WORDS[kind].one} line` })
+      setMap(added.workflow, { description: `Add a ${BAND_WORDS[kind].one} line` })
       // Ready to type its name.
       setNaming({ kind, id: added.id })
     },
-    [setWorkflow],
+    [setMap],
   )
   const removeBandLine = useCallback(
     (kind: BandKind, id: string) => {
-      setWorkflow(removeLine(useWorkflowStore.getState().workflow, kind, id), { description: `Delete a ${BAND_WORDS[kind].one} line` })
+      setMap(removeLine(useWorkflowStore.getState().map, kind, id), { description: `Delete a ${BAND_WORDS[kind].one} line` })
     },
-    [setWorkflow],
+    [setMap],
   )
   const onLineDrop = useCallback(
     (dropped: LineDrag) => {
@@ -256,9 +288,9 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
       if (id === null) {
         if (at !== null) addBandLine(kind, at)
       } else if (at === null) removeBandLine(kind, id)
-      else setWorkflow(applyDrag(useWorkflowStore.getState().workflow, dropped), { description: `Move a ${BAND_WORDS[kind].one} line` })
+      else setMap(applyDrag(useWorkflowStore.getState().map, dropped), { description: `Move a ${BAND_WORDS[kind].one} line` })
     },
-    [addBandLine, removeBandLine, setWorkflow],
+    [addBandLine, removeBandLine, setMap],
   )
   const { drag, start: startLineDrag, dragged } = useLineDrag(map, onLineDrop)
 
@@ -269,7 +301,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
     if (!box || (click.detail !== 0 && dragged.current)) return
     const from = screenToFlowPosition({ x: box.left, y: box.top })
     const to = screenToFlowPosition({ x: box.right, y: box.bottom })
-    const bands = useWorkflowStore.getState().workflow[kind]
+    const bands = useWorkflowStore.getState().map[kind]
     addBandLine(kind, kind === 'stages' ? middleOfWidestBand(bands, from.x, to.x) : middleOfWidestBand(bands, from.y, to.y))
   }
 
@@ -283,7 +315,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
       editable={build}
       onPress={(id, press) => startLineDrag(kind, id, press)}
       onNudge={(band, by) =>
-        setWorkflow(moveLine(useWorkflowStore.getState().workflow, kind, band.id, (band.from ?? 0) + by), {
+        setMap(moveLine(useWorkflowStore.getState().map, kind, band.id, (band.from ?? 0) + by), {
           description: `Move a ${BAND_WORDS[kind].one} line`, box: `line ${band.id}`,
         })}
       onRemove={(id) => removeBandLine(kind, id)}
@@ -298,11 +330,19 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
       editing={build && naming?.kind === kind ? naming.id : null}
       onEdit={(id) => setNaming(id === null ? null : { kind, id })}
       onRename={(id, name) =>
-        setWorkflow(renameBand(useWorkflowStore.getState().workflow, kind, id, name), { description: `Rename a ${BAND_WORDS[kind].one}` })}
+        setMap(renameBand(useWorkflowStore.getState().map, kind, id, name), { description: `Rename a ${BAND_WORDS[kind].one}` })}
       belowStages={kind === 'lanes' && divided.stages !== undefined}
     />
   )
   return (
+    <div className="flex flex-1 min-h-0 flex-col">
+    {openBoxId !== null && (
+      <nav aria-label="Where you are" className="flex shrink-0 items-center gap-2 border-b border-gray-700 bg-gray-800 px-3 py-1.5 text-sm">
+        <button type="button" onClick={() => openBox(null)} className="rounded bg-gray-700 px-2 py-0.5 hover:bg-gray-600">← Main map</button>
+        <span aria-hidden="true" className="text-gray-500">›</span>
+        <span aria-current="page" className="font-medium text-ink">{boxName || openBoxId}</span>
+      </nav>
+    )}
     <div className={`grid flex-1 min-h-0 ${build ? 'grid-cols-[22px_minmax(0,1fr)] grid-rows-[22px_minmax(0,1fr)]' : 'grid-cols-1 grid-rows-1'}`}>
       {build && (
         <>
@@ -326,6 +366,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
           onReconnectStart={onReconnectStart}
           onReconnectEnd={onReconnectEnd}
           onNodeClick={onNodeClick}
+          onNodeDoubleClick={onNodeDoubleClick}
           onPaneClick={onPaneClick}
           onNodeContextMenu={onNodeContextMenu}
           onEdgeContextMenu={build ? onEdgeContextMenu : undefined}
@@ -368,9 +409,18 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
             y={boxMenu.y}
             about={describeNode(workflow, menuNode.id)}
             items={[
+              ...(menuNode.inside ? [{ label: 'Open sub-process', onChoose: () => openBox(menuNode.id) }] : []),
               { label: 'Properties', onChoose: () => showProperties(menuNode.id) },
               // Arrivals are changed on a screen of their own, which a run must not open.
               ...(build && menuNode.type === 'input' ? [{ label: 'Configure arrival', onChoose: () => onOpenArrivals(menuNode.id) }] : []),
+              ...(build && canHoldSteps(workflow, menuNode) ? [{
+                label: 'Turn into a sub-process',
+                onChoose: () => {
+                  const current = useWorkflowStore.getState().map
+                  setMap(turnIntoSubProcess(current, menuNode.id), { description: `Turn ${describeNode(current, menuNode.id)} into a sub-process` })
+                  openBox(menuNode.id)
+                },
+              }] : []),
             ]}
             onClose={closeBoxMenu}
           />
@@ -384,7 +434,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
               label: 'Delete line',
               deletes: true,
               onChoose: () =>
-                setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' }),
+                setMap(removeConnections(useWorkflowStore.getState().map, [lineMenu.lineId]), { description: 'Delete a line' }),
             }]}
             onClose={closeLineMenu}
           />
@@ -406,6 +456,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
           </div>
         )}
       </div>
+    </div>
     </div>
   )
 }

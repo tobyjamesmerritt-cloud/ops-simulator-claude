@@ -1,3 +1,4 @@
+import { flattenSubProcesses } from '../utils/sub-process'
 import { Fragment, useState } from 'react'
 import CurveEditor from '../inspector/CurveEditor'
 import { safeCurveMean } from '../inspector/curve-edit'
@@ -89,7 +90,7 @@ export default function WorkTypesScreen() {
           </p>
         </section>
 
-        <ClosedEarly closed={closed} nodes={workflow.nodes} />
+        <ClosedEarly closed={closed} nodes={flattenSubProcesses(workflow).workflow.nodes} />
 
         {problems.length > 0 && (
           <ul role="status" className="ml-4 list-disc text-xs text-red-400">
