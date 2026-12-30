@@ -52,7 +52,7 @@ export const TIPS = {
   typicalSlowUnit: 'Changing this keeps the numbers you typed. A day is one working day of this step, so work that takes 2 days uses 2 full days of one person. If you change the working hours later, times already entered keep their old day length.',
   spread: 'How much the time varies. 0.5 means a typical item is within about half the average either way.',
 
-  timeSplit: 'Touch time is when someone works on the item. The rest is waiting, by who it waits on. Only finished items count, so when work piles up the real waits are longer.',
+  timeSplit: 'Touch time is when someone works on the item. The rest is waiting, by who it waits on. Only finished items count, so when work piles up the real waits are longer. Work closed without payment counts in the time, but not in the work type columns.',
   timeSplitShare: 'Part of all the waiting. The shares are medians, so they may not add up to exactly 100%.',
   busy: 'Share of available time spent working. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',
   meanWait: 'Average time items waited at this step before someone started them, counting nights and days off. Items still waiting are not counted.',
