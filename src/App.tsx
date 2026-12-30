@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import ThemeButton from './theme/ThemeButton'
 import TipsButton from './tips/TipsButton'
@@ -13,9 +13,9 @@ import { compileWorkflow } from './utils/compile-workflow'
 import { useWorkflowStore } from './store/workflowStore'
 import { useRunStore } from './store/runStore'
 import UndoButtons from './project/UndoButtons'
-import { DEFAULT_PROJECT_NAME, emptyProject } from './project/project'
-import { parseProject, projectNotices, serializeProject } from './project/project-file'
-import { localFileStorage as storage } from './project/storage'
+import { DEFAULT_PROJECT_NAME, emptyProject, type Project } from './project/project'
+import { isOlderFile, parseProject, projectNotices, serializeProject } from './project/project-file'
+import { localFileStorage as storage, type SavedPlace } from './project/storage'
 import simpleExample from '../examples/simple.project.json'
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -29,15 +29,30 @@ export default function App() {
   const [choosingPeriod, setChoosingPeriod] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
   const [notices, setNotices] = useState<string[]>([])
-  const loadProject = useWorkflowStore((s) => s.loadProject)
+  /** The file that Save writes to. Null until the project has one, so Save asks. */
+  const [place, setPlace] = useState<SavedPlace | null>(null)
+  /** The project as last saved, to say so until the next edit. */
+  const [saved, setSaved] = useState<{ project: Project; label: string } | null>(null)
+  const saving = useRef(false)
+  const project = useWorkflowStore((s) => s.project)
+  const loadIntoStore = useWorkflowStore((s) => s.loadProject)
   const projectName = useWorkflowStore((s) => s.project.name)
   const setProjectName = useWorkflowStore((s) => s.setProjectName)
   const startRun = useRunStore((s) => s.start)
   const resetRun = useRunStore((s) => s.reset)
   const running = useRunStore((s) => s.phase === 'running')
 
+  const isSaved = saved?.project === project
+
   /** The other modes are screens of their own, in place of the map. */
   const onMap = mode === 'build' || mode === 'run'
+
+  /** Every load goes through here, so Save can never write over the file of the project before it. */
+  const loadProject = (next: Project, from: SavedPlace | null): void => {
+    loadIntoStore(next)
+    setPlace(from)
+    setSaved(null)
+  }
 
   const run = (): void => {
     setChoosingPeriod(false)
@@ -67,7 +82,7 @@ export default function App() {
     const empty = current.nodes.length === 0 && !current.workTypes?.length && !current.stages && !current.lanes && !current.closedWithoutPayment
     if (!empty && !window.confirm('Start a new project? Anything not saved is lost.')) return
     resetRun()
-    loadProject(emptyProject(current.settings))
+    loadProject(emptyProject(current.settings), null)
     setFileError(null)
     setNotices([])
     setMode('build')
@@ -76,29 +91,47 @@ export default function App() {
   const openExample = (): void => {
     resetRun()
     // Through the same checks as an opened file.
-    loadProject(parseProject(JSON.stringify(simpleExample)))
+    loadProject(parseProject(JSON.stringify(simpleExample)), null)
     setFileError(null)
     setNotices([])
   }
 
-  const save = async (): Promise<void> => {
+  /** Save writes to the project's own file. Save as, or a project without one, asks for a place. */
+  const save = async (askWhere: boolean): Promise<void> => {
+    // A second click while the browser is still asking or writing.
+    if (saving.current) return
+    saving.current = true
     setFileError(null)
-    const { project } = useWorkflowStore.getState()
+    const { project, loadRevision } = useWorkflowStore.getState()
+    const file = { name: project.name, text: serializeProject(project) }
     try {
-      await storage.save({ name: project.name, text: serializeProject(project) })
+      let savedTo = place
+      if (place && !askWhere) await storage.save(file, place)
+      else {
+        const chosen = await storage.saveAs(file, place)
+        if (chosen === 'cancelled') return
+        savedTo = chosen
+      }
+      // Another project may have been opened meanwhile. This file is not its place.
+      if (!savedTo || useWorkflowStore.getState().loadRevision !== loadRevision) return
+      setPlace(savedTo)
+      setSaved({ project, label: savedTo.label })
     } catch (e) {
       setFileError(`Couldn’t save the project: ${messageOf(e)}`)
+    } finally {
+      saving.current = false
     }
   }
 
   const open = async (): Promise<void> => {
     setFileError(null)
     try {
-      const file = await storage.open()
-      if (!file) return
+      const opened = await storage.open()
+      if (!opened) return
+      const { file } = opened
       const project = parseProject(file.text, file.name)
       resetRun()
-      loadProject(project)
+      loadProject(project, isOlderFile(file.text) ? null : opened.place)
       setNotices(projectNotices(project))
       setMode('build')
     } catch (e) {
@@ -120,16 +153,31 @@ export default function App() {
         >
           Open…
         </button>
-        <button onClick={() => void save()} className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600">
-          Save…
+        <button
+          onClick={() => void save(false)}
+          title={isSaved ? `Saved to ${saved.label}` : place ? `Save to ${place.label}` : 'Choose where to save'}
+          // One width for all its labels, so the header does not move when they change.
+          className="w-20 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600"
+        >
+          {isSaved ? '✓ Saved' : place ? 'Save' : 'Save…'}
         </button>
+        {storage.canSaveAgain() && (
+          <button
+            onClick={() => void save(true)}
+            title="Save to a new file or folder. Later saves go there too."
+            className="px-3 py-1 rounded text-sm bg-gray-700 hover:bg-gray-600"
+          >
+            Save as…
+          </button>
+        )}
         <input
           aria-label="Project name"
           value={projectName}
           placeholder={DEFAULT_PROJECT_NAME}
           onChange={(e) => setProjectName(e.target.value)}
-          className="w-56 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
+          className="w-44 rounded bg-gray-900 border border-gray-600 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
         />
+        <span role="status" className="sr-only">{isSaved && `Saved to ${saved.label}`}</span>
         <UndoButtons enabled={mode !== 'run' && !choosingPeriod} />
         <div className="flex gap-2 ml-auto shrink-0">
           <TipsButton />

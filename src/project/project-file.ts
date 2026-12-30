@@ -74,6 +74,14 @@ export function parseProject(text: string, fallbackName = DEFAULT_PROJECT_NAME):
   return project as unknown as Project
 }
 
+/**
+ * Whether a file that opened was made by an older version of the app. Saving over it would
+ * change its format, so older copies of the app could no longer open it.
+ */
+export function isOlderFile(text: string): boolean {
+  return versionOf(JSON.parse(text) as Json) < PROJECT_SCHEMA_VERSION
+}
+
 function versionOf(file: Json): number {
   if (file.format === undefined && file.schemaVersion === undefined) {
     // Version 1.0 files have no format name, only `version` and the map at the top level.

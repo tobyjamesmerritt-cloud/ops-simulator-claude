@@ -108,6 +108,9 @@ A run uses `currentState`, `workTypes`, `closedWithoutPayment` and `settings`. T
 
 An empty number box is saved as `null` and comes back empty.
 
+In Chrome and Edge, Save writes back to the file that was opened. A file from an older version is the
+exception: Save asks where, because saving changes its format.
+
 ## Changing this format
 - A new optional field is not a breaking change. Fields the app does not know are kept when it saves.
 - Anything else is breaking: raise `PROJECT_SCHEMA_VERSION`, add a step to `MIGRATIONS`, keep a file of

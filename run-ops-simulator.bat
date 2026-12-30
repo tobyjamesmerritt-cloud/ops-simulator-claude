@@ -27,5 +27,9 @@ if errorlevel 1 (
 :run
 echo Starting Ops Simulator. Your browser opens when it is ready.
 echo To stop it, press Ctrl+C in this window, or close the window.
-call npm run dev -- --open
+rem Always the same address: the browser forgets your last save folder and dark mode at a new one.
+call npm run dev -- --open --port 5173 --strictPort
+echo.
+echo If it says the port is in use, the app is already running: open http://localhost:5173
+echo or close the other Ops Simulator window and try again.
 pause
