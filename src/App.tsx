@@ -24,6 +24,8 @@ type AppMode = 'build' | 'work types' | 'arrivals' | 'run'
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('build')
+  /** The input whose arrivals were asked for from the map. Null shows them all from the top. */
+  const [arrivalsFor, setArrivalsFor] = useState<string | null>(null)
   const [choosingPeriod, setChoosingPeriod] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
   const [notices, setNotices] = useState<string[]>([])
@@ -53,6 +55,11 @@ export default function App() {
   const showFix = (): void => {
     resetRun()
     setMode('build')
+  }
+
+  const openArrivals = (inputId: string | null): void => {
+    setArrivalsFor(inputId)
+    setMode('arrivals')
   }
 
   const newWorkflow = (): void => {
@@ -144,7 +151,7 @@ export default function App() {
             Work types
           </button>
           <button
-            onClick={() => setMode('arrivals')}
+            onClick={() => openArrivals(null)}
             className={`px-3 py-1 rounded text-sm font-medium transition-colors ${
               mode === 'arrivals' ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'
             }`}
@@ -170,16 +177,16 @@ export default function App() {
       )}
       {choosingPeriod && <RunDialog onStart={run} onClose={() => setChoosingPeriod(false)} />}
       {mode === 'work types' && <WorkTypesScreen />}
-      {mode === 'arrivals' && <ArrivalsScreen />}
+      {mode === 'arrivals' && <ArrivalsScreen inputId={arrivalsFor} />}
       <ReactFlowProvider>
         {/* Hidden, not removed, so the map keeps its zoom and position. As in Run, its keys are off. */}
         <div className={!onMap ? 'hidden' : 'flex flex-1 overflow-hidden'}>
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
-            <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} />
+            <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} onOpenArrivals={openArrivals} />
             <ResultsPanel onFixed={showFix} />
           </div>
-          {onMap && <Inspector mode={mode} onOpenArrivals={() => setMode('arrivals')} />}
+          {onMap && <Inspector mode={mode} onOpenArrivals={openArrivals} />}
         </div>
       </ReactFlowProvider>
     </div>

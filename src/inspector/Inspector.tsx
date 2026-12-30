@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { describeNode, joinExits, percentToRate, rateToPercent, removeNodes, splitStep, stepSplits, TYPE_NAMES, updateNode } from '../canvas/workflow-edit'
 import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
@@ -8,6 +9,7 @@ import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { isOutside } from '../utils/new-work-limit'
 import CurveEditor from './CurveEditor'
 import { Field, inputClass, NumberField } from './fields'
+import InputMix from './InputMix'
 import NewWorkLimitFields from './NewWorkLimitFields'
 import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
@@ -17,7 +19,8 @@ import { safeCurveMean, stepHandleTimeCurve } from './curve-edit'
 
 interface InspectorProps {
   mode: 'build' | 'run'
-  onOpenArrivals: () => void
+  /** Opens the Arrivals screen at this input. */
+  onOpenArrivals: (inputId: string) => void
 }
 
 /**
@@ -36,6 +39,17 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   const node = workflow.nodes.find((n) => n.id === selectedNodeId)
   const editable = mode === 'build'
 
+  // Properties was chosen on the map: start at the top of the settings, with an outline round them.
+  const panel = useRef<HTMLElement>(null)
+  const propertiesRevision = useWorkflowStore((s) => s.propertiesRevision)
+  const lastProperties = useRef(propertiesRevision)
+  useEffect(() => {
+    if (lastProperties.current === propertiesRevision) return
+    lastProperties.current = propertiesRevision
+    panel.current?.scrollTo({ top: 0 })
+    panel.current?.focus()
+  }, [propertiesRevision])
+
   const setParams: SetParams = (what, params, box) => {
     if (!node) return
     const current = useWorkflowStore.getState().workflow
@@ -47,7 +61,12 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
   const p = (node?.params ?? {}) as Record<string, unknown>
 
   return (
-    <aside className="w-64 shrink-0 bg-gray-800 border-l border-gray-700 p-4 overflow-y-auto">
+    <aside
+      ref={panel}
+      tabIndex={-1}
+      aria-label="Inspector"
+      className="w-64 shrink-0 bg-gray-800 border-l border-gray-700 p-4 overflow-y-auto focus:outline focus:outline-2 focus:-outline-offset-2 focus:outline-blue-500"
+    >
       <h2 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Inspector</h2>
 
       {!node && (
@@ -86,7 +105,11 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
               <p className="text-[11px] text-gray-500">
                 New work varies at random around this average. It {describeShape(p.arrivalShape as ArrivalShape | undefined)}
               </p>
-              <button type="button" className={exitButtonClass} onClick={onOpenArrivals}>Set when work arrives</button>
+              <button type="button" className={exitButtonClass} onClick={() => onOpenArrivals(node.id)}>Set when work arrives</button>
+              <InputMix
+                mix={p.workTypeMix as Record<string, number> | undefined}
+                onChange={(workTypeMix, box) => setParams('mix of work types', { workTypeMix }, box && `workTypeMix ${box}`)}
+              />
             </>
           )}
 

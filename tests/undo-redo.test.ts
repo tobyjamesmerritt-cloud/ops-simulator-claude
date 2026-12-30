@@ -37,6 +37,7 @@ const EVERY_KIND: readonly [string, () => void][] = [
     return result.workflow
   })],
   ['move a step', () => edit((w) => moveNode(w, 'step-1', { x: 250, y: 50 }))],
+  ['give an input its own mix', () => edit((w) => updateNode(w, 'input-1', { params: { workTypeMix: {} } }))],
   ['rename a step', () => edit((w) => updateNode(w, 'step-1', { label: 'Review' }))],
   ['change a setting', () => edit((w) => updateNode(w, 'step-1', { params: { staffCount: 4 } }))],
   ['give a step its own hours', () => edit((w) => updateNode(w, 'step-1', { params: { workingHours: AROUND_THE_CLOCK } }))],

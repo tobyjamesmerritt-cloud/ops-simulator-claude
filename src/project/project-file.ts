@@ -224,6 +224,12 @@ function shapeProblems(file: Json): string[] {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
       if (type === 'input' && node.params.arrivalShape !== undefined) arrivalShape(node.params.arrivalShape, `${at}.arrivalShape`)
+      const mix = type === 'input' ? node.params.workTypeMix : undefined
+      if (mix !== undefined && !isObject(mix)) bad(`${at}.workTypeMix`, 'must be an object')
+      else for (const typeId of Object.keys(mix ?? {})) {
+        if (!workTypeIds.has(typeId)) bad(`${at}.workTypeMix`, `names "${typeId}", which is not a work type`)
+        else number(mix as Json, typeId, `${at}.workTypeMix`)
+      }
       if (node.params.workingHours !== undefined) shift(node.params.workingHours, `${at}.workingHours`)
       if (node.params.handleTimeCurve !== undefined) curve(node.params.handleTimeCurve, `${at}.handleTimeCurve`)
       if (node.params.outside !== undefined && typeof node.params.outside !== 'boolean') bad(at, 'needs outside as true or false')

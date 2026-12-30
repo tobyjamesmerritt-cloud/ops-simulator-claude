@@ -34,7 +34,7 @@ export interface Team {
 export interface WorkType {
   id: string
   name: string
-  /** Percent of volume. All work types together total exactly 100. */
+  /** Percent of volume, for every input without a mix of its own. All work types together total exactly 100. */
   sharePercent: number
   /** How many times someone works on it, on average. */
   touches: number

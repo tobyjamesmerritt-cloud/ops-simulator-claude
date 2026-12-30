@@ -15,6 +15,7 @@ export default function InputNode({ data, selected }: NodeProps<InputNodeType>) 
       <div className="text-xs text-gray-400 mt-1">
         {Number.isNaN(data.params?.demandRate) ? '?' : data.params?.demandRate ?? 0} / {data.params?.demandUnit ?? 'hour'}
       </div>
+      {data.params?.workTypeMix && <div className="text-xs text-gray-400">Own mix of work types</div>}
       <Handle type="source" position={Position.Right} id="claims" style={{ background: '#3B82F6' }} />
     </div>
   )

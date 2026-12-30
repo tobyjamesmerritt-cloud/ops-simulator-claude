@@ -24,7 +24,7 @@ import EndpointNode from '../nodes/EndpointNode'
 import { useWorkflowStore } from '../store/workflowStore'
 import { useThemeStore } from '../theme/theme'
 import { toFlowElements } from './flow-elements'
-import LineMenu from './LineMenu'
+import MapMenu from './MapMenu'
 import { addLine, applyDrag, BAND_WORDS, middleOfWidestBand, moveLine, removeLine, renameBand, type BandKind, type LineDrag } from './bands'
 import { BandBar, BandLines, BandNames } from './MapBands'
 import { useLineDrag } from './use-line-drag'
@@ -41,6 +41,8 @@ interface CanvasProps {
   mode: 'build' | 'run'
   /** Opens the simple example, offered while the map is empty. */
   onOpenExample: () => void
+  /** Opens the Arrivals screen at this input. */
+  onOpenArrivals: (inputId: string) => void
 }
 
 /**
@@ -48,12 +50,14 @@ interface CanvasProps {
  * measuring and dragging; this component copies workflow changes into it and copies
  * finished moves, deletions and new connections back to the store.
  */
-export default function Canvas({ mode, onOpenExample }: CanvasProps) {
+export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [connectError, setConnectError] = useState<string | null>(null)
   const [lineMenu, setLineMenu] = useState<{ lineId: string; x: number; y: number } | null>(null)
+  const [boxMenu, setBoxMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
   const selectNode = useWorkflowStore((s) => s.selectNode)
+  const openProperties = useWorkflowStore((s) => s.openProperties)
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow)
   const workflow = useWorkflowStore((s) => s.workflow)
   const loadRevision = useWorkflowStore((s) => s.loadRevision)
@@ -188,6 +192,17 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
     },
     [setEdges, setNodes],
   )
+  const onNodeContextMenu = useCallback((event: React.MouseEvent, node: Node) => {
+    event.preventDefault()
+    setBoxMenu({ nodeId: node.id, x: event.clientX, y: event.clientY })
+  }, [])
+  const showProperties = (id: string): void => {
+    // The box is outlined as if it had been clicked, and only it.
+    setNodes((current) => current.map((n) => ({ ...n, selected: n.id === id })))
+    setEdges((current) => current.map((e) => (e.selected ? { ...e, selected: false } : e)))
+    openProperties(id)
+  }
+  const closeBoxMenu = useCallback(() => setBoxMenu(null), [])
   const closeLineMenu = useCallback(() => setLineMenu(null), [])
 
   const onDragOver = useCallback((event: React.DragEvent) => {
@@ -259,6 +274,7 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
   }
 
   const build = mode === 'build'
+  const menuNode = boxMenu && workflow.nodes.find((n) => n.id === boxMenu.nodeId)
   const divided = drag ? applyDrag(workflow, drag) : workflow
   const lines = (kind: BandKind) => (
     <BandLines
@@ -311,6 +327,7 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
           onReconnectEnd={onReconnectEnd}
           onNodeClick={onNodeClick}
           onPaneClick={onPaneClick}
+          onNodeContextMenu={onNodeContextMenu}
           onEdgeContextMenu={build ? onEdgeContextMenu : undefined}
           onDragOver={build ? onDragOver : undefined}
           onDrop={build ? onDrop : undefined}
@@ -333,25 +350,42 @@ export default function Canvas({ mode, onOpenExample }: CanvasProps) {
           {names('lanes')}
         </div>
         {build && bandMenu && workflow[bandMenu.kind]?.some((b) => b.id === bandMenu.id) && (
-          <LineMenu
+          <MapMenu
             x={bandMenu.x}
             y={bandMenu.y}
-            label={`Delete ${BAND_WORDS[bandMenu.kind].one} line`}
-            onDelete={() => {
-              removeBandLine(bandMenu.kind, bandMenu.id)
-              closeBandMenu()
-            }}
+            about="Line"
+            items={[{
+              label: `Delete ${BAND_WORDS[bandMenu.kind].one} line`,
+              deletes: true,
+              onChoose: () => removeBandLine(bandMenu.kind, bandMenu.id),
+            }]}
             onClose={closeBandMenu}
           />
         )}
+        {boxMenu && menuNode && (
+          <MapMenu
+            x={boxMenu.x}
+            y={boxMenu.y}
+            about={describeNode(workflow, menuNode.id)}
+            items={[
+              { label: 'Properties', onChoose: () => showProperties(menuNode.id) },
+              // Arrivals are changed on a screen of their own, which a run must not open.
+              ...(build && menuNode.type === 'input' ? [{ label: 'Configure arrival', onChoose: () => onOpenArrivals(menuNode.id) }] : []),
+            ]}
+            onClose={closeBoxMenu}
+          />
+        )}
         {build && lineMenu && edges.some((e) => e.id === lineMenu.lineId) && (
-          <LineMenu
+          <MapMenu
             x={lineMenu.x}
             y={lineMenu.y}
-            onDelete={() => {
-              setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' })
-              closeLineMenu()
-            }}
+            about="Line"
+            items={[{
+              label: 'Delete line',
+              deletes: true,
+              onChoose: () =>
+                setWorkflow(removeConnections(useWorkflowStore.getState().workflow, [lineMenu.lineId]), { description: 'Delete a line' }),
+            }]}
             onClose={closeLineMenu}
           />
         )}

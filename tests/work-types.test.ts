@@ -155,6 +155,70 @@ describe('work types in a run', () => {
   })
 })
 
+describe('an input with its own mix (SIM-124)', () => {
+  const types = [type('claim', 25, 1, 40), type('question', 75, 1, 10)]
+  /** Phone and broker bring in the same amount. Only the broker can have a mix of its own. */
+  const twoInputs = (workTypeMix?: Record<string, number>, closed?: ClosedWithoutPayment, times?: Record<string, StepTime>): Workflow => {
+    const w = workflow(types, times, closed)
+    const broker: WorkflowNode = {
+      id: 'broker', type: 'input', position: at, label: 'Broker', params: { demandRate: 400, demandUnit: 'day', ...(workTypeMix && { workTypeMix }) },
+    }
+    return { ...w, nodes: [...w.nodes, broker], connections: [...w.connections, line('broker', 'claims', 'intake')] }
+  }
+  const mixAt = (w: Workflow, id: string) => compiled(w).model!.sources.find((s) => s.id === id)!.mix
+
+  it('uses its own shares, and other inputs keep the shared ones', () => {
+    const w = twoInputs({ claim: 100, question: 0 })
+    expect(mixAt(w, 'broker')).toEqual([{ type: 'claim', share: 100 }, { type: 'question', share: 0 }])
+    expect(mixAt(w, 'in')).toEqual([{ type: 'claim', share: 25 }, { type: 'question', share: 75 }])
+    const r = runNetwork(compiled(w).model!, { duration: 60 * MINUTES_PER_DAY, seed: 7 })
+    // Half the work is 100% claims and half is 25%.
+    expect(r.workTypes!.claim.arrived / r.arrived).toBeCloseTo(0.625, 1)
+  })
+
+  it('the same shares as the shared mix give exactly the same run', () => {
+    const run = (w: Workflow) => runNetwork(compiled(w).model!, { duration: 20 * MINUTES_PER_DAY, seed: 3 })
+    expect(run(twoInputs({ claim: 25, question: 75 }))).toEqual(run(twoInputs()))
+  })
+
+  it('a work type that only one input brings in still runs', () => {
+    const w = twoInputs({ claim: 0, question: 100 })
+    const only: Workflow = { ...w, workTypes: [{ ...types[0], sharePercent: 100 }, { ...types[1], sharePercent: 0 }] }
+    const r = runNetwork(compiled(only).model!, { duration: 20 * MINUTES_PER_DAY, seed: 3 })
+    expect(r.workTypes!.question.arrived / r.arrived).toBeCloseTo(0.5, 1)
+  })
+
+  it('closes the same share of every type, whatever the mix', () => {
+    const mix = mixAt(twoInputs({ claim: 100, question: 0 }, closing), 'broker')!
+    expect(mix.map((m) => m.share)).toEqual([80, 20, 0, 0])
+  })
+
+  it.each([
+    [{ claim: 60, question: 30 }, /Input "Broker": its work type shares must total exactly 100% \(they total 90%\)/],
+    [{ claim: 100 }, null],
+    [{ claim: NaN, question: 100 }, /Input "Broker": the share of "claim" must be between/],
+    [{ claim: 120, question: -20 }, /the share of "claim".*the share of "question"/],
+  ])('checks the shares: %j', (mix, message) => {
+    if (message) expect(errors(twoInputs(mix as Record<string, number>))).toMatch(message)
+    else expect(errors(twoInputs(mix as Record<string, number>))).toBe('')
+  })
+
+  it('removing a work type removes its share, and removing the last one removes the mix', () => {
+    const mix = (w: Workflow) => w.nodes.find((n) => n.id === 'broker')!.params!.workTypeMix
+    const one = removeWorkType(twoInputs({ claim: 40, question: 60 }), 'claim')
+    expect(mix(one)).toEqual({ question: 60 })
+    expect(errors(one)).toMatch(/Input "Broker": its work type shares must total exactly 100%/)
+    expect(mix(removeWorkType(one, 'question'))).toBeUndefined()
+  })
+
+  it('counts touches with the real mix', () => {
+    // Questions come in only at the shared mix; each type still gets its touch at two steps.
+    const w = twoInputs({ claim: 100, question: 0 }, undefined, { claim: 'touch', question: 'touch' })
+    expect(notes(w)).toMatch(/"claim" has 1 touches, but on this map it gets about 2 /)
+    expect(notes(w)).toMatch(/"question" has 1 touches, but on this map it gets about 2 /)
+  })
+})
+
 describe('notes about touches', () => {
   it('says when no step uses the touch time of a work type', () => {
     const w = workflow([type('a', 50, 2, 40), type('b', 50, 2, 40)], { a: 'touch' })

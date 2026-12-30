@@ -8,7 +8,7 @@ import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import type { Workflow, WorkflowNode } from '../types'
 import {
-  addWorkType, minutesPerTouch, NEW_CLOSED_WITHOUT_PAYMENT, NEW_WORK_TYPE, removeWorkType, setClosedWithoutPayment, sharesTotal100,
+  addWorkType, minutesPerTouch, ownMix, NEW_CLOSED_WITHOUT_PAYMENT, NEW_WORK_TYPE, removeWorkType, setClosedWithoutPayment, sharesTotal100,
   targetIssue, totalShare, updateWorkType, workTypeIssues, workTypeName, workTypesOf,
 } from '../utils/work-types'
 import { hoursADay, workingHoursOf } from '../utils/working-hours'
@@ -34,6 +34,7 @@ export default function WorkTypesScreen() {
   const types = workTypesOf(workflow)
   const closed = workflow.closedWithoutPayment
   const problems = workTypeIssues(types, closed)
+  const withOwnMix = workflow.nodes.filter(ownMix).map((n) => `“${n.label || n.id}”`)
 
   const add = (): void => {
     edit(addWorkType, 'Add a work type')
@@ -74,6 +75,12 @@ export default function WorkTypesScreen() {
                 <Totals types={types} />
               </tfoot>
             </table>
+          )}
+          {types.length > 0 && withOwnMix.length > 0 && (
+            <p className="mt-2 text-xs text-gray-400">
+              These shares are not used by {withOwnMix.join(', ')}, which {withOwnMix.length === 1 ? 'has a mix of its' : 'have a mix of their'} own.
+              To change it, right-click the input on the map and choose Properties.
+            </p>
           )}
           <button type="button" onClick={add} className={`${buttonClass} ${types.length > 0 ? 'mt-3' : ''}`}>+ Add work type</button>
           <p className="mt-2 text-xs text-gray-500">
