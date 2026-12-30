@@ -31,6 +31,8 @@ export function subProcessTimes(workflow: Workflow, box: WorkflowNode): SubProce
   // The inside on its own: one item a day in, and an end point at each way out.
   const alone: Workflow = {
     ...shared,
+    // How the people of a role split their time has no say in this, and their other steps are not here.
+    teams: workflow.teams?.map(({ split: _split, ...role }) => role),
     nodes: [
       { id: ENTRY, type: 'input', position: box.position, label: '', params: { demandRate: 1, demandUnit: 'day' } },
       box,
@@ -66,7 +68,7 @@ export function subProcessTimes(workflow: Workflow, box: WorkflowNode): SubProce
 }
 
 /** Average handle time of a step for one work type. */
-function averageMinutes(workflow: Workflow, step: WorkflowNode, typeId: string | undefined): number {
+export function averageMinutes(workflow: Workflow, step: WorkflowNode, typeId: string | undefined): number {
   const p: Partial<ProcessorParams> = paramsOf(step)
   if (isOutside(step)) return (needsPercent(p, typeId) / 100) * meanOf(ownTimeAway(p, typeId) ?? p.handleTimeCurve, p)
   const time: StepTime | undefined = typeId === undefined ? undefined : p.timeByType?.[typeId]

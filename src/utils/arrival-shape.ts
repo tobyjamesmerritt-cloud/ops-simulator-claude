@@ -26,7 +26,11 @@ export const DEFAULT_WEEKLY: readonly number[] = [120, 110, 100, 90, 85, 15, 10]
 
 export type ShapeKind = keyof ArrivalShape
 
-const clockHour = (h: number): string => `${h % 12 === 0 ? 12 : h % 12} ${h % 24 < 12 ? 'am' : 'pm'}`
+/** e.g. "8 am". */
+export const clockHour = (h: number): string => `${h % 12 === 0 ? 12 : h % 12} ${h % 24 < 12 ? 'am' : 'pm'}`
+
+/** e.g. "8 am to 9 am". */
+export const hourName = (h: number): string => `${clockHour(h)} to ${clockHour(h + 1)}`
 
 /** Everything that differs between the two shapes. `slots` are short names, `slotNames` full ones. */
 export const SHAPES: Record<ShapeKind, { start: readonly number[]; name: string; slots: string[]; slotNames: string[] }> = {
@@ -34,7 +38,7 @@ export const SHAPES: Record<ShapeKind, { start: readonly number[]; name: string;
     start: DEFAULT_HOURLY,
     name: 'hour of the day',
     slots: DEFAULT_HOURLY.map((_, h) => clockHour(h)),
-    slotNames: DEFAULT_HOURLY.map((_, h) => `${clockHour(h)} to ${clockHour(h + 1)}`),
+    slotNames: DEFAULT_HOURLY.map((_, h) => hourName(h)),
   },
   weekly: { start: DEFAULT_WEEKLY, name: 'day of the week', slots: WEEKDAYS.map(dayName), slotNames: WEEKDAYS.map(dayName) },
 }

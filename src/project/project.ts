@@ -33,6 +33,20 @@ export interface Team {
   shrinkagePercent: number
   /** Ids of steps whose work goes first, the most urgent first. Missing means the oldest item goes first. */
   goesFirst?: string[]
+  /** Divides the people between two kinds of work. Missing means everyone does every step. */
+  split?: TeamSplit
+}
+
+/** The first kind of work is done by a share of the people on duty, and the rest by the others (REQ-048). */
+export interface TeamSplit {
+  /** What the first kind is called, e.g. "Calls". */
+  name: string
+  /** What the rest of the work is called, e.g. "Claims". */
+  restName: string
+  /** Ids of the steps of the first kind. */
+  steps: string[]
+  /** Percent of the people on duty: one for the whole week, or for each of 7 days, Monday first, 24 hours. */
+  percent: number | number[][]
 }
 
 /** A kind of work with its own share of volume, touches and touch time (REQ-038). */

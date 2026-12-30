@@ -198,6 +198,14 @@ function shapeProblems(file: Json): string[] {
       if (isObject(s) && s.headcount !== undefined) number(s, 'headcount', `${at}.shifts[${i + 1}]`)
     })
     if (team.goesFirst !== undefined && !(Array.isArray(team.goesFirst) && team.goesFirst.every(isText))) bad(`${at}.goesFirst`, 'must be a list of step ids')
+    if (team.split === undefined) return
+    if (!isObject(team.split)) { bad(at, 'has a split that is not an object'); return }
+    const { steps, percent } = team.split
+    text(team.split, 'name', `${at}.split`)
+    text(team.split, 'restName', `${at}.split`)
+    if (!(Array.isArray(steps) && steps.every(isText))) bad(`${at}.split.steps`, 'must be a list of step ids')
+    const week = Array.isArray(percent) && percent.length === 7 && percent.every((day) => Array.isArray(day) && day.length === 24 && day.every(isNumber))
+    if (!isNumber(percent) && !week) bad(`${at}.split.percent`, 'must be a number, or 7 days of 24 numbers')
   })
 
   const workTypeIds = list(file.workTypes, 'workTypes', (type, at) => {

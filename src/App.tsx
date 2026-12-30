@@ -5,6 +5,7 @@ import TipsButton from './tips/TipsButton'
 import Canvas from './canvas/Canvas'
 import NodePalette from './palette/NodePalette'
 import Inspector from './inspector/Inspector'
+import SplitPanel from './split/SplitPanel'
 import ResultsPanel from './results/ResultsPanel'
 import ArrivalsScreen from './arrivals/ArrivalsScreen'
 import WorkTypesScreen from './work-types/WorkTypesScreen'
@@ -232,6 +233,7 @@ export default function App() {
           {mode === 'build' && <NodePalette />}
           <div className="flex flex-col flex-1 min-w-0">
             <Canvas mode={mode === 'build' ? 'build' : 'run'} onOpenExample={openExample} onOpenArrivals={openArrivals} />
+            {mode === 'build' && <SplitPanel />}
             <ResultsPanel onFixed={showFix} />
           </div>
           {onMap && <Inspector mode={mode} onOpenArrivals={openArrivals} />}

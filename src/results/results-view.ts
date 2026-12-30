@@ -14,7 +14,10 @@ import type { StepLimit } from '../utils/compile-workflow'
 import { partyName } from '../utils/parties'
 import { whenFullLabel } from '../utils/new-work-limit'
 import { describePeople, describeRoleHours, roleName } from '../utils/roles'
-import { describeWorkingHours } from '../utils/working-hours'
+import { hourName } from '../utils/arrival-shape'
+import { peopleOnDuty } from '../utils/split'
+import { dayName, describeWorkingHours } from '../utils/working-hours'
+import { WEEKDAYS } from '../simulation/des/calendar'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
@@ -50,6 +53,30 @@ export interface RoleRow {
   needed: RangeCell
   available: RangeCell
   overload: OverloadCell
+}
+
+/** What the split of a role did, hour by hour (SIM-118). */
+export interface SplitView {
+  id: string
+  /** Name of the role. */
+  label: string
+  /** What the first kind of work is called. */
+  name: string
+  /** The days that someone is on duty and the run covered. */
+  days: { label: string; rows: SplitHour[] }[]
+  /** Position in `days` of the one with the most waiting. */
+  worst: number
+}
+
+/** Averages during one hour of the week. */
+export interface SplitHour {
+  label: string
+  /** People at work or free for this kind of work. */
+  people: RangeCell
+  /** Items of this kind waiting. */
+  waiting: RangeCell
+  /** Of those people, the ones with nothing to do. */
+  free: RangeCell
 }
 
 /** What a step's limit on new work did (SIM-117). */
@@ -120,6 +147,8 @@ export type ResultsView =
       steps: StepRow[]
       /** One row for each role that does steps. */
       roles: RoleRow[]
+      /** One for each role whose people are split between two kinds of work. */
+      splits: SplitView[]
       /** Where the time of finished items goes. Null when none finished. */
       time: TimeView | null
       /** One row for each step with a limit on new work. */
@@ -212,6 +241,9 @@ export function roleRows(outcome: Done): RoleRow[] {
     const { runsFallingBehind: behind, neededPerDay, workablePerDay } = team.overload
     const detail = behind > 0 ? `in ${behind} of ${summary.replications} runs` : ''
     const level = behind === 0 ? 'no' : behind >= summary.replications / 2 ? 'yes' : 'sometimes'
+    // With a split, one side can be short while the role as a whole has time left.
+    const short = (team.overload.sides ?? []).flatMap((s, i) => (s.runsFallingBehind >= summary.replications / 2
+      ? [`${i === 0 ? r.split!.name : r.split!.restName} ${s.neededPerDay.n > 0 && hours(s.neededPerDay.p50) !== hours(s.workablePerDay.p50) ? `needs ${hours(s.neededPerDay.p50)} a day, has ${hours(s.workablePerDay.p50)}` : 'needs about all the time it has'}`] : []))
     const gap = neededPerDay.p50 > workablePerDay.p50 && hours(neededPerDay.p50) !== hours(workablePerDay.p50)
     return {
       id: r.id,
@@ -224,10 +256,33 @@ export function roleRows(outcome: Done): RoleRow[] {
       overload: {
         level,
         text: level === 'no' ? 'No' : level === 'sometimes' ? 'At times'
+          : short.length > 0 ? `Yes: ${short.join('; ')}`
           : gap ? `Yes: needs ${hours(neededPerDay.p50)} a day, has ${hours(workablePerDay.p50)}` : 'Yes: needs about all the time it has',
         detail,
       },
     }
+  })
+}
+
+/** What happened to the first kind of work during each hour that someone of the role is on duty. */
+export function splitViews(outcome: Done): SplitView[] {
+  return outcome.roles.flatMap((r): SplitView[] => {
+    const slots = outcome.summary.teamSplits?.[r.id]?.chosen
+    if (!slots || !r.split) return []
+    const number = (v: number): string => oneDp.format(v)
+    const days = peopleOnDuty(r).flatMap((hoursOfDay, d) => {
+      const at = hoursOfDay.flatMap((n, h) => (n > 0 && slots.people[d * 24 + h].n > 0 ? [h] : []))
+      if (at.length === 0) return []
+      const cell = (of: Range[], h: number): RangeCell => rangeCell(of[d * 24 + h], number)
+      return [{
+        label: dayName(WEEKDAYS[d]),
+        waiting: at.reduce((n, h) => n + slots.waiting[d * 24 + h].mean, 0) / at.length,
+        rows: at.map((h) => ({ label: hourName(h), people: cell(slots.people, h), waiting: cell(slots.waiting, h), free: cell(slots.idle, h) })),
+      }]
+    })
+    if (days.length === 0) return []
+    const worst = days.reduce((best, day, i) => (day.waiting > days[best].waiting ? i : best), 0)
+    return [{ id: r.id, label: roleName(r), name: r.split.name, days: days.map(({ label: day, rows }) => ({ label: day, rows })), worst }]
   })
 }
 
@@ -347,7 +402,7 @@ function buildAssumptions(outcome: Extract<RunOutcome, { status: 'done' }>): str
   const even = !outcome.hasEvenArrivals ? '' : `${shaped.length ? 'Other new' : 'New'} work arrives at any hour, nights and weekends included. `
   const people = [
     ...(ownPeople.length > 0 ? [`people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage`] : []),
-    ...outcome.roles.map((r) => `${roleName(r)}: ${describeRoleHours(r)}, less ${r.shrinkagePercent}% shrinkage`),
+    ...outcome.roles.map((r) => `${roleName(r)}: ${describeRoleHours(r)}, less ${r.shrinkagePercent}% shrinkage${r.split ? `, split between ${r.split.name} and ${r.split.restName}` : ''}`),
   ]
   // A map with outside steps only has nobody of our own at work.
   return (people.length === 0 ? '' : `Assumes ${people.join('. ')} (paid time not available for work). `) +
@@ -399,6 +454,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     caution,
     steps,
     roles,
+    splits: splitViews(outcome),
     time: timeView(outcome),
     limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
     days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),

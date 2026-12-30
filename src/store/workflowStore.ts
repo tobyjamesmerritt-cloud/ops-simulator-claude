@@ -30,6 +30,8 @@ interface WorkflowState {
   propertiesRevision: number
   /** The part of the settings that was asked for: who works the step, or null for all of them. */
   propertiesPart: 'who' | null
+  /** The role whose split is on screen below the map. */
+  splitRoleId: string | null
   /** Every edit since the project was opened, for undo and redo. */
   history: History
   /** What the last undo or redo did, e.g. "Undid: Add step “New step”". Cleared by the next edit. */
@@ -52,6 +54,7 @@ interface WorkflowState {
   /** Replaces the project with a new or opened one, starts a new history, and redraws the canvas. */
   loadProject: (project: Project) => void
   selectNode: (id: string | null) => void
+  showSplit: (roleId: string | null) => void
   /** Selects a box and draws attention to its settings. */
   openProperties: (id: string, part?: 'who') => void
 }
@@ -82,6 +85,7 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   selectedNodeId: null,
   propertiesRevision: 0,
   propertiesPart: null,
+  splitRoleId: null,
   history: EMPTY_HISTORY,
   lastStep: null,
 
@@ -108,9 +112,10 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   }),
   loadProject: (project) =>
     set((s) => ({
-      ...shown(project, null), loadRevision: s.loadRevision + 1, selectedNodeId: null,
+      ...shown(project, null), loadRevision: s.loadRevision + 1, selectedNodeId: null, splitRoleId: null,
       history: EMPTY_HISTORY, lastStep: null,
     })),
   selectNode: (id) => set({ selectedNodeId: id }),
+  showSplit: (roleId) => set({ splitRoleId: roleId }),
   openProperties: (id, part) => set((s) => ({ selectedNodeId: id, propertiesPart: part ?? null, propertiesRevision: s.propertiesRevision + 1 })),
 }))

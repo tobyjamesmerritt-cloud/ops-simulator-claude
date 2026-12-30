@@ -30,6 +30,7 @@ Called roles on screen. A step names its team in `teamId`; a team can do many st
 | `shrinkagePercent` | number | Paid time not available for work. |
 | `shifts` | list | When the team is on duty: `days` (`"mon"` to `"sun"`, the day the shift starts), `start` and `end` (`"HH:MM"`). An `end` before the `start` runs past midnight; `"24:00"` is the end of the day. Optional `headcount`: how many of the people work this shift, for groups that start at different times. Missing means all of them. |
 | `goesFirst` | list | Optional. Ids of steps whose work goes first, the most urgent first. Steps left out come after them. Missing means the oldest item goes first, whichever step it is at. A step the team does not do is ignored. |
+| `split` | object | Optional. Divides the people between two kinds of work: `name` and `restName` (what they are called), `steps` (ids of the steps of the first kind) and `percent`, the share of the people on duty who do those steps. `percent` is one number for the whole week, or 7 lists, Monday first, of 24 numbers, one for each hour. Missing means everyone does every step. |
 
 ## Work types
 | Field | Type | Meaning |
