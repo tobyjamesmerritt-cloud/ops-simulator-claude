@@ -4,7 +4,7 @@ import { formatDuration } from '../results/results-view'
 import type { ProcessorParams } from '../types'
 import { ONE_EXIT, OVERFLOW_OUTPUT, STEP_OUTPUTS } from '../utils/step-outputs'
 
-type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean; waitsOn?: string; role?: string; creates?: string }, 'processor'>
+type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean; unreached?: boolean; waitsOn?: string; role?: string; creates?: string }, 'processor'>
 
 export default function ProcessorNode({ id, data, selected }: NodeProps<ProcessorNodeType>) {
   const p = data.params
@@ -44,6 +44,7 @@ export default function ProcessorNode({ id, data, selected }: NodeProps<Processo
           Takes {Number.isFinite(p.newWorkLimit.perPerson) ? p.newWorkLimit.perPerson : '?'} new each a {p.newWorkLimit.per}
         </div>
       )}
+      {data.unreached && <div className="text-xs text-yellow-300 mt-1">No work reaches this</div>}
       {data.overflowProblem && <div className="text-xs text-red-400 mt-1">Extra work has nowhere to go</div>}
       {!rateValid && (
         <div className="text-xs text-red-400 mt-1">IGO + NIGO + escalated ≠ 100%</div>
