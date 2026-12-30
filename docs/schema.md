@@ -46,6 +46,9 @@ leaves by). An empty id means the only one on the map. Until that step the work 
 - `nodes`: the boxes. Each has `id`, `type`, `position` (`x`, `y`), `label` and `params`.
   The types are `input`, `processor` (a step), `junction` and `endpoint`.
 - `connections`: the arrows. Each has `id`, `fromNode`, `fromPort`, `toNode` and `toPort`.
+- `stages` and `lanes` (swimlanes): optional lists that divide the map, left to right and top to bottom. Each
+  entry has an `id`, a `name` and `from`, where its line is (`x` for a stage, `y` for a swimlane). The first has no
+  `from`, and each later one starts after the one before. They are for reading the map; a run never uses them.
 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|

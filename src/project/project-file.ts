@@ -10,6 +10,7 @@
  *
  * No browser code here: where the text is kept is the storage's job (storage.ts).
  */
+import { BAND_KINDS } from '../canvas/bands'
 import { IN_PORTS, OUT_PORTS } from '../canvas/workflow-edit'
 import { parseClock, WEEKDAYS, type Weekday } from '../simulation/des/calendar'
 import { CURVE_LIBRARY } from '../simulation/des/curves'
@@ -257,6 +258,20 @@ function shapeProblems(file: Json): string[] {
       end('fromNode', 'fromPort', OUT_PORTS, 'leaves')
       end('toNode', 'toPort', IN_PORTS, 'goes to')
     })
+    for (const kind of BAND_KINDS) {
+      if (map[kind] === undefined) continue
+      let last = -Infinity
+      let first = true
+      list(map[kind], `currentState.${kind}`, (band, at) => {
+        text(band, 'name', at)
+        if (first) {
+          if (band.from !== undefined) bad(at, 'is the first, so it must not have a from')
+        } else if (!isNumber(band.from) || !Number.isFinite(band.from)) bad(at, 'needs from as a number')
+        else if (band.from <= last) bad(at, 'must start after the one before it')
+        else last = band.from
+        first = false
+      })
+    }
   }
 
   list(file.futureStates, 'futureStates', (state, at) => {

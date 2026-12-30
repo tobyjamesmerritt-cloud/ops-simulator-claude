@@ -5,6 +5,9 @@ export const TIPS = {
   outsideStep: 'Work done by others, such as a vendor. They are never short of people: each item just takes the time you set, nights and weekends included.',
   endPoint: 'Where finished work leaves. Every route through the map must reach one.',
 
+  stages: 'Stages divide the map from left to right, such as Intake and Handling. Pull a line out of this bar onto the map, or click the bar. Click a name to change it. Drag a line back here to remove it. Stages never change the results.',
+  swimlanes: 'Swimlanes divide the map from top to bottom, for example by channel or by who does the work. Pull a line down from this bar, or click the bar. Click a name to change it. Drag a line back here to remove it. Swimlanes never change the results.',
+
   name: 'What this box is called on the map and in the results.',
   workArriving: 'The average number of new items per hour or per day. The run varies it at random around this average.',
   per: 'Whether the number is for one hour or one day. An hourly number is the average over all 24 hours, so 10 an hour is 240 a day.',

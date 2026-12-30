@@ -4,15 +4,17 @@ interface LineMenuProps {
   /** Where to open, in pixels from the top left of the browser window. */
   x: number
   y: number
+  /** Words on the delete button. */
+  label?: string
   onDelete: () => void
   onClose: () => void
 }
 
-const MENU_WIDTH = 128
+const MENU_WIDTH = 160
 const MENU_HEIGHT = 40
 
 /** The right-click menu for a line. Escape, or a press anywhere else, closes it. */
-export default function LineMenu({ x, y, onDelete, onClose }: LineMenuProps) {
+export default function LineMenu({ x, y, label = 'Delete line', onDelete, onClose }: LineMenuProps) {
   const menu = useRef<HTMLDivElement>(null)
   const item = useRef<HTMLButtonElement>(null)
 
@@ -57,7 +59,7 @@ export default function LineMenu({ x, y, onDelete, onClose }: LineMenuProps) {
         onClick={onDelete}
         className="w-full rounded px-2 py-1 text-left text-sm text-red-400 hover:bg-gray-700"
       >
-        Delete line
+        {label}
       </button>
     </div>
   )

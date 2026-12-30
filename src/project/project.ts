@@ -59,10 +59,22 @@ export interface ClosedWithoutPayment {
   endId: string
 }
 
-/** The value stream map. An object, so stages and milestones can sit beside the steps later. */
+/** One stage or swimlane: the part of the map from its line to the next one. */
+export interface Band {
+  id: string
+  name: string
+  /** Where its line is: x for a stage, y for a swimlane. The first band has no line. */
+  from?: number
+}
+
+/** The value stream map. An object, so milestones can sit beside the steps later. */
 export interface ProjectMap {
   nodes: WorkflowNode[]
   connections: Connection[]
+  /** Left to right. Optional so older files still open; missing means the map is not divided. */
+  stages?: Band[]
+  /** Swimlanes, top to bottom. Missing means the map is not divided. */
+  lanes?: Band[]
 }
 
 /**
@@ -112,6 +124,8 @@ export function currentWorkflow(project: Project): Workflow {
   return {
     nodes: project.currentState.nodes,
     connections: project.currentState.connections,
+    ...(project.currentState.stages && { stages: project.currentState.stages }),
+    ...(project.currentState.lanes && { lanes: project.currentState.lanes }),
     ...(project.workTypes.length > 0 && { workTypes: project.workTypes }),
     ...(project.closedWithoutPayment && { closedWithoutPayment: project.closedWithoutPayment }),
     settings: project.settings,
@@ -121,11 +135,18 @@ export function currentWorkflow(project: Project): Workflow {
 /** Puts an edited current state, work types and settings back, leaving the rest of the project alone. */
 export function withCurrentWorkflow(project: Project, workflow: Workflow): Project {
   const { closedWithoutPayment: _old, ...rest } = project
+  const { stages: _oldStages, lanes: _oldLanes, ...map } = project.currentState
   return {
     ...rest,
     workTypes: workflow.workTypes ?? project.workTypes,
     ...(workflow.closedWithoutPayment && { closedWithoutPayment: workflow.closedWithoutPayment }),
-    currentState: { ...project.currentState, nodes: workflow.nodes, connections: workflow.connections },
+    currentState: {
+      ...map,
+      nodes: workflow.nodes,
+      connections: workflow.connections,
+      ...(workflow.stages && { stages: workflow.stages }),
+      ...(workflow.lanes && { lanes: workflow.lanes }),
+    },
     settings: workflow.settings,
   }
 }
