@@ -6,15 +6,10 @@ import { useId } from 'react'
 import { ViewportPortal, type Node } from '@xyflow/react'
 import type { Workflow } from '../types'
 import { describePeople, roleBehind, roleColour, roleName, rolesOf } from '../utils/roles'
-import { joinNearest, type Box } from './role-shape'
+import { joinNearest, neck, pad, type Box } from './role-shape'
 
-/** How far the shape reaches past a box, in map units. */
-const MARGIN = 24
-const CORNER = 46
-/** Thickness of the bridge between two boxes. */
-const BRIDGE = 58
 /** Room round the shape for the blur. */
-const BLEED = 60
+const BLEED = 100
 
 export default function RoleShapes({ workflow, nodes }: { workflow: Workflow; nodes: readonly Node[] }) {
   const filterId = useId()
@@ -41,20 +36,13 @@ export default function RoleShapes({ workflow, nodes }: { workflow: Workflow; no
             >
               {/* Blur, then sharpen only the edge: shapes that are close melt into one. */}
               <filter id={filter} filterUnits="userSpaceOnUse" x={left} y={top} width={width} height={height}>
-                <feGaussianBlur stdDeviation="13" />
+                <feGaussianBlur stdDeviation="16" />
                 <feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10" />
               </filter>
-              <g filter={`url(#${filter})`} fill={colour} stroke={colour}>
-                {joinNearest(boxes).map(([a, b], j) => (
-                  <line key={j} x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={BRIDGE} strokeLinecap="round" />
-                ))}
-                {boxes.map((b, j) => (
-                  <rect
-                    key={j} x={b.x - MARGIN} y={b.y - MARGIN} width={b.width + 2 * MARGIN} height={b.height + 2 * MARGIN}
-                    rx={CORNER} strokeWidth={0}
-                  />
-                ))}
-              </g>
+              <path
+                filter={`url(#${filter})`} fill={colour}
+                d={[...joinNearest(boxes).map(([a, b]) => neck(a, b)), ...boxes.map(pad)].join('')}
+              />
             </svg>
             <div
               className="absolute whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold text-[#1f2937]"
