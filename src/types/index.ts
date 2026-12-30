@@ -136,6 +136,8 @@ export interface ArrivalShape {
   hourly?: number[]
   /** 7 weights, Monday first. */
   weekly?: number[]
+  /** 12 weights, January first. They keep the yearly total; the run's start date places them. */
+  monthly?: number[]
 }
 
 export interface InputParams {

@@ -1,11 +1,11 @@
-/** SIM-63 (REQ-046): an input's arrivals follow a curve through the day and the week. */
+/** SIM-63 (REQ-046): an input's arrivals follow a curve through the day, the week and the year. */
 import { describe, it, expect } from 'vitest'
 import type { ArrivalShape, Workflow } from '../src/types'
 import { parseProject, serializeProject } from '../src/project/project-file'
 import { currentWorkflow, emptyProject, withCurrentWorkflow } from '../src/project/project'
 import { compileArrivalPattern } from '../src/simulation/des/arrival-pattern'
 import { runNetwork } from '../src/simulation/des/network'
-import { averagePerDay, arrivalsBySlot, DEFAULT_HOURLY, DEFAULT_WEEKLY, describeShape, setShape, shapeIssue } from '../src/utils/arrival-shape'
+import { averagePerDay, arrivalsBySlot, DAYS_IN_MONTH, DEFAULT_HOURLY, DEFAULT_MONTHLY, DEFAULT_WEEKLY, describeShape, hasShape, setShape, shapeIssue } from '../src/utils/arrival-shape'
 import { buildResultsView } from '../src/results/results-view'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { compileWorkflow } from '../src/utils/compile-workflow'
@@ -14,7 +14,7 @@ const DAY = 1440
 const at = { x: 0, y: 0 }
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0)
 
-function map(arrivalShape?: ArrivalShape, demandUnit: 'hour' | 'day' = 'day', demandRate = 240): Workflow {
+function map(arrivalShape?: ArrivalShape, demandUnit: 'hour' | 'day' = 'day', demandRate = 240, startDate = '2027-01-04'): Workflow {
   return {
     nodes: [
       { id: 'in', type: 'input', position: at, label: 'Calls', params: { demandRate, demandUnit, ...(arrivalShape && { arrivalShape }) } },
@@ -25,7 +25,7 @@ function map(arrivalShape?: ArrivalShape, demandUnit: 'hour' | 'day' = 'day', de
       { id: '1', fromNode: 'in', fromPort: 'claims', toNode: 'a', toPort: 'claims' },
       { id: '2', fromNode: 'a', fromPort: 'igo', toNode: 'done', toPort: 'claims' },
     ],
-    settings: { granularity: 'day', speed: 1, runDuration: 7, startDate: '2027-01-04' },
+    settings: { granularity: 'day', speed: 1, runDuration: 7, startDate },
   }
 }
 const both = (): ArrivalShape => ({ hourly: [...DEFAULT_HOURLY], weekly: [...DEFAULT_WEEKLY] })
@@ -130,5 +130,77 @@ describe('editing and saving', () => {
     expect(describeShape(undefined)).toBe('is spread evenly over 24 hours, the same every day of the week.')
     expect(describeShape(both())).toBe('follows your curve through the day, and differs by weekday.')
     expect(averagePerDay({ demandRate: 10, demandUnit: 'hour' })).toBe(240)
+  })
+})
+
+describe('arrivals by month (seasons)', () => {
+  const months = (): ArrivalShape => ({ monthly: [...DEFAULT_MONTHLY] })
+  const processFrom = (shape: ArrivalShape, startDate: string) =>
+    compileArrivalPattern(compileWorkflow(map(shape, 'day', 240, startDate)).model!.sources[0].pattern!, startDate)
+  /** Minutes from 2027-01-01 to the first day of month m (0 = January) of 2027. */
+  const monthStart = (m: number): number => sum(DAYS_IN_MONTH.slice(0, m)) * DAY
+
+  it('defaults to the reference scenario: winter 120, summer 80, other months 100', () => {
+    expect(DEFAULT_MONTHLY).toEqual([120, 120, 100, 100, 100, 80, 80, 80, 100, 100, 100, 120])
+  })
+
+  it('keeps the yearly total whatever the shapes (REQ-046)', () => {
+    expect(processFrom(months(), '2027-01-01').expectedBetween(0, 365 * DAY)).toBeCloseTo(240 * 365, 4)
+    // With a weekday shape too, a 365-day year is 52 weeks and one extra day, so allow 0.5%.
+    const all = processFrom({ ...both(), ...months() }, '2027-01-01').expectedBetween(0, 365 * DAY)
+    expect(Math.abs(all / (240 * 365) - 1)).toBeLessThan(0.005)
+  })
+
+  it('the numbers on screen for each month are the ones the engine uses', () => {
+    const process = processFrom(months(), '2027-01-01')
+    const shown = arrivalsBySlot('monthly', DEFAULT_MONTHLY, 240)
+    expect(sum(shown)).toBeCloseTo(240 * 365, 6)
+    shown.forEach((n, m) => expect(process.expectedBetween(monthStart(m), monthStart(m) + DAYS_IN_MONTH[m] * DAY)).toBeCloseTo(n, 6))
+    // A month with more days gets more work at the same weight.
+    expect(shown[0]).toBeGreaterThan(shown[1])
+  })
+
+  it('the start date decides the season: two weeks in January bring 1.5 times the work of two weeks in July', () => {
+    const twoWeeks = (startDate: string): number => processFrom(months(), startDate).expectedBetween(0, 14 * DAY)
+    expect(twoWeeks('2027-01-04') / twoWeeks('2027-07-05')).toBeCloseTo(1.5, 6)
+    const arrived = (startDate: string): number => {
+      const { model } = compileWorkflow(map(months(), 'day', 240, startDate))
+      return runNetwork(model!, { duration: 14 * DAY, seed: 1, startDate }).arrived
+    }
+    // 120% and 80% of 3,360 expected, with Poisson noise of about ±70.
+    expect(arrived('2027-01-04')).toBeGreaterThan(3800)
+    expect(arrived('2027-07-05')).toBeLessThan(2900)
+  })
+
+  it('counts as a shape, on its own or with the others', () => {
+    expect(hasShape(undefined)).toBe(false)
+    expect(hasShape({})).toBe(false)
+    expect(hasShape(months())).toBe(true)
+    const [source] = compileWorkflow(map(months())).model!.sources
+    expect(source.pattern).toEqual({ perDay: 240, hourly: undefined, weekly: undefined, monthly: [...DEFAULT_MONTHLY] })
+  })
+
+  it('a bad month stops the run and says which', () => {
+    const m = [...DEFAULT_MONTHLY]
+    m[6] = NaN
+    expect(errors(map({ monthly: m }))).toEqual(['Input "Calls": Arrivals by month: July needs a number, 0 or more.'])
+    expect(errors(map({ monthly: Array(12).fill(0) }))).toEqual(['Input "Calls": Arrivals by month: at least one number must be more than 0.'])
+    expect(shapeIssue('monthly', [1, 2, 3])).toBe('Arrivals by month need 12 numbers.')
+  })
+
+  it('is set, saved and opened like the other shapes, and a broken one is refused', () => {
+    const w = setShape(map(both()), 'in', 'monthly', DEFAULT_MONTHLY)
+    expect(w.nodes[0].params!.arrivalShape).toEqual({ ...both(), ...months() })
+    const project = withCurrentWorkflow(emptyProject(w.settings), w)
+    expect(currentWorkflow(parseProject(serializeProject(project)))).toEqual(w)
+    const broken = withCurrentWorkflow(emptyProject(w.settings), map({ monthly: [1, 2] }))
+    expect(() => parseProject(serializeProject(broken))).toThrow('arrivalShape.monthly must be a list of 12 numbers')
+  })
+
+  it('says in words that work differs by month, here and in the results', async () => {
+    expect(describeShape(months())).toBe('is spread evenly over 24 hours, the same every day of the week, and differs by month.')
+    expect(describeShape({ ...both(), ...months() })).toBe('follows your curve through the day, and differs by weekday and by month.')
+    const view = JSON.stringify(buildResultsView(await runWorkflow(map(months()), { replications: 2 }, inThreadExecutor)))
+    expect(view).toContain('New work at “Calls” is spread evenly over 24 hours, the same every day of the week, and differs by month.')
   })
 })

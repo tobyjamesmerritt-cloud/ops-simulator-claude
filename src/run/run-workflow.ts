@@ -15,6 +15,7 @@
 import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
 import { workTypeName, workTypesOf } from '../utils/work-types'
+import { hasShape } from '../utils/arrival-shape'
 import { groupResults, type GroupResult } from './group-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
@@ -169,7 +170,7 @@ export async function runWorkflow(
   const inputs = workflow.nodes.filter((n) => n.type === 'input')
   const shapes = inputs.flatMap((n) => {
     const shape = n.params?.arrivalShape as ArrivalShape | undefined
-    return shape?.hourly || shape?.weekly ? [[n.id, shape] as const] : []
+    return hasShape(shape) ? [[n.id, shape] as const] : []
   })
   return {
     status: 'done',

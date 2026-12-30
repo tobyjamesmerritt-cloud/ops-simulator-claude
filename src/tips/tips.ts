@@ -17,6 +17,7 @@ export const TIPS = {
   per: 'Whether the number is for one hour or one day. An hourly number is the average over all 24 hours, so 10 an hour is 240 a day.',
   arrivalsByHour: 'Off, work arrives at the same rate day and night. On, set how busy each hour is. An hour with 0 gets no new work.',
   arrivalsByWeekday: 'Off, every day gets the same amount. On, set how busy each weekday is. The total for the week stays the same.',
+  arrivalsByMonth: 'Off, every month gets the same amount each day. On, set how busy each month is, for example busier in winter. The total for the year stays the same. The start date of the run decides which months it covers.',
 
   people: 'How many people work on this step at the same time, during its working hours.',
   who: 'A step has people of its own, or a role that can do many steps. The people of a role count once, however many steps they do.',
@@ -62,7 +63,7 @@ export const TIPS = {
   closedWithoutPayment: 'Work that ends early, such as a claim that turns out not to be covered. It is the same share of every work type in the group.',
   closedAtStep: 'Work closed without payment is treated like the rest until it gets here. This step closes it, in the time set below.',
 
-  startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday. Seasons are not included yet.',
+  startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday, and which months it covers when work differs by month.',
 
   typical: 'Half of the items take this long or less.',
   slow: '1 item in 10 takes this long or longer. It must be longer than the typical time.',

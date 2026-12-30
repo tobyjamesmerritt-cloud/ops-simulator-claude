@@ -5,7 +5,7 @@
  *
  * Mapping:
  * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day,
- *                spread evenly or by its `arrivalShape` (hour of day, weekday; SIM-63).
+ *                spread evenly or by its `arrivalShape` (hour of day, weekday, month; SIM-63).
  * - processor -> step: `staffCount` workers, on duty during the step's own working hours
  *                or else the ones in the settings (SIM-112). Handle time is the step's
  *                `handleTimeCurve` (any curve from the library, SIM-41) or, in files
@@ -37,7 +37,7 @@ import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simu
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
 import { unreachedIssues } from './reach'
 import { boxHolding, flattenSubProcesses, mapHolding, openMap, wayOutPort } from './sub-process'
-import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
+import { averagePerDay, hasShape, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
 import { firstStart, goesFirst, groupPeople, peopleIn, roleIssues, roleName, rolesOf } from './roles'
@@ -259,8 +259,8 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
       if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to && shapeIssues.length === 0 && inputMixIssues.length === 0) {
         const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
-        const arrivals = shape.hourly || shape.weekly
-          ? { pattern: { perDay: averagePerDay(p), hourly: shape.hourly, weekly: shape.weekly } }
+        const arrivals = hasShape(shape)
+          ? { pattern: { perDay: averagePerDay(p), hourly: shape.hourly, weekly: shape.weekly, monthly: shape.monthly } }
           : { interarrival: exponential(1 / perMinute) }
         sources.push({ id: n.id, ...arrivals, ...mix, routes: [{ to, share: 100 }] })
       }
