@@ -71,7 +71,7 @@ function InputCard({ node, startHere }: { node: WorkflowNode; startHere: boolean
           </Field>
         </div>
         <p className="pb-1 text-sm text-gray-400">
-          Averages {count(perDay)} a day and {count(perDay * 7)} a week. The curves below move work around and never change this average.
+          Averages {count(perDay)} a day, {count(perDay * 7)} a week and {count(perDay * 365)} a year. The curves below move work around and never change this average.
         </p>
       </div>
       {SHAPE_KINDS.map((kind) => <ShapeEditor key={kind} node={node} kind={kind} weights={shape?.[kind]} perDay={perDay} />)}
@@ -93,6 +93,13 @@ const WORDS: Record<ShapeKind, { tick: string; tip: string; off: string; bars: s
     off: 'Now the same every day, weekends included.',
     bars: 'Average arrivals on each day',
     note: 'The default is a rough guess: busiest on Monday, quiet at the weekend.',
+  },
+  monthly: {
+    tick: 'Differ by month',
+    tip: TIPS.arrivalsByMonth,
+    off: 'Now the same all year.',
+    bars: 'Average arrivals in each month',
+    note: 'The default is the reference scenario: winter (December to February) 120, summer (June to August) 80, other months 100. A month with more days gets more work at the same number. The start date of the run decides which months a run covers.',
   },
 }
 
@@ -128,7 +135,7 @@ function ShapeEditor({ node, kind, weights, perDay }: { node: WorkflowNode; kind
         <>
           <div className="text-xs text-gray-400">{words.bars}</div>
           <div className="overflow-x-auto pb-1">
-            <div className={`flex gap-0.5 ${kind === 'hourly' ? 'min-w-[960px]' : 'max-w-xl'}`}>
+            <div className={`flex gap-0.5 ${kind === 'hourly' ? 'min-w-[960px]' : kind === 'monthly' ? 'max-w-3xl' : 'max-w-xl'}`}>
               {weights.map((w, i) => (
                 <div key={slots[i]} className="flex min-w-0 flex-1 flex-col items-stretch text-center">
                   <div className="flex flex-col justify-end" style={{ height: BAR_HEIGHT + 18 }}>
