@@ -88,7 +88,7 @@ describe('turning a step into a sub-process', () => {
     expect(turnIntoSubProcess(w, 'step-2')).toBe(w)
     expect(choicesFor(m).map((c) => c.type)).toEqual(['processor', 'outside', 'out-overflow'])
     const outside = addNode(map(), 'outside', { x: 0, y: 0 })
-    expect(canHoldSteps(outside.workflow, outside.workflow.nodes.at(-1)!)).toBe(false)
+    expect(canHoldSteps(outside.workflow, outside.workflow.nodes.slice(-1)[0])).toBe(false)
   })
 
   it('takes "closed at step" along to the step inside', () => {
@@ -172,10 +172,12 @@ describe('the inside', () => {
 
 describe('the file', () => {
   const file = (w: Workflow): string => serializeProject(withCurrentWorkflow(emptyProject(w.settings), w))
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a file that is broken on purpose has no type
+  type Loose = any
   /** Changes the box in a saved file, then opens it. */
-  const broken = (change: (box: any, state: any) => void) => () => {
+  const broken = (change: (box: Loose, state: Loose) => void) => () => {
     const json = JSON.parse(file(converted()))
-    change(json.currentState.nodes.find((n: any) => n.id === 'step-2'), json.currentState)
+    change(json.currentState.nodes.find((n: Loose) => n.id === 'step-2'), json.currentState)
     return parseProject(JSON.stringify(json))
   }
 
