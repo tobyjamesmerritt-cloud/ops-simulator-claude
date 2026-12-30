@@ -57,7 +57,7 @@ describe('a purple way out without a line', () => {
 
   it('points at a later step that already sends work outside', () => {
     const w = inside(map(), (m) => setNewWorkLimit(m, 'step-1.step-2', outside))
-    expect(unusedWayOut(w, 'step-1')).toMatchObject({ stepId: 'step-1.step-2', why: expect.stringMatching(/“Close” sends extra work outside/) })
+    expect(unusedWayOut(w, 'step-1')).toMatchObject({ stepId: 'step-1.step-2', why: expect.stringMatching(/“Close” sends work outside/) })
     expect(overflowProblem(openMap(w, 'step-1'), 'step-1.step-2')).toMatch(/isn’t connected to the way out/)
     const fixed = fixOverflowAnywhere(w, 'step-1.step-2')
     expect(compileWorkflow(fixed)).toMatchObject({ errors: [], warnings: [] })

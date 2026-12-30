@@ -17,7 +17,7 @@ import type { ArrivalShape, Workflow } from '../types'
 import { workTypeName, workTypesOf } from '../utils/work-types'
 import { groupResults, type GroupResult } from './group-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
-import { compileWorkflow, runLengthMinutes, type CompileIssue, type StepLimit } from '../utils/compile-workflow'
+import { compileWorkflow, runLengthMinutes, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
 import {
   DEFAULT_REPLICATIONS,
   runReplication,
@@ -72,6 +72,8 @@ export type RunOutcome =
       roleOfStep: Record<string, string>
       /** Limits on new work, by step id (SIM-117). */
       limits: Record<string, StepLimit>
+      /** Steps that send work outside after hours or for waiting, by step id (SIM-65). */
+      sendOut: CompileResult['sendOut']
       /** Ids of the steps whose work is done by others. */
       outside: string[]
       /** Who work can wait on. */
@@ -184,6 +186,7 @@ export async function runWorkflow(
     roles: compiled.roles,
     roleOfStep: Object.fromEntries(compiled.model.steps.flatMap((s) => (s.team === undefined ? [] : [[s.id, s.team]]))),
     limits: compiled.limits,
+    sendOut: compiled.sendOut,
     outside: compiled.outside,
     parties: compiled.parties,
     workTypeNames: Object.fromEntries(workTypesOf(workflow).map((t) => [t.id, workTypeName(t)])),

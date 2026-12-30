@@ -35,7 +35,7 @@ export default function SubProcessNode({ id, data, selected }: NodeProps<SubProc
       {data.limit && (
         <div className="text-xs text-gray-400">Takes {Number.isFinite(data.limit.perPerson) ? data.limit.perPerson : '?'} new each a {data.limit.per}</div>
       )}
-      {data.overflowProblem && <div className="text-xs text-red-400 mt-1">Extra work has nowhere to go</div>}
+      {data.overflowProblem && <div className="text-xs text-red-400 mt-1">Work sent outside has nowhere to go</div>}
       {data.unreached && <div className="text-xs text-yellow-300 mt-1">No work reaches this</div>}
       <div className="text-[11px] text-gray-500 mt-1">Double-click to open</div>
 

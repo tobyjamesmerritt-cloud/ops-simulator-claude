@@ -24,9 +24,13 @@ export const paramsOf = (node: WorkflowNode | undefined): Partial<ProcessorParam
 /** Work at this step is done by others, such as a vendor. */
 export const isOutside = (node: WorkflowNode | undefined): boolean => node?.type === 'processor' && paramsOf(node).outside === true
 
-/** The step has a purple dot. */
+/** The settings that send work outside after hours or for waiting do something. */
+export const sendsOut = (p: Partial<ProcessorParams>): boolean =>
+  p.sendOut !== undefined && (p.sendOut.afterHours || p.sendOut.longestWait !== undefined || Object.values(p.sendOut.byType ?? {}).some((x) => x !== 'never'))
+
+/** The step has a purple dot: it sends work outside when it is full, after hours, or after a wait. */
 export const sendsOutside = (node: WorkflowNode | undefined): boolean =>
-  node?.type === 'processor' && !node.inside && !isOutside(node) && paramsOf(node).newWorkLimit?.whenFull === 'sendOutside'
+  node?.type === 'processor' && !node.inside && !isOutside(node) && (paramsOf(node).newWorkLimit?.whenFull === 'sendOutside' || sendsOut(paramsOf(node)))
 
 /**
  * The first step inside a sub-process, which takes in all its new work. The limit of the box is
@@ -112,14 +116,14 @@ export function unusedWayOut(workflow: Workflow, boxId: string): UnusedWayOut | 
   const lines = box?.inside?.connections ?? []
   const wayOut = inner.find((n) => wayOutPort(n) === 'overflow')
   if (!wayOut || lines.some((c) => c.toNode === wayOut.id)) return null
-  const nothing = 'Nothing leaves by this yet. It is for new work that a full step sends outside.'
+  const nothing = 'Nothing leaves by this yet. It is for work that a step sends outside.'
   const named = (n: WorkflowNode): string => `“${n.label || n.id}”`
   const waiting = inner.find((n) => sendsOutside(n) && !purpleLine(lines, n.id))
-  if (waiting) return { why: `${nothing} ${named(waiting)} sends extra work outside, but its purple dot isn’t connected to this.`, stepId: waiting.id }
+  if (waiting) return { why: `${nothing} ${named(waiting)} sends work outside, but its purple dot isn’t connected to this.`, stepId: waiting.id }
   const first = firstStepInside(box)
   if (!first) return { why: `${nothing} First draw a line from the way in to a step with people.` }
-  if (sendsOutside(first)) return { why: `${nothing} ${named(first)} already sends its extra work to a step in here, so you can delete this.` }
-  return { why: `${nothing} So far no step in here does that: a step gets a purple dot once its limit on new work sends the rest outside.`, stepId: first.id }
+  if (sendsOutside(first)) return { why: `${nothing} ${named(first)} already sends that work to a step in here, so you can delete this.` }
+  return { why: `${nothing} So far no step in here does that: a step gets a purple dot once it sends work outside.`, stepId: first.id }
 }
 
 /**
@@ -131,16 +135,16 @@ export function overflowProblem(workflow: Workflow, stepId: string): string | nu
   if (!step) return null
   if (step.inside && stuckInside(step)) {
     const first = firstStepInside(step)!
-    return `You’ve chosen to send extra work outside, but inside the sub-process the purple dot of “${first.label || first.id}” isn’t connected.`
+    return `You’ve chosen to send work outside, but inside the sub-process the purple dot of “${first.label || first.id}” isn’t connected.`
   }
   if (!(step.inside ? passesOnExtraWork(step) : sendsOutside(step)) || purpleLine(workflow.connections, stepId)) return null
   const wayOut = purpleWayOut(workflow)
-  if (wayOut) return `You’ve chosen to send extra work outside, but the purple dot isn’t connected to the way out “${wayOut.label}”.`
+  if (wayOut) return `You’ve chosen to send work outside, but the purple dot isn’t connected to the way out “${wayOut.label}”.`
   const vendor = vendorFor(workflow, stepId)
   if (!vendor && workflow.nodes.some(isOutside)) {
-    return 'You’ve chosen to send extra work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'
+    return 'You’ve chosen to send work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'
   }
   return vendor
-    ? `You’ve chosen to send extra work outside, but the purple dot isn’t connected to “${vendor.label || vendor.id}”.`
-    : 'You’ve chosen to send extra work outside, but there’s no vendor step to send it to.'
+    ? `You’ve chosen to send work outside, but the purple dot isn’t connected to “${vendor.label || vendor.id}”.`
+    : 'You’ve chosen to send work outside, but there’s no vendor step to send it to.'
 }

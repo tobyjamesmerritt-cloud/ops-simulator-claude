@@ -15,7 +15,7 @@ export function useFixOverflow(): (stepId: string) => void {
       const boxId = boxHolding(workflow, stepId)
       openBox(boxId)
       const { map } = useWorkflowStore.getState()
-      setWorkflow(fixOverflowAnywhere(workflow, stepId), { description: `Connect the extra work of ${describeNode(map, stepId)}`, map: boxId })
+      setWorkflow(fixOverflowAnywhere(workflow, stepId), { description: `Send work outside from ${describeNode(map, stepId)}`, map: boxId })
       selectNode(stepId)
       // React Flow has to draw and measure the new box first.
       setTimeout(() => void fitView({ duration: 300 }), 100)

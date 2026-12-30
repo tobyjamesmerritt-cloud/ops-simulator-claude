@@ -9,10 +9,10 @@ export const STEP_OUTPUTS = [
 ] as const
 
 /**
- * The fourth output, only there when a full step sends new work outside. It sits below the
- * step, apart from the others, because this work was never done here.
+ * The fourth output, only there when a step sends work outside: when it is full, after hours or
+ * after a wait. It sits below the step, apart from the others, because this work was never done here.
  */
-export const OVERFLOW_OUTPUT = { id: 'overflow', dot: 'purple', name: 'Sent outside (everyone is full)', colour: '#A855F7' } as const
+export const OVERFLOW_OUTPUT = { id: 'overflow', dot: 'purple', name: 'Sent outside', colour: '#A855F7' } as const
 
 /** The single way out of a sub-process, drawn plain like a step's. */
 export const plainWhenAlone = <T extends { id: string }>(ways: readonly T[]) => (ways.length === 1 && ways[0].id === 'igo' ? ONE_EXIT : ways)

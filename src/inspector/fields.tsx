@@ -17,6 +17,16 @@ export function Field({ label, hint, tip, children }: { label: string; hint?: st
   )
 }
 
+/** What is wrong and why, and a button that puts it right. */
+export function FixBox({ text, fix = 'Fix it', onFix }: { text: string; fix?: string; onFix: () => void }) {
+  return (
+    <div role="status" className="space-y-1 rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">
+      <p>{text}</p>
+      <button type="button" className="rounded bg-blue-600 px-2 py-1 font-medium text-white hover:bg-blue-700" onClick={onFix}>{fix}</button>
+    </div>
+  )
+}
+
 /** A number box that stores NaN when empty, so the run reports the missing value instead of guessing. */
 export function NumberField(props: {
   label: string

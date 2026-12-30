@@ -13,7 +13,7 @@ import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } fr
 import { describeShape } from '../utils/arrival-shape'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { roleDayMinutes, peopleOn, roleOf } from '../utils/roles'
-import { firstStepInside, isOutside, NEW_WORK_LIMIT, paramsOf, unusedWayOut } from '../utils/new-work-limit'
+import { firstStepInside, isOutside, NEW_WORK_LIMIT, paramsOf, sendsOutside, unusedWayOut } from '../utils/new-work-limit'
 import { unreachedSteps, whyUnreached } from '../utils/reach'
 import { groupName, groupsOf, hasGroups, inputGroup } from '../utils/work-groups'
 import CreatesFields from './CreatesFields'
@@ -23,6 +23,8 @@ import InputMix from './InputMix'
 import NewWorkLimitFields from './NewWorkLimitFields'
 import OutsideFields from './OutsideFields'
 import RoleFields from './RoleFields'
+import SendOutFields from './SendOutFields'
+import SendWorkHere from './SendWorkHere'
 import StepTimes from './StepTimes'
 import WorkingHoursEditor from './WorkingHoursEditor'
 import Tip from '../tips/Tip'
@@ -112,6 +114,7 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
           </Field>}
 
           <Unreached node={node} />
+          {isOutside(node) && editable && <SendWorkHere key={node.id} vendor={node} />}
 
           {node.type === 'input' && (
             <>
@@ -145,7 +148,12 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
             </>
           )}
 
-          {isOutside(node) && <OutsideFields node={node} setParams={setParams} />}
+          {isOutside(node) && (
+            <>
+              <OutsideFields node={node} setParams={setParams} />
+              <CreatesFields step={node} onChange={(what, creates) => setParams(what, { creates })} />
+            </>
+          )}
 
           {node.inside && <SubProcessFields box={node} />}
 
@@ -232,6 +240,7 @@ function UnusedWayOut({ editable }: { editable: boolean }) {
   if (!unused) return null
   const step = mapHolding(workflow, unused.stepId ?? '').nodes.find((n) => n.id === unused.stepId)
   const limit = paramsOf(step).newWorkLimit ?? NEW_WORK_LIMIT
+  const sending = sendsOutside(step)
   return (
     <div role="status" className="space-y-2 rounded bg-yellow-900/50 p-2 text-xs text-yellow-100">
       <p>{unused.why}</p>
@@ -239,12 +248,12 @@ function UnusedWayOut({ editable }: { editable: boolean }) {
         <>
           <button
             type="button" className="rounded bg-blue-600 px-2 py-1 font-medium text-white hover:bg-blue-700"
-            onClick={() => setWorkflow(putWayOutToUse(workflow, step.id), { description: `Send extra work of “${step.label || step.id}” outside`, map: boxId })}
+            onClick={() => setWorkflow(putWayOutToUse(workflow, step.id), { description: `Send work of “${step.label || step.id}” outside`, map: boxId })}
           >
             Set it up
           </button>
           <p>
-            “{step.label || step.id}” then takes {Number.isFinite(limit.perPerson) ? limit.perPerson : '?'} new for each person a {limit.per}. The rest leaves by this, and goes to a vendor on the main map. You can change the numbers on that step.
+            {sending ? 'The work this step sends outside then leaves by this, and goes to a vendor on the main map.' : <>“{step.label || step.id}” then takes {Number.isFinite(limit.perPerson) ? limit.perPerson : '?'} new for each person a {limit.per}. The rest leaves by this, and goes to a vendor on the main map. You can change the numbers on that step, or choose there to send work outside after hours or after a wait.</>}
           </p>
         </>
       )}
@@ -278,8 +287,13 @@ function SubProcessFields({ box }: { box: WorkflowNode }) {
         Open sub-process
       </a>
       {first
-        ? <NewWorkLimitFields stepId={box.id} limit={paramsOf(first).newWorkLimit} people={peopleOn(workflow, first)} firstInside={first.label || first.id} />
-        : <p className="border-t border-gray-700 pt-2">To limit new work, open it and draw a line from the way in to a step with people.</p>}
+        ? (
+          <>
+            <NewWorkLimitFields stepId={box.id} limit={paramsOf(first).newWorkLimit} people={peopleOn(workflow, first)} firstInside={first.label || first.id} />
+            <SendOutFields stepId={box.id} step={first} firstInside={first.label || first.id} />
+          </>
+        )
+        : <p className="border-t border-gray-700 pt-2">To limit new work or send it outside, open it and draw a line from the way in to a step with people.</p>}
     </div>
   )
 }
@@ -329,6 +343,7 @@ function StepFields({ node, params: p, setParams, splits, onSplit, onJoin }: {
       />
 
       <NewWorkLimitFields stepId={node.id} limit={p.newWorkLimit as NewWorkLimit | undefined} people={peopleOn(workflow, node)} />
+      <SendOutFields stepId={node.id} step={node} />
 
       {splits ? (
         <div className="pt-2 border-t border-gray-700 space-y-2">

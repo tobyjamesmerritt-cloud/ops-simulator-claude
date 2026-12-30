@@ -334,6 +334,21 @@ function shapeProblems(file: Json): string[] {
           if (!WHEN_FULL_CHOICES.some((c) => c.id === limit.whenFull)) bad(where, `needs whenFull as ${WHEN_FULL_CHOICES.map((c) => c.id).join(', ')}`)
         }
       }
+      const sendOut = node.params.sendOut
+      if (sendOut !== undefined) {
+        const where = `${at}.sendOut`
+        if (!isObject(sendOut)) bad(where, 'must be an object')
+        else {
+          number(sendOut, 'costPerItem', where)
+          if (typeof sendOut.afterHours !== 'boolean') bad(where, 'needs afterHours as true or false')
+          if (sendOut.longestWait !== undefined) number(sendOut, 'longestWait', where)
+          if (sendOut.byType !== undefined && !isObject(sendOut.byType)) bad(`${where}.byType`, 'must be an object')
+          else for (const [typeId, wait] of Object.entries(sendOut.byType ?? {})) {
+            if (!workTypeIds.has(typeId)) bad(`${where}.byType`, `names "${typeId}", which is not a work type`)
+            else if (wait !== 'never' && !isNumber(wait)) bad(`${where}.byType.${typeId}`, 'must be a number of minutes or "never"')
+          }
+        }
+      }
       const times = node.params.timeByType
       if (times === undefined) return
       if (!isObject(times)) { bad(`${at}.timeByType`, 'must be an object'); return }

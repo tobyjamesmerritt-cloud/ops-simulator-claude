@@ -81,6 +81,20 @@ export interface SplitHour {
 }
 
 /** What a step's limit on new work did (SIM-117). */
+/** Work a step sent outside after hours or for waiting (SIM-65, SIM-137). */
+export interface SentOutRow {
+  id: string
+  label: string
+  /** Where it went. */
+  to: string
+  /** Null when that reason is not switched on. */
+  afterHours: RangeCell | null
+  afterWait: RangeCell | null
+  /** Of all the work that came to the step, e.g. "12%". */
+  share: string
+  cost: RangeCell
+}
+
 export interface LimitRow {
   id: string
   label: string
@@ -171,6 +185,7 @@ export type ResultsView =
       time: TimeView | null
       /** One row for each step with a limit on new work. */
       limits: LimitRow[]
+      sentOut: SentOutRow[]
       /** The same run, day by day. */
       days: DaysView
       warnings: string[]
@@ -353,6 +368,38 @@ function limitRow(summary: NetworkSummary, labels: Record<string, string>, id: s
   }
 }
 
+type SendOuts = Done['sendOut']
+
+/** Whether any type can leave for waiting too long. */
+const leavesForWaiting = (s: SendOuts[string]): boolean => s.longestWait !== undefined || Object.values(s.byType ?? {}).some((x) => x !== 'never')
+
+function sentOutRow(summary: NetworkSummary, labels: Record<string, string>, id: string, sendOut: SendOuts[string]): SentOutRow {
+  const s = summary.steps[id]
+  const [closed, waited] = [s.sentWhenClosed ?? NOTHING, s.leftAfterWait ?? NOTHING]
+  const came = s.arrived.mean + closed.mean
+  return {
+    id,
+    label: label(labels, id),
+    to: label(labels, sendOut.to),
+    afterHours: sendOut.afterHours ? rangeCell(closed, formatCount) : null,
+    afterWait: leavesForWaiting(sendOut) ? rangeCell(waited, formatCount) : null,
+    share: came > 0 ? formatPercent((closed.mean + waited.mean) / came) : '–',
+    cost: rangeCell(s.sentAwayCost ?? NOTHING, formatMoney),
+  }
+}
+
+/** One plain sentence for each step that sent work outside in a typical run. */
+function sentOutSentences(summary: NetworkSummary, labels: Record<string, string>, sendOuts: SendOuts): string[] {
+  return Object.entries(sendOuts).flatMap(([id, sendOut]) => {
+    const s = summary.steps[id]
+    const parts = [
+      [s.sentWhenClosed?.p50 ?? 0, 'after hours'] as const,
+      [s.leftAfterWait?.p50 ?? 0, 'after waiting too long'] as const,
+    ].filter(([n]) => Math.round(n) > 0).map(([n, why]) => `${formatCount(n)} ${why}`)
+    return parts.length > 0 ? [`${label(labels, id)} sent work to ${label(labels, sendOut.to)}: ${parts.join(' and ')}, at a cost of ${formatMoney(s.sentAwayCost?.p50 ?? 0)}.`] : []
+  })
+}
+
 const NOTHING: Range = { p10: 0, p50: 0, p90: 0, mean: 0, sd: 0, ci95: 0, n: 0 }
 
 /** Touch time, then waiting by party, then all the waiting, for an average finished item. */
@@ -400,7 +447,7 @@ const workRow = (w: WorkResult, isGroup: boolean): WorkRow => ({
   timeFromStart: w.created.mean > 0 ? rangeCell(w.timeFromStart, formatDuration) : { mid: '–', spread: '' },
 })
 
-export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}, roles: readonly RoleRow[] = []): string {
+export function buildHeadline(summary: NetworkSummary, labels: Record<string, string>, limits: Record<string, StepLimit> = {}, roles: readonly RoleRow[] = [], sendOuts: SendOuts = {}): string {
   const arrived = formatCount(summary.arrived.p50)
   const open = formatCount(summary.workInProgressAtEnd.p50)
   // Medians are not additive, so the headline gives no "finished" total; each exit has its own row.
@@ -410,7 +457,7 @@ export function buildHeadline(summary: NetworkSummary, labels: Record<string, st
   const short = roles.filter((r) => r.overload.level === 'yes').map((r) => `${r.label} ${r.overload.text.replace(/^Yes: /, '')}.`)
   const over = named('yes')
   const sometimes = named('sometimes')
-  const limited = limitSentences(summary, labels, limits)
+  const limited = [...limitSentences(summary, labels, limits), ...sentOutSentences(summary, labels, sendOuts)]
   if (!over && !sometimes) {
     // Work held before a step does not overload it, so "none" would hide a real pile of work.
     const holding = Object.keys(limits).some((id) => (summary.steps[id]?.heldAtEnd.p50 ?? 0) > 0)
@@ -480,7 +527,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     : ''
   return {
     kind: 'done',
-    headline: buildHeadline(summary, labels, outcome.limits, roles),
+    headline: buildHeadline(summary, labels, outcome.limits, roles, outcome.sendOut),
     period: `Simulated ${describePeriod(outcome.period.startDate, outcome.period.minutes)}. Repeated ${summary.replications} times to show how much results vary.`,
     assumptions: buildAssumptions(outcome),
     totals,
@@ -490,6 +537,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     splits: splitViews(outcome),
     time: timeView(outcome),
     work: outcome.groups.flatMap((g) => [workRow(g, true), ...(g.types.length > 1 ? g.types.map((t) => workRow(t, false)) : [])]),
+    sentOut: Object.entries(outcome.sendOut).map(([id, sendOut]) => sentOutRow(summary, labels, id, sendOut)),
     limits: Object.entries(outcome.limits).map(([id, limit]) => limitRow(summary, labels, id, limit)),
     days: buildDaysView(summary, labels, outcome.period, outcome.workingHours.byStep, outcome.outside),
     warnings: outcome.warnings.map((w) => w.message),

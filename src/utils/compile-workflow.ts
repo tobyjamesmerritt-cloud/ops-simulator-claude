@@ -16,6 +16,8 @@
  *                role, which becomes an engine team.
  *                A limit on new work (SIM-117) becomes the engine's intake limit, for all
  *                its people together. An outside step has no limit on people.
+ *                Work sent outside after hours or after a wait (SIM-65, SIM-137) becomes the
+ *                engine's `sendAway`. Its opening hours are the hours people are on duty.
  * - junction  -> removed; work entering a junction goes straight to its target.
  * - endpoint  -> exit.
  * - sub-process -> the steps inside it, joined to the lines of its box (sub-process.ts).
@@ -30,17 +32,18 @@
  * (port names), so this lives outside src/simulation, which stays generic.
  */
 import type { Party, Team, WorkType } from '../project/project'
-import type { ArrivalShape, Connection, NewWorkLimit, StepTime, WhenFull, Workflow, WorkflowNode } from '../types'
+import type { ArrivalShape, Connection, NewWorkLimit, ProcessorParams, SendOut, StepTime, WhenFull, Workflow, WorkflowNode } from '../types'
 import { parseClock } from '../simulation/des/calendar'
-import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
+import { constant, exponential, lognormal, type Sampler } from '../simulation/des/distributions'
 import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simulation/des/curves'
-import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
+import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type SendAway, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
 import { unreachedIssues } from './reach'
 import { boxHolding, flattenSubProcesses, mapHolding, openMap, wayOutPort } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
-import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
+import { isOutside, newWorkLimitIssues, overflowProblem, sendsOut, sendsOutside, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
 import { firstStart, goesFirst, groupPeople, peopleIn, roleIssues, roleName, rolesOf } from './roles'
+import { sendOutIssues, vendorProblem } from './send-out'
 import { hourlyPercent, splitIssue, splitSteps } from './split'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
@@ -110,6 +113,8 @@ export interface CompileResult {
   roles: Team[]
   /** Steps with a limit on new work, by step id (SIM-117). */
   limits: Record<string, StepLimit>
+  /** Steps that send work outside after hours or for waiting, by step id, and where it goes (SIM-65). */
+  sendOut: Record<string, SendOut & { to: string }>
   /** Ids of the steps whose work is done by others. */
   outside: string[]
   /** Who work can wait on. */
@@ -140,6 +145,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   const workingHours: Record<string, readonly WorkingHours[]> = {}
   const roles = new Map<string, { role: Team; ok: boolean }>()
   const limits: Record<string, StepLimit> = {}
+  const sendOuts: CompileResult['sendOut'] = {}
   const outsideSteps: string[] = []
   const parties = partiesOf(workflow)
   const defaultHours = workingHoursOf(workflow.settings ?? ({} as Workflow['settings']))
@@ -381,6 +387,22 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
 
       const limit = outside ? undefined : (p?.newWorkLimit as NewWorkLimit | undefined)
       const purple = lineFrom('overflow')
+      const sendOut = !outside && sendsOut((p ?? {}) as Partial<ProcessorParams>) ? (p?.sendOut as SendOut) : undefined
+      let divertTo: string | undefined
+      if (!outside && sendsOutside(n)) {
+        const problem = overflowProblem(mapHolding(drawn, n.id), n.id)
+        if (problem) errors.push({ id: n.id, message: `Step "${name}": ${problem}`, fixOverflow: true })
+        divertTo = (purple && resolveTarget(purple.toNode, purple.id)) ?? undefined
+        if (divertTo === undefined) ok = false
+        else if (nodes.get(divertTo)?.type === 'endpoint') {
+          warnings.push({ id: purple!.id, message: `Step "${name}": work sent outside goes straight to an end point, so it counts as finished at once and the average time looks better than it is. Send it to an outside step to count the time it takes.` })
+        }
+        if (closing?.step === n.id) {
+          warnings.push({ id: n.id, message: `Work closed without payment is closed at "${name}". Work that this step sends outside is not closed there, so more of it goes on than the share you set.` })
+        }
+        const vendor = vendorProblem(drawn, n.id)
+        if (vendor) warnings.push({ id: vendor.vendor.id, message: `Step "${name}": ${vendor.why} Select "${name}" to fix it.` })
+      }
       let intakeLimit: IntakeLimit | undefined
       if (limit) {
         const people = role ? peopleIn(role) : staff ?? NaN
@@ -388,16 +410,6 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
         // Without a number of people there is no limit to check; that is reported above.
         for (const message of people >= 1 ? issues : []) err(n.id, `Step "${name}": ${message}`)
         if (issues.length) ok = false
-        let divertTo: string | undefined
-        if (limit.whenFull === 'sendOutside') {
-          const problem = overflowProblem(mapHolding(drawn, n.id), n.id)
-          if (problem) errors.push({ id: n.id, message: `Step "${name}": ${problem}`, fixOverflow: true })
-          divertTo = (purple && resolveTarget(purple.toNode, purple.id)) ?? undefined
-          if (divertTo === undefined) ok = false
-          else if (nodes.get(divertTo)?.type === 'endpoint') {
-            warnings.push({ id: purple!.id, message: `Step "${name}": extra work goes straight to an end point, so it counts as finished at once and the average time looks better than it is. Send it to an outside step to count the time it takes.` })
-          }
-        }
         if (ok) {
           limits[n.id] = { ...limit, count: stepLimit(limit, people) }
           intakeLimit = {
@@ -406,12 +418,37 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
             whenFull: ENGINE_WHEN_FULL[limit.whenFull],
             // A shift that runs past midnight is one working day.
             dayStart: role ? firstStart(role) : isAroundTheClock(hours) ? 0 : parseClock(hours.start),
-            ...(divertTo !== undefined ? { divertTo, costPerItem: limit.costPerItem } : {}),
+            ...(limit.whenFull === 'sendOutside' ? { divertTo, costPerItem: limit.costPerItem } : {}),
           }
         }
       }
-      if (purple && limit?.whenFull !== 'sendOutside') {
-        warnings.push({ id: purple.id, message: `Step "${name}": the ${describeOutput(OVERFLOW_OUTPUT)}, has a line, but the step does not send extra work outside, so nothing goes down it.` })
+      let sendAway: SendAway | undefined
+      /** For the types that differ: their own, or null for never. */
+      const sendAwayByType: Record<string, SendAway | null> = {}
+      if (sendOut) {
+        const used = { ...sendOut, costPerItem: limit?.whenFull === 'sendOutside' ? limit.costPerItem : sendOut.costPerItem }
+        const issues = sendOutIssues(used, (id) => { const type = workTypes.find((t) => t.id === id); return type ? workTypeName(type) : id })
+        for (const message of issues) err(n.id, `Step "${name}": ${message}`)
+        if (issues.length) ok = false
+        const onDuty = role ? role.shifts : [hours]
+        const alwaysOn = onDuty.some(isAroundTheClock)
+        if (sendOut.afterHours && alwaysOn) warnings.push({ id: n.id, message: `Step "${name}": somebody is on duty around the clock, so no work is sent outside after hours.` })
+        if (ok && divertTo !== undefined) {
+          const awayAfter = (wait: number | undefined): SendAway | undefined => {
+            const openHours = sendOut.afterHours && !alwaysOn ? onDuty.map(({ days, start, end }, i) => ({ name: `Hours ${i + 1}`, days, start, end })) : undefined
+            if (!openHours && wait === undefined) return undefined
+            return { ...(openHours && { openHours }), ...(wait !== undefined && { afterWait: constant(wait) }), routes: [{ to: divertTo!, share: 100 }], costPerItem: used.costPerItem }
+          }
+          sendAway = awayAfter(sendOut.longestWait)
+          for (const t of types) {
+            const own = t.workType && sendOut.byType?.[t.workType.id]
+            if (own !== undefined) sendAwayByType[t.id] = own === 'never' ? null : awayAfter(own) ?? null
+          }
+          sendOuts[n.id] = { ...used, to: divertTo }
+        }
+      }
+      if (purple && !sendsOutside(n)) {
+        warnings.push({ id: purple.id, message: `Step "${name}": the ${describeOutput(OVERFLOW_OUTPUT)}, has a line, but the step does not send work outside, so nothing goes down it.` })
       }
 
       const multiplier = num(p, 'reworkMultiplier')
@@ -457,7 +494,8 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
           }
           if (outside) {
             const own = t.workType && ownAway(p ?? {}, t.workType.id, service)
-            if (own) byType[t.id] = { service: own }
+            const change = { ...(own && { service: own }), ...onward(t) }
+            if (Object.keys(change).length > 0) byType[t.id] = change
             continue
           }
           const time = t.workType && times[t.workType.id]
@@ -467,7 +505,8 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
           }
           if (own.service || own.routes) byType[t.id] = own
         }
-        steps.push({ id: n.id, ...staffing, service: outside ? timeAway(service, needsPercent(p ?? {})) : service, routes, ...(intakeLimit ? { intakeLimit } : {}), ...(Object.keys(byType).length > 0 ? { byType } : {}) })
+        for (const [id, own] of Object.entries(sendAwayByType)) byType[id] = { ...byType[id], sendAway: own }
+        steps.push({ id: n.id, ...staffing, service: outside ? timeAway(service, needsPercent(p ?? {})) : service, routes, ...(intakeLimit ? { intakeLimit } : {}), ...(sendAway ? { sendAway } : {}), ...(Object.keys(byType).length > 0 ? { byType } : {}) })
       }
     }
   }
@@ -526,7 +565,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
     }
   }
   if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, roles: used.map((r) => r.role), limits, outside: outsideSteps, parties }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, roles: used.map((r) => r.role), limits, sendOut: sendOuts, outside: outsideSteps, parties }
 }
 
 /** A role as the engine's team. A single group around the clock has no roster, like a step's own people. */

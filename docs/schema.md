@@ -65,13 +65,21 @@ our vendor, vendor's supplier and outside organization. The id `"us"` is always 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
 | `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes`. Optional `groupId`: the group of work types it brings in; missing means the first |
-| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `creates`: work of other groups that finishes here ends, and new work takes its place. It has `groupId` (the group of the new work), `except` (ids of work types that end without creating anything) and `endId` (the end point those leave by; empty means the only one). Optional `newWorkLimit` and `outside`, see below |
+| `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `creates`: work of other groups that finishes here ends, and new work takes its place. It has `groupId` (the group of the new work), `except` (ids of work types that end without creating anything) and `endId` (the end point those leave by; empty means the only one). Optional `newWorkLimit`, `sendOut` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
 
 `newWorkLimit` on a step is the most new work it takes: `perPerson`, `per` (`"day"` or `"week"`), `whenFull` and
 `costPerItem` (dollars). `whenFull` is what happens to the rest: `"shareOut"` (taken anyway), `"hold"` (waits in the step
-before) or `"sendOutside"` (leaves by `overflow`, the purple dot, which only this choice uses). A step with
+before) or `"sendOutside"` (leaves by `overflow`, the purple dot).
+
+`sendOut` on a step sends work outside for two more reasons, also by `overflow`. `afterHours` (true or false): work that
+arrives while nobody is on duty leaves at once. `longestWait` (minutes, 0 or more, optional): work still waiting to start
+after this long leaves; missing means it never leaves for waiting. `byType` (optional): by work type id, its own longest
+wait in minutes, or `"never"` for a type that is never sent outside, not after hours either. `costPerItem`: dollars for
+each item, unless `newWorkLimit` also sends work outside, whose cost then counts for both.
+
+A step with
 `outside: true` is work done by others, such as a vendor: only its handle time counts, around the clock, and any
 people, hours or limit are not used. It has these optional `params`:
 
@@ -80,6 +88,7 @@ people, hours or limit are not used. It has these optional `params`:
 - `needsPercent`: the percentage of the work that needs the step, 0 to 100. The rest goes straight on. Missing means 100.
 - `needsByType`: the same for some work types, by work type id. A type not listed takes `needsPercent`.
 - `timeByType`: as on any step, but only as a curve; `"touch"` means the step's own time.
+- `creates`: as on any step. A vendor that takes calls for us can create claims from them too.
 
 ### Sub-processes
 A `processor` with an `inside` is a sub-process: a step with a map of its own (SIM-129). It has no `params`. `inside`

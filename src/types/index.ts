@@ -23,7 +23,7 @@ export interface WayOutParams {
 export interface Connection {
   id: string
   fromNode: string
-  /** `overflow` is the purple dot: new work a full step sends outside (SIM-117). */
+  /** `overflow` is the purple dot: work a step sends outside when it is full, closed or too slow (SIM-117, SIM-65). */
   fromPort: 'igo' | 'nigo' | 'escalate' | 'overflow' | 'claims' | 'merged'
   toNode: string
   toPort: 'claims' | 'flowA' | 'flowB'
@@ -78,6 +78,20 @@ export interface NewWorkLimit {
   costPerItem: number
 }
 
+/**
+ * Work the step sends outside, by the purple dot, for another reason than its limit (SIM-65, SIM-137):
+ * it arrives while nobody is on duty, or it has waited too long.
+ */
+export interface SendOut {
+  afterHours: boolean
+  /** Minutes in the queue before an item leaves. 0 means it never waits. Missing means it is never sent for waiting. */
+  longestWait?: number
+  /** By work type id: its own longest wait, or never sent outside at all. A type not listed is like the rest. */
+  byType?: Record<string, number | 'never'>
+  /** Used unless the limit on new work sends work outside too; then its cost counts for both. */
+  costPerItem: number
+}
+
 /** Finished work of other groups ends at this step, and new work of `groupId` takes its place (SIM-136). */
 export interface CreatesWork {
   groupId: string
@@ -110,6 +124,8 @@ export interface ProcessorParams {
   workingHours?: TeamShift
   /** Missing means the step takes all the work it gets. */
   newWorkLimit?: NewWorkLimit
+  /** Missing means that work is not sent outside after hours or for waiting. */
+  sendOut?: SendOut
   /**
    * The work is done by others, such as a vendor (SIM-117). They are never short of people,
    * so only the handle time counts, around the clock; the people and hours are not used.

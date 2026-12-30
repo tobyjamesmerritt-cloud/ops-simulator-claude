@@ -79,8 +79,9 @@ export function removeWorkType(workflow: Workflow, id: string): Workflow {
         // Without any work types left there is nothing to mix.
         return { ...n, params: { ...n.params, workTypeMix: workTypesOf(workflow).some((t) => t.id !== id) ? others : undefined } }
       }
-      const { timeByType: times, needsByType: needs, creates } = (n.params ?? {}) as Partial<ProcessorParams>
+      const { timeByType: times, needsByType: needs, creates, sendOut } = (n.params ?? {}) as Partial<ProcessorParams>
       const params = {
+        ...(sendOut?.byType && id in sendOut.byType && { sendOut: { ...sendOut, byType: Object.fromEntries(Object.entries(sendOut.byType).filter(([x]) => x !== id)) } }),
         ...(times && id in times && { timeByType: withStepTime(times, id, undefined) }),
         ...(needs && id in needs && { needsByType: withNeed(needs, id, undefined) }),
         ...(creates?.except.includes(id) && { creates: { ...creates, except: creates.except.filter((t) => t !== id) } }),
