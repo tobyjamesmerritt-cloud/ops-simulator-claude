@@ -65,4 +65,17 @@ describe('shared team against queueing theory (REQ-012)', () => {
     expectClose(sim.wait, mg1(0.16, 5, 68 / 25 - 1).meanWait)
     expectClose(sim.busy, 0.8)
   })
+
+  it('a step with priority waits as Cobham says for work that goes first without interrupting (SIM-38)', () => {
+    const load = { rate: 0.08, service: exponential(5) }
+    const model = twoStreams(1, load, load)
+    model.teams![0].priority = ['a']
+    const sim = measure(model, load.rate, load.rate)
+    // Time left on the item in hand: rate · E[S²] / 2 = 0.16 · 50 / 2. Each step brings a load of 0.4.
+    const inHand = 4
+    expectClose(sim.waitA, inHand / (1 - 0.4))
+    expectClose(sim.waitB, inHand / ((1 - 0.4) * (1 - 0.8)))
+    // The order does not change how much work there is, so neither the pooled wait.
+    expectClose(sim.wait, mg1(0.16, 5, 1).meanWait)
+  })
 })

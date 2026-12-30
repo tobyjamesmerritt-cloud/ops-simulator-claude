@@ -17,7 +17,7 @@
  *
  * Pure TypeScript; no UI or browser imports. Generic: no industry-specific logic.
  */
-import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline, type TeamResult } from './network'
+import { runNetwork, type FailureDemandSummary, type NetworkModel, type NetworkResult, type NetworkRunConfig, type NetworkTimeline, type StepResult, type StepTimeline, type TeamResult, type TimeSplit, type WaitTime } from './network'
 import { type Summary } from './replications'
 
 const DAY = 1440
@@ -90,13 +90,69 @@ function workBalance(st: StepTimeline, periodEnd: number[]): Pick<StepOverload, 
   }
 }
 
+/** Whether a team that does several steps kept up, over all of them, in one run. */
+export interface TeamOverload {
+  /** The team got more work than it had time for, so work was left waiting. */
+  fallingBehind: boolean
+  /** Minutes of work that reached its steps per day, at each step's average handle time. */
+  neededPerDay: number
+  /** Minutes per day that its workers had for work. */
+  workablePerDay: number
+  /** Minutes to work through everything waiting at its steps, at the pace of the run. */
+  minutesToClear: number
+}
+
 /**
- * Applies the overload rule to one run's timeline. The timeline's periods must fit
+ * The balance of a team as a whole. A step of a team can't be judged alone: time that the
+ * team has left could go to any step, so several steps would each count all of it.
+ */
+function teamBalance(steps: StepTimeline[], periodEnd: number[]): TeamOverload {
+  const firsts = steps.map((st) => st.arrived.findIndex((n) => n > 0)).filter((i) => i >= 0)
+  const first = firsts.length > 0 ? Math.min(...firsts) : 0
+  const days = ((periodEnd[periodEnd.length - 1] ?? 0) - (first > 0 ? periodEnd[first - 1] : 0)) / DAY
+  const handleAll = steps.reduce((n, st) => n + total(st.handleMinutes), 0)
+  const startedAll = steps.reduce((n, st) => n + total(st.started), 0)
+  let needed = 0
+  let waiting = 0
+  let waitingMinutes = 0
+  for (const st of steps) {
+    const started = total(st.started)
+    // Nobody got to this step: the team's average is the best there is.
+    const each = started > 0 ? total(st.handleMinutes) / started : handleAll / startedAll
+    const left = st.waitingAtEnd[st.waitingAtEnd.length - 1] ?? 0
+    if (total(st.arrived) > 0) needed += total(st.arrived) * each
+    if (left > 0) waitingMinutes += left * each
+    waiting += left
+  }
+  // A step's workable time leaves out what the team spent on the others, so add that back.
+  const workable = total(steps[0].workableMinutes.slice(first)) +
+    steps.slice(1).reduce((n, st) => n + total(st.busyMinutes.slice(first)), 0)
+  return {
+    fallingBehind: waiting > 0 && (workable === 0 || needed > workable),
+    neededPerDay: needed / days,
+    workablePerDay: workable / days,
+    minutesToClear: waiting === 0 ? 0 : workable > 0 ? (waitingMinutes / workable) * days * DAY : NaN,
+  }
+}
+
+type Staffed = Pick<NetworkModel, 'steps' | 'teams'>
+
+/** Each team in one run. Teams that do one step are judged by that step's own rule. */
+export function detectTeamOverload(timeline: NetworkTimeline, model: Staffed): Record<string, TeamOverload> {
+  return Object.fromEntries((model.teams ?? []).map((t) => [
+    t.id, teamBalance(model.steps.filter((s) => s.team === t.id).map((s) => timeline.steps[s.id]), timeline.periodEnd),
+  ]))
+}
+
+/**
+ * Applies the overload rule to one run's timeline. Give the model when it has teams: steps that
+ * share a team fall behind together, when the team does and they have work waiting. The timeline's periods must fit
  * whole into a day (bucketMinutes divides 1440: e.g. 60, 360, 1440).
  */
 export function detectOverload(
   timeline: NetworkTimeline,
   multiple = DEFAULT_OVERLOAD_MULTIPLE,
+  model?: Staffed,
 ): Record<string, StepOverload> {
   assertMultiple(multiple)
   const b = timeline.bucketMinutes
@@ -106,6 +162,7 @@ export function detectOverload(
   }
   const dayEnds = dayEndPeriods(timeline.periodEnd)
 
+  const teams = model ? detectTeamOverload(timeline, model) : {}
   const out: Record<string, StepOverload> = {}
   for (const [id, st] of Object.entries(timeline.steps)) {
     const res: StepOverload = { overloaded: false, firstDay: null, peakRatio: 0, ...workBalance(st, timeline.periodEnd), backlogByDay: [], intakeByDay: [] }
@@ -127,6 +184,13 @@ export function detectOverload(
         }
       }
     })
+    const teamId = model?.steps.find((s) => s.id === id)?.team
+    if (teamId !== undefined && model!.steps.filter((s) => s.team === teamId).length > 1) {
+      const team = teams[teamId]
+      res.fallingBehind = team.fallingBehind && st.waitingAtEnd[st.waitingAtEnd.length - 1] > 0
+      // Oldest first, a new item waits for everything the team has waiting, at any step.
+      if (!model!.teams!.find((t) => t.id === teamId)!.priority?.length) res.minutesToClear = team.minutesToClear
+    }
     out[id] = res
   }
   return out
@@ -156,6 +220,8 @@ export interface ReplicationRun {
   index: number
   result: NetworkResult
   overload: Record<string, StepOverload>
+  /** By team id. Present only when the model has teams. */
+  teamOverload?: Record<string, TeamOverload>
 }
 
 /** A Summary over the runs where the value exists; n = 0 (and NaN figures) if none. */
@@ -186,6 +252,36 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
   heldFrom?: Record<string, Range>
 }
 
+/**
+ * Where the time of finished items went, as ranges across runs. Each figure is a run's mean
+ * per item. Within one run they add up exactly; the medians of several runs need not. A run
+ * in which nothing finished has no figures and is left out (n is then lower).
+ */
+export interface TimeSplitSummary {
+  touch: Range
+  /** All waiting together. */
+  waiting: Range
+  /**
+   * By party, our own first when the model names it. Time without a party has entries of its
+   * own: one for our queues and one for outside waits without a label.
+   */
+  parties: PartySummary[]
+}
+
+export interface PartySummary {
+  party?: string
+  minutes: Range
+  /** Part of all waiting, 0 to 1. n = 0 when nothing waited. */
+  share: Range
+  /** What makes it up. One entry for each kind and reason. */
+  waits: (Pick<WaitTime, 'kind' | 'reason'> & { minutes: Range })[]
+}
+
+/** A team's results as ranges, and whether it kept up with the work of all its steps. */
+export type TeamSummary = { [K in keyof TeamResult]: Range } & {
+  overload: { runsFallingBehind: number } & Record<'neededPerDay' | 'workablePerDay' | 'minutesToClear', Range>
+}
+
 export interface NetworkSummary {
   replications: number
   baseSeed: number
@@ -195,6 +291,9 @@ export interface NetworkSummary {
   workInProgressAtEnd: Range
   waitingExternallyAtEnd: Range
   meanTimeInNetwork: Range
+  timeSplit: TimeSplitSummary
+  /** By work type id. Present only when the model has work types. */
+  timeSplitByType?: Record<string, TimeSplitSummary>
   meanReworkPerItem: Range
   /** Status contacts about open work (all zero without failure demand). */
   failureDemand: { [K in keyof FailureDemandSummary]: Range }
@@ -206,7 +305,7 @@ export interface NetworkSummary {
   exitedByDay: Range[]
   steps: Record<string, StepSummary>
   /** By team id. Present only when the model has teams. */
-  teams?: Record<string, { [K in keyof TeamResult]: Range }>
+  teams?: Record<string, TeamSummary>
   /** Steps overloaded in at least one run, in model order. */
   stepsOverloadedInAnyRun: string[]
 }
@@ -255,6 +354,28 @@ function rangesByIndex(series: number[][]): Range[] {
   return out
 }
 
+/** Every run of a model has the same waits in the same order, so they are matched by position. */
+function timeSplitSummary(runs: TimeSplit[]): TimeSplitSummary {
+  const waiting = runs.map((r) => total(r.waits.map((w) => w.minutes)))
+  const { waits } = runs[0]
+  const group = (w: WaitTime): string => (w.party === undefined ? w.kind : `party ${w.party}`)
+  const at = (i: number): number[] => runs.map((r) => r.waits[i].minutes)
+  return {
+    touch: rangeOf(runs.map((r) => r.touch)),
+    waiting: rangeOf(waiting),
+    parties: [...new Map(waits.map((w) => [group(w), w.party]))].map(([key, party]) => {
+      const own = waits.flatMap((w, i) => (group(w) === key ? [i] : []))
+      const minutes = runs.map((_, run) => total(own.map((i) => at(i)[run])))
+      return {
+        party,
+        minutes: rangeOf(minutes),
+        share: rangeOf(minutes.map((m, run) => (waiting[run] > 0 ? m / waiting[run] : NaN))),
+        waits: own.map((i) => ({ kind: waits[i].kind, reason: waits[i].reason, minutes: rangeOf(at(i)) })),
+      }
+    }),
+  }
+}
+
 /** Work held before a step: how much at the end of each day, and where it was at the end of the run. */
 function heldSummary(runs: ReplicationRun[], id: string): Pick<StepSummary, 'heldByDay' | 'heldFrom'> {
   const from = runs.map((r) => r.result.heldFrom?.[id] ?? {})
@@ -291,13 +412,13 @@ export function runReplication(model: NetworkModel, cfg: ReplicationConfig, inde
   const { replications: _r, baseSeed: _b, overloadMultiple: _m, overloadMultipleByStep: byStep, ...runCfg } = cfg
   const result = runNetwork(model, { ...runCfg, seed: baseSeed + index, bucketMinutes: DAY })
   const timeline = result.timeline as NetworkTimeline
-  const overload = detectOverload(timeline, multiple)
+  const overload = detectOverload(timeline, multiple, model)
   // Steps with their own multiple: re-apply the rule to just that step.
   for (const [id, m] of Object.entries(byStep ?? {})) {
     if (!timeline.steps[id] || m === multiple) continue
-    overload[id] = detectOverload({ ...timeline, steps: { [id]: timeline.steps[id] } }, m)[id]
+    overload[id] = detectOverload(timeline, m, model)[id]
   }
-  return { index, result, overload }
+  return { index, result, overload, ...(model.teams !== undefined && { teamOverload: detectTeamOverload(timeline, model) }) }
 }
 
 /**
@@ -359,6 +480,10 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
     workInProgressAtEnd: pick((r) => r.workInProgressAtEnd),
     waitingExternallyAtEnd: pick((r) => r.waitingExternallyAtEnd),
     meanTimeInNetwork: pick((r) => r.meanTimeInNetwork),
+    timeSplit: timeSplitSummary(runs.map((r) => r.result.timeSplit)),
+    ...(model.workTypes !== undefined
+      ? { timeSplitByType: Object.fromEntries(model.workTypes.map((t) => [t, timeSplitSummary(runs.map((r) => r.result.workTypes![t].timeSplit))])) }
+      : {}),
     meanReworkPerItem: pick((r) => r.meanReworkPerItem),
     failureDemand: {
       contacts: pick((r) => r.failureDemand.contacts),
@@ -372,7 +497,15 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
     exitedByDay: totalByDay((tl) => tl.exited),
     steps,
     ...(model.teams !== undefined
-      ? { teams: Object.fromEntries(model.teams.map((t) => [t.id, rangesOf<TeamResult>(runs.map((r) => r.result.teams![t.id]))])) }
+      ? { teams: Object.fromEntries(model.teams.map((t) => [t.id, {
+          ...rangesOf<TeamResult>(runs.map((r) => r.result.teams![t.id])),
+          overload: {
+            runsFallingBehind: runs.filter((r) => r.teamOverload![t.id].fallingBehind).length,
+            neededPerDay: rangeOf(runs.map((r) => r.teamOverload![t.id].neededPerDay)),
+            workablePerDay: rangeOf(runs.map((r) => r.teamOverload![t.id].workablePerDay)),
+            minutesToClear: rangeOf(runs.map((r) => r.teamOverload![t.id].minutesToClear)),
+          },
+        }])) }
       : {}),
     stepsOverloadedInAnyRun,
   }

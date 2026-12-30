@@ -4,7 +4,7 @@ import { formatDuration } from '../results/results-view'
 import type { ProcessorParams } from '../types'
 import { ONE_EXIT, OVERFLOW_OUTPUT, STEP_OUTPUTS } from '../utils/step-outputs'
 
-type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean }, 'processor'>
+type ProcessorNodeType = Node<{ label: string; params?: ProcessorParams; splits?: boolean; overflow?: boolean; overflowProblem?: boolean; waitsOn?: string }, 'processor'>
 
 export default function ProcessorNode({ id, data, selected }: NodeProps<ProcessorNodeType>) {
   const p = data.params
@@ -27,9 +27,15 @@ export default function ProcessorNode({ id, data, selected }: NodeProps<Processo
       <div className={`text-xs font-semibold uppercase mb-1 ${outside ? 'text-purple-400' : 'text-yellow-400'}`}>{outside ? 'Outside step' : 'Step'}</div>
       <div className="text-sm text-ink font-medium">{data.label}</div>
       <div className="text-xs text-gray-400 mt-1">
-        {outside ? `done by others · avg ${formatDuration(p.meanHandleTime)}` : p ? `${Number.isFinite(p.staffCount) ? p.staffCount : '?'} ${p.staffCount === 1 ? 'person' : 'people'} · ${Number.isFinite(p.meanHandleTime) ? `avg ${Math.round(p.meanHandleTime * 10) / 10}` : '?'} min each` : 'unconfigured'}
+        {outside ? `waits on ${data.waitsOn ?? '?'} · avg ${formatDuration(p.meanHandleTime)}` : p ? `${Number.isFinite(p.staffCount) ? p.staffCount : '?'} ${p.staffCount === 1 ? 'person' : 'people'} · ${Number.isFinite(p.meanHandleTime) ? `avg ${Math.round(p.meanHandleTime * 10) / 10}` : '?'} min each` : 'unconfigured'}
       </div>
-      {p?.timeByType && Object.keys(p.timeByType).length > 0 && (
+      {outside && p.needsPercent !== undefined && p.needsPercent !== 100 && (
+        <div className="text-xs text-gray-400">Needed for {Number.isFinite(p.needsPercent) ? p.needsPercent : '?'}% of the work</div>
+      )}
+      {outside && (Object.keys(p.timeByType ?? {}).length > 0 || Object.keys(p.needsByType ?? {}).length > 0) && (
+        <div className="text-xs text-gray-400">Differs by work type</div>
+      )}
+      {!outside && p?.timeByType && Object.keys(p.timeByType).length > 0 && (
         <div className="text-xs text-gray-400">Some work types take their own time</div>
       )}
       {p?.newWorkLimit && !outside && (

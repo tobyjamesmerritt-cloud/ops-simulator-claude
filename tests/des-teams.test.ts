@@ -69,6 +69,52 @@ describe('a team that does several steps', () => {
     expect(r.steps.a.meanWait).toBe(15) // 0 and 60 - 30
   })
 
+  it('gives an item that moves on its place in line, so the oldest goes first through every step', () => {
+    // x and y arrive together at a. x goes on to b at 10, and is older than y.
+    const m = model({ servers: 1 }, [step('a', 10, { routes: [{ to: 'b', share: 100 }] }), step('b', 10)], [at('x', 'a', 0, 1)])
+    const r = runNetwork(m, { duration: 200, seed: 1 })
+    expect(r.steps.b.meanWait).toBe(0)
+    expect(r.steps.a.meanWait).toBe((0 + 19) / 2)
+  })
+
+  it('weighs work that turns up at the same moment by age, in any order of the steps', () => {
+    for (const order of [['a', 'b'], ['b', 'a']]) {
+      const m = {
+        ...model({ servers: 1 }, order.map((id) => step(id, 10)), [at('none', 'a')]),
+        startingInventory: order.map((id) => ({ at: id, count: 1, age: constant(id === 'b' ? 100 : 5) })),
+      }
+      const r = runNetwork(m, { duration: 100, seed: 1 })
+      expect([r.steps.a.meanWait, r.steps.b.meanWait]).toEqual([10, 0])
+    }
+  })
+
+  it('takes the steps in its priority first, whatever the age, and the rest by age', () => {
+    // Busy until 50. Waiting then, oldest first: c since 10, a since 20, b since 30.
+    const sources = () => [at('w', 'a', 0, 20), at('x', 'b', 30), at('y', 'c', 10)]
+    const steps = [step('a', 50), step('b', 10), step('c', 10)]
+    const waits = (priority?: string[]) => {
+      const { a, b, c } = runNetwork(model({ servers: 1, priority }, steps, sources()), { duration: 500, seed: 1 }).steps
+      return [a.meanWait * 2, b.meanWait, c.meanWait]
+    }
+    expect(waits()).toEqual([40, 80, 40])
+    expect(waits([])).toEqual(waits())
+    expect(waits(['b'])).toEqual([50, 20, 50])
+    expect(waits(['b', 'a'])).toEqual([40, 20, 100])
+  })
+
+  it('has people who start at different times (SIM-125)', () => {
+    const shifts: ShiftTemplate[] = [
+      { name: 'Early', start: '08:00', end: '16:00', days: MON_TO_FRI, headcount: 6 },
+      { name: 'Late', start: '12:00', end: '20:00', days: MON_TO_FRI, headcount: 4 },
+    ]
+    // Twenty items at 07:00, an hour each: 6 at 8, 9, 10 and 11, less the 4 that are not there.
+    const m = model({ shifts }, [step('a', 60), step('b', 60)], [at('x', 'a', ...Array<number>(20).fill(7 * 60)), at('y', 'b', ...Array<number>(14).fill(7 * 60))])
+    const r = runNetwork(m, { duration: DAY, seed: 1, bucketMinutes: 60 })
+    const hourly = r.timeline!.steps.a.busyMinutes.map((v, i) => (v + r.timeline!.steps.b.busyMinutes[i]) / 60)
+    expect(hourly.slice(7, 14)).toEqual([0, 6, 6, 6, 6, 10, 0])
+    expect(r.teams!.team.rosteredMinutes).toBe(80 * 60)
+  })
+
   it('goes back to work stopped at the end of the shift before anything else', () => {
     // x is made at 16:06, spends 30 minutes elsewhere and reaches a at 16:36. By then y, made
     // at 16:30, is in hand at b. It needs 100 minutes, so it is stopped at 17:15 with 55 left.
@@ -122,12 +168,39 @@ describe('a team that does several steps', () => {
     const behind = (headcount: number) => {
       // Ends on a Friday at 17:00, so there is no work left from a weekend.
       const r = runNetwork(busyShop(headcount), { duration: 5 * WEEK + 4 * DAY + 17 * 60, seed: 7, bucketMinutes: DAY })
-      return detectOverload(r.timeline!)
+      return detectOverload(r.timeline!, 10, busyShop(headcount))
     }
     const short = behind(6)
     expect(short.a.fallingBehind || short.b.fallingBehind).toBe(true)
     const plenty = behind(20)
     expect([plenty.a.minutesToClear, plenty.b.minutesToClear]).toEqual([0, 0])
+  })
+
+  it('is found short of people however many steps share it', () => {
+    // 20% more work than one person can do, split over 1, 2, 4 or 8 steps.
+    const short = (n: number, load = 1.2) => {
+      const ids = Array.from({ length: n }, (_, i) => `s${i}`)
+      return runReplications(model(
+        { servers: 1 }, ids.map((id) => step(id, 10, { service: exponential(10) })),
+        ids.map((id) => ({ id: `in-${id}`, interarrival: exponential((10 * n) / load), routes: [{ to: id, share: 100 }] })),
+      ), { duration: 30 * DAY, replications: 10 })
+    }
+    for (const n of [1, 2, 4, 8]) {
+      const s = short(n)
+      expect(s.teams!.team.overload.runsFallingBehind).toBe(10)
+      expect(s.teams!.team.overload.neededPerDay.p50 / s.teams!.team.overload.workablePerDay.p50).toBeCloseTo(1.2, 1)
+      expect(Math.max(...Object.values(s.steps).map((x) => x.overload.runsFallingBehind))).toBe(10)
+      expect(short(n, 0.6).teams!.team.overload.runsFallingBehind).toBe(0)
+    }
+  })
+
+  it('makes a new item wait for all that the team has waiting, when the oldest goes first', () => {
+    const m = model({ servers: 1 }, [step('a', 10), step('b', 100)], [at('x', 'a', 0), at('y', 'b', ...Array<number>(20).fill(1))])
+    const r = runNetwork(m, { duration: 1000, seed: 1, bucketMinutes: DAY })
+    const o = detectOverload(r.timeline!, 10, m)
+    expect(o.a.minutesToClear).toBeCloseTo(1000)
+    expect(o.b.minutesToClear).toBe(o.a.minutesToClear)
+    expect([o.a.fallingBehind, o.b.fallingBehind]).toEqual([false, true])
   })
 
   it('reports the team as ranges over the repeats', () => {
@@ -155,6 +228,9 @@ describe('checks on teams', () => {
     expect(messages((m) => { m.teams!.push({ id: 'spare', servers: 1 }) })).toContain('teams[1]: team "spare" does no step')
     expect(messages((m) => { m.teams![0].servers = 0 })).toContain('teams[0].servers: servers must be a positive integer')
     expect(messages((m) => { m.teams![0].shifts = dayShift(1) })).toContain('teams[0]: give either servers or shifts, not both')
+    expect(messages((m) => { m.teams![0].priority = ['a', 'b', 'a'] })).toEqual([
+      'teams[0].priority[1]: "b" is not a step of this team', 'teams[0].priority[2]: step "a" is listed twice',
+    ])
     expect(messages((m) => { m.teams![0].shiftEndCutoffMinutes = 5 })[0]).toMatch(/^teams\[0\]\.shiftEndCutoffMinutes/)
   })
 

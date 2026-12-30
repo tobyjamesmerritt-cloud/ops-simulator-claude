@@ -25,6 +25,7 @@
  * setting the engine does not use yet is a warning. The canvas is claims-flavoured
  * (port names), so this lives outside src/simulation, which stays generic.
  */
+import type { Party } from '../project/project'
 import type { ArrivalShape, Connection, NewWorkLimit, StepTime, WhenFull, Workflow, WorkflowNode } from '../types'
 import { parseClock } from '../simulation/des/calendar'
 import { exponential, lognormal, type Sampler } from '../simulation/des/distributions'
@@ -33,6 +34,7 @@ import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkMod
 import { flattenSubProcesses, mapHolding } from './sub-process'
 import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
 import { isOutside, newWorkLimitIssues, overflowProblem, stepLimit } from './new-work-limit'
+import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
 import { OVERFLOW_OUTPUT, STEP_OUTPUTS, describeOutput } from './step-outputs'
 import { isAroundTheClock, workingHoursIssue, workingHoursOf, type WorkingHours } from './working-hours'
 import { engineTypes, mixIssues, oneTouch, ownMix, timeIssues, typesWithMix, workTypeIssues, workTypeName, type EngineType } from './work-types'
@@ -99,6 +101,8 @@ export interface CompileResult {
   limits: Record<string, StepLimit>
   /** Ids of the steps whose work is done by others. */
   outside: string[]
+  /** Who work can wait on. */
+  parties: readonly Party[]
 }
 
 type Params = Record<string, unknown>
@@ -123,6 +127,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   const workingHours: Record<string, WorkingHours> = {}
   const limits: Record<string, StepLimit> = {}
   const outsideSteps: string[] = []
+  const parties = partiesOf(workflow)
   const defaultHours = workingHoursOf(workflow.settings ?? ({} as Workflow['settings']))
   const err = (id: string, message: string): void => { errors.push({ id, message }) }
 
@@ -256,7 +261,15 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       }
 
       const times = (p?.timeByType ?? {}) as Record<string, StepTime>
-      for (const t of outside ? [] : workTypes) {
+      if (outside) {
+        const percents = [['', needsPercent(p ?? {})] as const, ...workTypes.map((t) => [` of "${workTypeName(t)}"`, needsPercent(p ?? {}, t.id)] as const)]
+        const wrong = percents.filter(([, percent]) => !(percent >= 0 && percent <= 100))
+        // An empty shared box shows up in every work type that uses it. It is one mistake.
+        for (const [of] of wrong[0]?.[0] === '' ? [wrong[0]] : wrong) err(n.id, `Outside step "${name}": how much of the work${of} needs it must be between 0% and 100%.`)
+        if (partyName(parties, waitsOn(n)) === undefined) err(n.id, `Outside step "${name}": choose who the work waits on.`)
+        if (wrong.length || partyName(parties, waitsOn(n)) === undefined) ok = false
+      }
+      for (const t of workTypes) {
         const time = times[t.id]
         if (time === undefined || time === 'touch') continue
         const issues = timeIssues(time)
@@ -375,7 +388,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
           ? curveFromSpec(curve as CurveSpec, `${n.id}.handleTimeCurve`)
           : dist === 'bell' ? lognormal(mean!, BELL_HANDLE_TIME_CV) : exponential(mean!)
         const staffing = outside
-          ? { unlimited: true }
+          ? { unlimited: true, doneBy: { party: waitsOn(n), reason: String(p?.pendingReason ?? '').trim() || name } }
           : isAroundTheClock(hours)
           ? { servers: staff! }
           : { shifts: [{ name: 'Working hours', ...hours, headcount: staff! }] }
@@ -388,10 +401,15 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
             }
             continue
           }
-          const time = !outside && t.workType && times[t.workType.id]
+          if (outside) {
+            const own = t.workType && ownAway(p ?? {}, t.workType.id, service)
+            if (own) byType[t.id] = { service: own }
+            continue
+          }
+          const time = t.workType && times[t.workType.id]
           if (time) byType[t.id] = { service: time === 'touch' ? oneTouch(t.workType!) : curveFromSpec(time, `${n.id}.timeByType`) }
         }
-        steps.push({ id: n.id, ...staffing, service, routes, ...(intakeLimit ? { intakeLimit } : {}), ...(Object.keys(byType).length > 0 ? { byType } : {}) })
+        steps.push({ id: n.id, ...staffing, service: outside ? timeAway(service, needsPercent(p ?? {})) : service, routes, ...(intakeLimit ? { intakeLimit } : {}), ...(Object.keys(byType).length > 0 ? { byType } : {}) })
       }
     }
   }
@@ -407,7 +425,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
   const shrinkageIssue = shrinkagePercentIssue(shrinkagePercent)
   if (shrinkageIssue) err('', shrinkageIssue)
 
-  const parts = { sources, steps, exits, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
+  const parts = { sources, steps, exits, ownParty: OWN_PARTY, ...(types.length > 0 ? { workTypes: types.map((t) => t.id) } : {}) }
   const model: NetworkModel = shrinkageIssue
     ? parts
     : { ...parts, defaultShrinkage: shrinkageFromPercent(shrinkagePercent) }
@@ -438,7 +456,7 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
     }
   }
   if (errors.length === 0) warnings.push(...touchWarnings(workflow, model, types))
-  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, limits, outside: outsideSteps }
+  return { model: errors.length ? null : model, errors, warnings, overloadMultiple, labels, shrinkagePercent, workingHours, limits, outside: outsideSteps, parties }
 }
 
 /** The step or end point chosen for work closed without payment. No choice means the map's only one. */

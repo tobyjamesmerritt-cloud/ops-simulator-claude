@@ -156,6 +156,10 @@ function expectInvariants(r: NetworkResult, cfg: NetworkRunConfig): void {
     }
   }
 
+  // Where the time went: touch time and waiting add up to the end-to-end time (REQ-042).
+  expect(r.timeSplit.touch + sum(r.timeSplit.waits.map((w) => w.minutes)) - r.meanTimeInNetwork).toBeCloseTo(0, 5)
+  expect(r.timeSplit.waits.every((w) => w.minutes > 0)).toBe(true)
+
   // Nothing negative, nothing NaN except the documented "no such items" means.
   expectSaneNumbers(r, 'result')
 }

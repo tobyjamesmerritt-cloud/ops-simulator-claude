@@ -2,7 +2,7 @@
 export const TIPS = {
   input: 'Where work comes in. Set how much arrives, then draw a line to the step that receives it.',
   step: 'A place where people work on each item. Set how many people there are and how long one item takes.',
-  outsideStep: 'Work done by others, such as a vendor. They are never short of people: each item just takes the time you set, nights and weekends included.',
+  outsideStep: 'Work that waits on others, such as a customer or a vendor. They are never short of people: each item just takes the time you set, nights and weekends included.',
   subProcess: 'A step with a map of its own, for work with a lot going on inside. Double-click it to open it. The main map keeps one box.',
   wayOut: 'Work that reaches this leaves the sub-process by the matching dot on its box.',
   subProcessWork: 'The time our people spend on an average item, counting repeat visits. Work types count by their shared mix.',
@@ -31,6 +31,10 @@ export const TIPS = {
   newWorkLimit: 'The most new work people can take. Work that comes back to the step is not new and is always taken. Work that arrives after hours counts towards the next working day.',
   whenFull: 'What happens to new work once the limit for the day or week is reached.',
   timeOutside: 'How long an item is away, from being sent until it is done. A day is 24 hours here.',
+  waitingOn: 'Who has the work while it is away. The results add up the waiting for each of them.',
+  pendingReason: 'Why the work is waiting, such as a missing document or a part on order. Left empty, the results use the name of this step.',
+  needsPercent: 'Use less than 100% for a job only some work needs, such as an extra estimate. The rest goes straight on without waiting.',
+  outsideByType: 'Tick a work type that waits longer, or needs this more or less often. 0% means that it never does.',
   shrinkage: 'Of the time you pay for, the part people are not available to work. 10% means about 54 minutes of a 9-hour day.',
 
   workTypeShare: 'How much of the work is of this type. All types together must total exactly 100%. An input can have a mix of its own: right-click it on the map and choose Properties.',
@@ -48,6 +52,8 @@ export const TIPS = {
   typicalSlowUnit: 'Changing this keeps the numbers you typed. A day is one working day of this step, so work that takes 2 days uses 2 full days of one person. If you change the working hours later, times already entered keep their old day length.',
   spread: 'How much the time varies. 0.5 means a typical item is within about half the average either way.',
 
+  timeSplit: 'Touch time is when someone works on the item. The rest is waiting, by who it waits on. Only finished items count, so when work piles up the real waits are longer. Work closed without payment counts in the time, but not in the work type columns.',
+  timeSplitShare: 'Part of all the waiting. The shares are medians, so they may not add up to exactly 100%.',
   busy: 'Share of available time spent working. The closer to 100%, the longer the queues. At 100% nobody is ever free, so extra work just waits.',
   meanWait: 'Average time items waited at this step before someone started them, counting nights and days off. Items still waiting are not counted.',
   newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works. Rework that comes back, or waiting for the next shift to start, makes it longer.',
