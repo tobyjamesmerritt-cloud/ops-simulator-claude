@@ -65,3 +65,36 @@ export function mg1(lambda: number, meanService: number, scv: number): MmcMetric
     meanNumberInSystem: lambda * meanTimeInSystem,
   }
 }
+
+export interface ErlangAMetrics {
+  /** Share of arrivals that leave before anyone starts on them. */
+  probAbandon: number
+  /** Mean wait over all arrivals, those that leave included. */
+  meanWait: number
+  utilisation: number
+}
+
+/**
+ * M/M/c+M (Erlang A): like M/M/c, but each waiting item leaves after a random (exponential)
+ * patience with rate `theta`. Exact, by summing the birth-death probabilities. Stable at any load.
+ * As `theta` grows it becomes Erlang B; near 0 it becomes Erlang C.
+ */
+export function erlangA(servers: number, lambda: number, mu: number, theta: number): ErlangAMetrics {
+  if (!(theta > 0)) throw new Error(`erlangA: theta must be > 0 (got ${theta})`)
+  // Chance of n items in the system, relative to an empty one. Scaled down as it grows, to stay finite.
+  let p = 1
+  let sum = 1
+  let busy = 0
+  let queue = 0
+  for (let n = 1; n < 1_000_000; n++) {
+    const waiting = Math.max(0, n - servers)
+    p *= lambda / (Math.min(n, servers) * mu + waiting * theta)
+    sum += p
+    busy += p * Math.min(n, servers)
+    queue += p * waiting
+    if (sum > 1e200) [p, sum, busy, queue] = [p, sum, busy, queue].map((x) => x / 1e200)
+    if (n > servers && p < sum * 1e-16 && lambda < servers * mu + waiting * theta) break
+  }
+  const meanQueue = queue / sum
+  return { probAbandon: (theta * meanQueue) / lambda, meanWait: meanQueue / lambda, utilisation: busy / sum / servers }
+}

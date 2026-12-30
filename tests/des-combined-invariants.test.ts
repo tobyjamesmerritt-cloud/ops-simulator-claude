@@ -88,7 +88,7 @@ function expectInvariants(r: NetworkResult, cfg: NetworkRunConfig): void {
   // Steps: what came in (items, chase and status contacts) is done, waiting or in hand,
   // including items stopped at the shift-end cut-off.
   for (const s of steps) {
-    expect(s.arrived + s.startingQueue).toBe(s.completed + s.waitingAtEnd + s.inServiceAtEnd)
+    expect(s.arrived + s.startingQueue).toBe(s.completed + s.waitingAtEnd + s.inServiceAtEnd + (s.leftAfterWait ?? 0))
     expect(s.reworkArrived + s.chaseArrived + s.failureDemandArrived).toBeLessThanOrEqual(s.arrived)
     expect(s.chaseContacts).toBeLessThanOrEqual(s.chaseArrived)
     expect(s.failureDemandHandled).toBeLessThanOrEqual(s.failureDemandArrived)
@@ -150,7 +150,7 @@ function expectInvariants(r: NetworkResult, cfg: NetworkRunConfig): void {
     expect(st.inServiceAtEnd[days - 1]).toBe(s.inServiceAtEnd)
     let inStep = s.startingQueue
     for (let d = 0; d < days; d++) {
-      inStep += st.arrived[d] - st.completed[d]
+      inStep += st.arrived[d] - st.completed[d] - (st.leftAfterWait?.[d] ?? 0)
       expect(st.waitingAtEnd[d] + st.inServiceAtEnd[d]).toBe(inStep)
       expect(st.availableMinutes[d]).toBeLessThanOrEqual(st.rosteredMinutes[d] + 1e-6)
     }
@@ -165,7 +165,7 @@ function expectInvariants(r: NetworkResult, cfg: NetworkRunConfig): void {
 }
 
 /** Means that are NaN by contract when there were no such items. */
-const NAN_ALLOWED = new Set(['meanWaitRework', 'meanWaitFirstPass', 'meanHeldTime'])
+const NAN_ALLOWED = new Set(['meanWaitRework', 'meanWaitFirstPass', 'meanHeldTime', 'meanWaitBeforeLeaving'])
 
 function expectSaneNumbers(value: unknown, path: string): void {
   if (typeof value === 'number') {
@@ -260,6 +260,35 @@ describe('every building block on at once: exact invariants', () => {
           expect(sum(own.map((s) => s.utilisation))).toBeCloseTo(t.utilisation, 6)
           expect(sum(own.map((s) => s.inServiceAtEnd))).toBe(t.inServiceAtEnd)
         }
+      }
+    }
+  })
+
+  it('steps that send work away: the invariants hold, with own workers and with a shared team (SIM-65, SIM-137)', () => {
+    for (const shared of [false, true]) {
+      const m = allOn({ handlers: 20 })
+      // Intake closes with its shifts and callers give up; adjusters' files go out after five days.
+      const [fnol, handling] = ['fnol', 'handling'].map((id) => m.steps.find((s) => s.id === id)!)
+      const outside = (id: string, to: string): void => { m.steps.push({ id, unlimited: true, service: triangular(5, 20, 60), routes: [{ to, share: 100 }] }) }
+      outside('fnol-outside', 'triage')
+      outside('handling-outside', 'payment')
+      fnol.sendAway = { openHours: FNOL_SHIFTS, afterWait: triangular(0, 5, 30), costPerItem: 45, routes: [{ to: 'fnol-outside', share: 80 }, { to: 'fnol', share: 20, rework: true, wait: triangular(10, 60, 600) }] }
+      handling.sendAway = { afterWait: constant(5 * DAY), routes: [{ to: 'handling-outside', share: 100 }] }
+      if (shared) {
+        m.teams = [{ id: 'front', shifts: FNOL_SHIFTS }]
+        for (const s of m.steps) if (s.id === 'fnol' || s.id === 'triage') {
+          delete s.shifts
+          s.team = 'front'
+        }
+      }
+      expect(validateNetwork(m)).toEqual([])
+      for (let seed = 1; seed <= 4; seed++) {
+        const c = cfg(seed)
+        const r = runNetwork(m, c)
+        expectInvariants(r, c)
+        expect(r.steps.fnol.sentWhenClosed).toBeGreaterThan(100)
+        expect(r.steps.fnol.leftAfterWait).toBeGreaterThan(10)
+        expect(r.steps.handling.leftAfterWait).toBeGreaterThan(100)
       }
     }
   })

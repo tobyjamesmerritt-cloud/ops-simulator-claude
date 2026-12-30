@@ -13,6 +13,7 @@
  * touch time and waiting by party (`TimeSplit`).
  * A step can limit how much new work it takes in a day or week; work over the limit is
  * taken anyway, held before the step, or diverted elsewhere at a cost (`IntakeLimit`).
+ * A step can send work away when it is closed, or once it has waited too long (`SendAway`).
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
@@ -192,6 +193,8 @@ export interface StepTypeOverride {
    * When only the waits differ, use `Route.waitByType` and keep the shared routes.
    */
   routes?: Route[]
+  /** What is sent away for this type, instead of the step's `sendAway`. `null`: this type is never sent away. */
+  sendAway?: SendAway | null
 }
 
 /**
@@ -253,6 +256,37 @@ export interface IntakeLimit {
   /** Step or exit that diverted work goes to. Only, and always, with `divert`. */
   divertTo?: string
   /** Cost of each diverted item, in any currency. Default 0. */
+  costPerItem?: number
+}
+
+/** A time of the week in which a step is open: a shift without people. */
+export type OpenWindow = Omit<ShiftTemplate, 'headcount'>
+
+/**
+ * Work that a step gives up on, so that somebody else does it (or nobody): what arrives while
+ * the step is closed, and what has waited in its queue too long. Give one of the two, or both.
+ *
+ * - `openHours`: the times the step takes work. An item arriving at any other time is sent
+ *   away at once and never enters the step, so an intake limit does not count it. Every moment
+ *   is inside these hours or outside them, never both. They are apart from `shifts`: work that
+ *   is in the queue at closing time stays there, unless `afterWait` moves it.
+ * - `afterWait`: how long an item waits in the queue (minutes) before it leaves, drawn for each
+ *   visit; `Infinity` means it never leaves. A worker who comes free at that very moment takes
+ *   the item. Work that somebody has started never leaves, also when it was stopped at a shift end.
+ *
+ * Applies to every arrival at the step, rework included, and to starting inventory in its queue.
+ * Chase contacts and status contacts are exempt, and so is work held by an intake limit until
+ * it is let in.
+ */
+export interface SendAway {
+  openHours?: readonly OpenWindow[]
+  afterWait?: Sampler
+  /**
+   * Where the work goes, with shares totalling 100. A route may be rework and may have an outside
+   * wait, which must take time. Without a wait it may not lead straight back to the step.
+   */
+  routes: Route[]
+  /** Cost of each item sent away, in any currency. Default 0. */
   costPerItem?: number
 }
 
@@ -330,6 +364,8 @@ export interface StepConfig {
   shrinkage?: Shrinkage
   /** Limit on new work. Default: none. */
   intakeLimit?: IntakeLimit
+  /** Work sent away when the step is closed or the wait is too long. Default: none. */
+  sendAway?: SendAway
 }
 
 /**
@@ -431,6 +467,7 @@ export function effectiveShrinkage(model: NetworkModel, step: Pick<StepConfig, '
 export interface StepBehaviour {
   service: Sampler
   routes: Route[]
+  sendAway?: SendAway
 }
 
 /** Own properties only, so an id such as "constructor" never finds something built in. */
@@ -440,7 +477,7 @@ function ownValue<T>(record: Record<string, T> | undefined, key: string): T | un
 
 /** How a step treats a work type. Without a type: the step's shared values. */
 export function stepBehaviour(step: StepConfig, type?: string): StepBehaviour {
-  if (type === undefined) return { service: step.service, routes: step.routes }
+  if (type === undefined) return { service: step.service, routes: step.routes, sendAway: step.sendAway }
   const own = ownValue(step.byType, type)
   return {
     service: own?.service ?? step.service,
@@ -448,6 +485,7 @@ export function stepBehaviour(step: StepConfig, type?: string): StepBehaviour {
       const wait = ownValue(r.waitByType, type)
       return wait === undefined ? r : { ...r, wait }
     }),
+    sendAway: own?.sendAway === undefined ? step.sendAway : own.sendAway ?? undefined,
   }
 }
 
@@ -513,6 +551,8 @@ export interface StepTimeline {
   started: number[]
   /** Items held before the step at the end of the period. Only for a step whose limit holds work. */
   heldAtEnd?: number[]
+  /** Items that left the queue in the period after waiting too long. Only for a step with `afterWait`. */
+  leftAfterWait?: number[]
 }
 
 /**
@@ -654,6 +694,20 @@ export interface StepResult {
   diverted: number
   /** `diverted` × the limit's `costPerItem`. */
   divertedCost: number
+  /**
+   * Items sent away because the step was closed, whole run. Not in `arrived`. This and the figures
+   * below are present only for a step with `sendAway`.
+   */
+  sentWhenClosed?: number
+  /**
+   * Items that left the queue after waiting too long, whole run. They are in `arrived`:
+   * arrived + startingQueue = completed + waitingAtEnd + inServiceAtEnd + leftAfterWait.
+   */
+  leftAfterWait?: number
+  /** Mean minutes those items had waited, for the ones that left after warm-up; NaN if none. Not part of `meanWait`. */
+  meanWaitBeforeLeaving?: number
+  /** Each item sent away × its `costPerItem`, whole run. */
+  sentAwayCost?: number
 }
 
 /** A shared team, over all its steps. The fields mean the same as in `StepResult`. */
@@ -712,6 +766,9 @@ export interface WorkTypeStepResult {
   started: number
   /** Full handle time (minutes) of the items first started. */
   handleMinutes: number
+  /** As for the step. Present only for a step with `sendAway`. */
+  sentWhenClosed?: number
+  leftAfterWait?: number
 }
 
 /**
@@ -1034,6 +1091,29 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }
   }
 
+  const checkSendAway = (s: StepConfig, a: SendAway, p: string): void => {
+    if (typeof a !== 'object' || a === null || !Array.isArray(a.routes)) {
+      issues.push({ path: p, message: 'must be an object with routes' })
+      return
+    }
+    if (s.unlimited) issues.push({ path: p, message: 'a step without a limit on workers is never closed and nothing waits at it' })
+    if (a.openHours === undefined && a.afterWait === undefined) issues.push({ path: p, message: 'give openHours, afterWait or both' })
+    if (a.openHours !== undefined) {
+      if (Array.isArray(a.openHours)) issues.push(...validateShifts(a.openHours.map((w: OpenWindow) => ({ ...w, headcount: 1 })), `${p}.openHours`))
+      else issues.push({ path: `${p}.openHours`, message: 'must be a list' })
+    }
+    if (a.afterWait !== undefined && typeof a.afterWait !== 'function') issues.push({ path: `${p}.afterWait`, message: 'afterWait must be a sampler' })
+    if (a.costPerItem !== undefined && !(Number.isFinite(a.costPerItem) && a.costPerItem >= 0)) {
+      issues.push({ path: `${p}.costPerItem`, message: `must be a number >= 0 (got ${a.costPerItem})` })
+    }
+    checkRoutes(a.routes, p, 'type')
+    a.routes.forEach((r, i) => {
+      for (const key of ['chase', 'spawn', 'turnsInto'] as const) {
+        if (r[key] !== undefined) issues.push({ path: `${p}.routes[${i}].${key}`, message: 'not available for work that is sent away' })
+      }
+    })
+  }
+
   const checkLimit = (s: StepConfig, l: IntakeLimit, p: string): void => {
     if (!(Number.isInteger(l.count) && l.count >= 1)) issues.push({ path: `${p}.count`, message: `must be a whole number, 1 or more (got ${l.count})` })
     if (l.per !== 'day' && l.per !== 'week') issues.push({ path: `${p}.per`, message: `must be "day" or "week" (got "${String(l.per)}")` })
@@ -1098,16 +1178,18 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
       checkLabel(s.doneBy, `${p}.doneBy`)
     }
     if (s.intakeLimit !== undefined) checkLimit(s, s.intakeLimit, `${p}.intakeLimit`)
+    if (s.sendAway !== undefined) checkSendAway(s, s.sendAway, `${p}.sendAway`)
     checkRoutes(s.routes, p, 'step')
     for (const [t, own] of Object.entries(s.byType ?? {})) {
       const tp = `${p}.byType.${t}`
       checkType(t, tp)
       if (typeof own !== 'object' || own === null) {
-        issues.push({ path: tp, message: 'must be an object with service, routes or both' })
+        issues.push({ path: tp, message: 'must be an object with service, routes or sendAway' })
         continue
       }
       if (own.service !== undefined && typeof own.service !== 'function') issues.push({ path: `${tp}.service`, message: 'service must be a sampler' })
       if (own.routes !== undefined) checkRoutes(own.routes, tp, 'type')
+      if (own.sendAway !== undefined && own.sendAway !== null) checkSendAway(s, own.sendAway, `${tp}.sendAway`)
     }
   })
 
@@ -1140,6 +1222,8 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }
     if (typeof fd.contact !== 'function') issues.push({ path: `${p}.contact`, message: 'contact must be a sampler' })
   }
+
+  if (issues.length === 0) issues.push(...instantCircles(model))
 
   // Every step must be able to reach an exit; otherwise work is trapped forever. With
   // work types, a step is checked for the types that can get there, or for all of them
@@ -1245,6 +1329,37 @@ function divertTarget(step: StepConfig): string | undefined {
   return step.intakeLimit?.whenFull === 'divert' ? step.intakeLimit.divertTo : undefined
 }
 
+/**
+ * Steps that pass work on in no time, by diverting it or sending it away, may not form a circle:
+ * an item could go round for ever at one moment. A circle of limits alone is reported by `checkLimit`.
+ */
+function instantCircles(model: NetworkModel): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const byId = new Map(model.steps.map((s) => [s.id, s]))
+  for (const type of workTypesOf(model)) {
+    const nextFrom = (s: StepConfig): string[] => {
+      const divertTo = divertTarget(s)
+      const away = stepBehaviour(s, type).sendAway?.routes.filter((r) => r.share > 0 && r.wait === undefined).map((r) => r.to) ?? []
+      return divertTo === undefined ? away : [divertTo, ...away]
+    }
+    model.steps.forEach((s, i) => {
+      if (!stepBehaviour(s, type).sendAway) return
+      const seen = new Set<string>()
+      const toVisit = nextFrom(s)
+      for (let id = toVisit.pop(); id !== undefined; id = toVisit.pop()) {
+        const step = byId.get(id)
+        if (step === undefined || seen.has(id)) continue
+        seen.add(id)
+        toVisit.push(...nextFrom(step))
+      }
+      if (seen.has(s.id)) {
+        issues.push({ path: `steps[${i}].sendAway`, message: `work ${type === undefined ? '' : `of type "${type}" `}sent away comes straight back to "${s.id}"` })
+      }
+    })
+  }
+  return issues
+}
+
 /** Where work taking a route can end up next (a chase loop has two outcomes). */
 function routeTargets(r: Route): string[] {
   const c = r.chase
@@ -1282,7 +1397,9 @@ function stepsVisited(model: NetworkModel): Set<string>[] {
     seen.add(to)
     const divertTo = divertTarget(step)
     if (divertTo !== undefined) toVisit.push({ type, to: divertTo })
-    for (const r of stepBehaviour(step, type).routes) {
+    const { routes, sendAway } = stepBehaviour(step, type)
+    for (const r of sendAway?.routes ?? []) if (r.share > 0) toVisit.push({ type, to: r.to })
+    for (const r of routes) {
       if (!(r.share > 0)) continue
       const targets = [...routeTargets(r), ...(r.spawn?.children ?? []).filter((c) => meanChildCount(c) > 0).map((c) => c.to)]
       for (const after of typesAlong(r, type)) for (const target of targets) toVisit.push({ type: after, to: target })
@@ -1397,6 +1514,12 @@ class Fifo<T> {
   peek(): T | undefined {
     return this.items[this.head]
   }
+  /** Takes out one item, looking from the front. */
+  remove(x: T): void {
+    const i = this.items.indexOf(x, this.head)
+    if (i === this.head) this.shift()
+    else if (i > 0) this.items.splice(i, 1)
+  }
   forEach(visit: (x: T) => void): void {
     for (let i = this.head; i < this.items.length; i++) visit(this.items[i])
   }
@@ -1412,15 +1535,8 @@ class OldestWorkItemHeap {
     return this.heap.length
   }
   push(x: WorkItem): void {
-    const h = this.heap
-    h.push(x)
-    let i = h.length - 1
-    while (i > 0) {
-      const p = (i - 1) >> 1
-      if (!isOlder(h[i], h[p])) break
-      ;[h[i], h[p]] = [h[p], h[i]]
-      i = p
-    }
+    this.heap.push(x)
+    this.up(this.heap.length - 1)
   }
   shift(): WorkItem | undefined {
     const h = this.heap
@@ -1429,19 +1545,41 @@ class OldestWorkItemHeap {
     const last = h.pop() as WorkItem
     if (h.length > 0) {
       h[0] = last
-      let i = 0
-      for (;;) {
-        const l = 2 * i + 1
-        const r = l + 1
-        let m = i
-        if (l < h.length && isOlder(h[l], h[m])) m = l
-        if (r < h.length && isOlder(h[r], h[m])) m = r
-        if (m === i) break
-        ;[h[i], h[m]] = [h[m], h[i]]
-        i = m
-      }
+      this.down(0)
     }
     return top
+  }
+  remove(x: WorkItem): void {
+    const h = this.heap
+    const i = h.indexOf(x)
+    if (i < 0) return
+    const last = h.pop() as WorkItem
+    if (i === h.length) return
+    h[i] = last
+    this.up(i)
+    this.down(i)
+  }
+  private up(i: number): void {
+    const h = this.heap
+    while (i > 0) {
+      const p = (i - 1) >> 1
+      if (!isOlder(h[i], h[p])) break
+      ;[h[i], h[p]] = [h[p], h[i]]
+      i = p
+    }
+  }
+  private down(i: number): void {
+    const h = this.heap
+    for (;;) {
+      const l = 2 * i + 1
+      const r = l + 1
+      let m = i
+      if (l < h.length && isOlder(h[l], h[m])) m = l
+      if (r < h.length && isOlder(h[r], h[m])) m = r
+      if (m === i) break
+      ;[h[i], h[m]] = [h[m], h[i]]
+      i = m
+    }
   }
   peek(): WorkItem | undefined {
     return this.heap[0]
@@ -1457,6 +1595,8 @@ interface WorkItemQueue {
   shift(): WorkItem | undefined
   /** What `shift` would return. */
   peek(): WorkItem | undefined
+  /** Takes out one item from anywhere in the queue. */
+  remove(x: WorkItem): void
   /** Visits everything waiting, in no particular order. */
   forEach(visit: (x: WorkItem) => void): void
 }
@@ -1532,6 +1672,15 @@ interface LimitState {
   heldTimeCount: number
 }
 
+/** Work a step sent away during a run. */
+interface AwayState {
+  whenClosed: number
+  afterWait: number
+  waitSum: number
+  waitCount: number
+  cost: number
+}
+
 /** Which working day or week a moment counts toward, for an intake limit. */
 class IntakeCalendar {
   private readonly length: number
@@ -1593,7 +1742,7 @@ interface TypeState {
   /** Minutes of those items, by position in the run's time buckets. */
   spent: number[]
   /** By step position. */
-  steps: { arrived: number; completed: number; startingQueue: number; waitSum: number; waitCount: number; started: number; handle: number }[]
+  steps: { arrived: number; completed: number; startingQueue: number; waitSum: number; waitCount: number; started: number; handle: number; sentWhenClosed: number; leftAfterWait: number }[]
 }
 
 /** One side of a split team. */
@@ -1657,6 +1806,10 @@ interface StepState {
   /** Handle time and routes by work type position. */
   behaviour: StepBehaviour[]
   limit: LimitState | undefined
+  /** What was sent away. Absent when no type is ever sent away from here. */
+  away: AwayState | undefined
+  /** By work type position: when the step takes that work. Undefined means always. */
+  openHours: (Roster | undefined)[]
   calendar: IntakeCalendar | undefined
   /** Items being worked on at this step. */
   busy: number
@@ -1715,6 +1868,7 @@ type Ev =
   | { kind: 'arrival'; source: number }
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
+  | { kind: 'leave'; step: number; item: WorkItem; token: number }
   | { kind: 'shift'; crew: number }
   | { kind: 'shrinkage'; crew: number }
   | { kind: 'slot'; crew: number }
@@ -1731,7 +1885,8 @@ type Ev =
  * contact is a visit, but it does not follow that step's routes).
  * A spawn adds its expected children to their start steps; the parent carries on too.
  * Failure-demand contacts are not included: they depend on how long work stays open.
- * Intake limits are not included either: these are the rates as if every step took all its work.
+ * Intake limits and work sent away (`SendAway`) are not included either: these are the rates as if
+ * every step took all its work.
  */
 export function trafficRates(model: NetworkModel, meanInterarrival: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {}
@@ -1860,6 +2015,11 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         cfg: s.intakeLimit, period: -Infinity, used: 0, held: newQueue(),
         offered: 0, taken: 0, overLimit: 0, heldCount: 0, diverted: 0, heldTimeSum: 0, heldTimeCount: 0,
       },
+      away: typeIds.some((t) => stepBehaviour(s, t).sendAway) ? { whenClosed: 0, afterWait: 0, waitSum: 0, waitCount: 0, cost: 0 } : undefined,
+      openHours: typeIds.map((t) => {
+        const hours = stepBehaviour(s, t).sendAway?.openHours
+        return hours && compileRoster(hours.map((w) => ({ ...w, headcount: 1 })), weekOffsetAtStart)
+      }),
       calendar: s.intakeLimit && new IntakeCalendar(s.intakeLimit, crew.roster, weekOffsetAtStart),
       busy: 0,
       firstPass: newQueue(),
@@ -1910,7 +2070,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const types: TypeState[] = typeIds.map(() => ({
     arrived: 0, placed: 0, spawned: 0, created: 0, turnedInto: 0, exited: noExits(), childrenExited: noExits(),
     waitingExternally: 0, waitingForChildren: 0, held: 0, timeInNetworkSum: 0, timeFromStartSum: 0, endedAfterWarmup: 0, spent: [],
-    steps: steps.map(() => ({ arrived: 0, completed: 0, startingQueue: 0, waitSum: 0, waitCount: 0, started: 0, handle: 0 })),
+    steps: steps.map(() => ({ arrived: 0, completed: 0, startingQueue: 0, waitSum: 0, waitCount: 0, started: 0, handle: 0, sentWhenClosed: 0, leftAfterWait: 0 })),
   }))
 
   let now = 0
@@ -1951,7 +2111,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   /** Where time in hand at each step goes. */
   const workBucket = steps.map((s) => (s.cfg.unlimited ? bucketOf(s.cfg.doneBy) : TOUCH))
   const waitBucket = new Map<Route | ChildSpec, number>()
-  for (const s of steps) for (const b of s.behaviour) for (const r of b.routes) {
+  for (const s of steps) for (const b of s.behaviour) for (const r of [...b.routes, ...(b.sendAway?.routes ?? [])]) {
     for (const x of [r, ...(r.spawn?.children ?? [])]) if (x.wait !== undefined) waitBucket.set(x, bucketOf(x.waitingOn))
   }
   /** Charges the time since the last change. Status contacts and starting inventory are not in the split. */
@@ -1999,6 +2159,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     waitingExternallyAtEnd: [],
     steps: Object.fromEntries(model.steps.map((s) => [s.id, {
       ...(s.intakeLimit?.whenFull === 'hold' ? { heldAtEnd: [] } : {}),
+      ...(typeIds.some((t) => stepBehaviour(s, t).sendAway?.afterWait) ? { leftAfterWait: [] } : {}),
       arrived: [], completed: [], waitingAtEnd: [], inServiceAtEnd: [],
       busyMinutes: [], rosteredMinutes: [], availableMinutes: [], workableMinutes: [], handleMinutes: [], waitMinutes: [], started: [],
     }])),
@@ -2007,7 +2168,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
   const prevChildren = { spawned: 0, exited: 0 }
   const prevSource = model.sources.map(() => 0)
   const prevExit: Record<string, number> = Object.fromEntries(model.exits.map((e) => [e, 0]))
-  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, workable: 0, handle: 0, wait: 0, started: 0 }))
+  const prevStep = model.steps.map(() => ({ arrived: 0, completed: 0, busy: 0, capacity: 0, available: 0, workable: 0, handle: 0, wait: 0, started: 0, leftAfterWait: 0 }))
   const closePeriod = (t: number): void => {
     const tl = timeline as NetworkTimeline
     tl.periodEnd.push(t)
@@ -2044,7 +2205,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       out.waitMinutes.push(s.waitAll - prev.wait)
       out.started.push(s.startedAll - prev.started)
       if (s.limit) out.heldAtEnd?.push(s.limit.held.length)
-      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, workable: s.workableAll, handle: s.handleAll, wait: s.waitAll, started: s.startedAll }
+      if (s.away) out.leftAfterWait?.push(s.away.afterWait - prev.leftAfterWait)
+      prevStep[i] = { arrived: s.arrived, completed: s.completed, busy: s.busyAll, capacity: s.capacityAll, available: s.availableAll, workable: s.workableAll, handle: s.handleAll, wait: s.waitAll, started: s.startedAll, leftAfterWait: s.away?.afterWait ?? 0 }
     })
     // Contacts sit in step queues but are not open work items.
     tl.openAtEnd.push(open - fdOpen)
@@ -2261,6 +2423,51 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (shared) choosing.add(s.crew)
   }
 
+  // Work that is sent away has its own random stream, so a model without it runs exactly as before.
+  const awayRng = createRng((cfg.seed ^ 0x0ff10ad5) >>> 0)
+  /** Items whose longest wait is over. They leave once this moment is over, unless someone started on them. */
+  let leaving: { step: number; item: WorkItem; token: number }[] = []
+
+  /** An item starts at a step or joins its queue, where it may not wait for ever. */
+  const startOrWait = (si: number, item: WorkItem): void => {
+    const token = item.serviceToken
+    startOrQueue(si, item)
+    const longest = steps[si].behaviour[item.type].sendAway?.afterWait
+    if (longest === undefined || item.serviceToken !== token) return
+    const wait = longest(awayRng)
+    if (!(wait >= 0)) throw new Error(`sendAway at "${steps[si].cfg.id}": afterWait must be 0 or more (got ${wait})`)
+    if (wait < Infinity) events.schedule(now + wait, { kind: 'leave', step: si, item, token })
+  }
+
+  const sendAway = (si: number, item: WorkItem): void => {
+    const s = steps[si]
+    const { routes, costPerItem } = s.behaviour[item.type].sendAway as SendAway
+    ;(s.away as AwayState).cost += costPerItem ?? 0
+    item.from = s.cfg.id
+    send(item, pickByShare(routes, awayRng))
+  }
+
+  /** Sends away the items that nobody started on in time. */
+  const leaveQueues = (): void => {
+    const due = leaving
+    leaving = []
+    for (const { step: si, item, token } of due) {
+      if (item.serviceToken !== token) continue
+      item.serviceToken++
+      const s = steps[si]
+      const away = s.away as AwayState
+      ;(item.isRework && s.cfg.queueOrder === 'rework-first' ? s.rework : s.firstPass).remove(item)
+      charge(item, QUEUE)
+      away.afterWait++
+      types[item.type].steps[si].leftAfterWait++
+      if (now >= warmup) {
+        away.waitSum += now - item.enteredStepAt
+        away.waitCount++
+      }
+      sendAway(si, item)
+    }
+  }
+
   /** Free workers take waiting work: now, or at the end of this moment for a team with several steps. */
   const offerWork = (c: Crew): void => {
     if (c.steps.length > 1) choosing.add(c)
@@ -2475,6 +2682,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       leave(item, route.to)
       return
     }
+    if (steps[si].openHours[item.type]?.capacityAt(now) === 0) {
+      ;(steps[si].away as AwayState).whenClosed++
+      types[item.type].steps[si].sentWhenClosed++
+      sendAway(si, item)
+      return
+    }
     const l = steps[si].limit
     if (l !== undefined && !item.seenAt?.has(si)) {
       l.offered++
@@ -2551,7 +2764,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     if (afterWait) s.arrivedAfterWait++
     s.arrived++
     types[item.type].steps[si].arrived++
-    startOrQueue(si, item)
+    startOrWait(si, item)
   }
 
   /** Starts an open item's failure demand: its first candidate contact. */
@@ -2643,17 +2856,20 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
           const s = steps[si]
           s.startingQueue++
           types[type].steps[si].startingQueue++
-          startOrQueue(si, item)
+          startOrWait(si, item)
         }
       }
     }
   }
 
-  while (events.size > 0 || choosing.size > 0) {
-    if (choosing.size > 0 && !(events.size > 0 && (events.peekTime() as number) <= now)) {
-      const ready = [...choosing]
-      choosing.clear()
-      ready.forEach(startWaitingWork)
+  while (events.size > 0 || choosing.size > 0 || leaving.length > 0) {
+    if ((choosing.size > 0 || leaving.length > 0) && !(events.size > 0 && (events.peekTime() as number) <= now)) {
+      // Free workers choose first, so that an item leaves only when nobody could take it.
+      if (choosing.size > 0) {
+        const ready = [...choosing]
+        choosing.clear()
+        ready.forEach(startWaitingWork)
+      } else leaveQueues()
       continue
     }
     if ((events.peekTime() as number) > cfg.duration) break
@@ -2724,6 +2940,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         p.item.serviceToken++
         s.resume.push(p.item)
       }
+    } else if (p.kind === 'leave') {
+      if (p.token === p.item.serviceToken) leaving.push(p)
     } else if (p.kind === 'return') {
       charge(p.item, waitBucket.get(p.route) ?? QUEUE)
       waitingExternally--
@@ -2841,6 +3059,12 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       meanHeldTime: s.limit?.heldTimeCount ? s.limit.heldTimeSum / s.limit.heldTimeCount : NaN,
       diverted: s.limit?.diverted ?? 0,
       divertedCost: (s.limit?.diverted ?? 0) * (s.cfg.intakeLimit?.costPerItem ?? 0),
+      ...(s.away && {
+        sentWhenClosed: s.away.whenClosed,
+        leftAfterWait: s.away.afterWait,
+        meanWaitBeforeLeaving: s.away.waitCount ? s.away.waitSum / s.away.waitCount : NaN,
+        sentAwayCost: s.away.cost,
+      }),
     }
   }
 
@@ -2912,6 +3136,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         meanWait: x.waitCount ? x.waitSum / x.waitCount : NaN,
         started: x.started,
         handleMinutes: x.handle,
+        ...(steps[si].away && { sentWhenClosed: x.sentWhenClosed, leftAfterWait: x.leftAfterWait }),
       }])),
     }]))
   }
