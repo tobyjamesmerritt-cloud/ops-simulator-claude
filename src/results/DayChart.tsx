@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DayRow } from './day-view'
-import { formatCount } from './results-view'
+import { segments, seriesOf, type ChartRange, type DayRow, type DaySeries } from './day-view'
 
 const HEIGHT = 170
 const TOP = 12
@@ -19,8 +18,8 @@ function ticksTo(max: number): number[] {
   return Array.from({ length: Math.ceil(Math.max(max, 4) / step) + 1 }, (_, i) => i * step)
 }
 
-/** Open work at the end of each day: the median as a line, P10–P90 as a band, days off in grey. */
-export default function DayChart({ rows }: { rows: DayRow[] }) {
+/** One series by day: the median as a line, P10–P90 as a band, days off in grey. */
+export default function DayChart({ rows, series = { kind: 'open' } }: { rows: DayRow[]; series?: DaySeries }) {
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [hover, setHover] = useState<number | null>(null)
@@ -33,26 +32,34 @@ export default function DayChart({ rows }: { rows: DayRow[] }) {
     return () => watch.disconnect()
   }, [])
 
-  const ticks = ticksTo(Math.max(...rows.map((r) => r.openRange.p90)))
+  const { range, cell, format, percent } = seriesOf(series)
+  const ranges = rows.map(range)
+  // % busy is always shown from 0% to 100%, so two steps can be compared by eye.
+  const ticks = percent ? [0, 0.25, 0.5, 0.75, 1] : ticksTo(Math.max(0, ...ranges.map((r) => r.p90).filter(Number.isFinite)))
   const top = ticks[ticks.length - 1]
   const slot = Math.max(0, width - LEFT - RIGHT) / rows.length
   const x = (i: number): number => LEFT + (i + 0.5) * slot
   const y = (v: number): number => TOP + (HEIGHT - TOP - BOTTOM) * (1 - v / top)
-  const line = (value: (r: DayRow) => number): string[] => rows.map((r, i) => `${x(i)},${y(value(r))}`)
+  const parts = segments(ranges.map((r) => r.p50))
+  const line = (days: number[], value: (r: ChartRange) => number): string[] => days.map((i) => `${x(i)},${y(value(ranges[i]))}`)
   const labelEvery = Math.max(1, Math.ceil(LABEL_WIDTH / Math.max(slot, 1)))
-  const last = rows.length - 1
+  const shown = parts.flat()
+  // The dot and label sit on the last day with a figure.
+  const last = shown.length > 0 ? shown[shown.length - 1] : null
+  const dot = hover !== null && Number.isFinite(ranges[hover].p50) ? hover : last
   const at = hover === null ? null : rows[hover]
+  const name = series.kind === 'open' ? 'Open work at the end of each day' : `% busy at ${series.label} each day`
 
   return (
     <div ref={box} className="relative" style={{ height: HEIGHT }}>
       {width > 0 && (
         <svg
-          width={width} height={HEIGHT} role="img" aria-label="Open work at the end of each day. The table below has the same numbers."
+          width={width} height={HEIGHT} role="img" aria-label={`${name}. The table below has the same numbers.`}
           onPointerLeave={() => setHover(null)}
           onPointerMove={(e) => {
             if (slot === 0) return
             const i = Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left - LEFT) / slot)
-            setHover(Math.min(last, Math.max(0, i)))
+            setHover(Math.min(rows.length - 1, Math.max(0, i)))
           }}
         >
           {rows.map((r, i) => r.dayOff && (
@@ -61,17 +68,21 @@ export default function DayChart({ rows }: { rows: DayRow[] }) {
           {ticks.map((t) => (
             <g key={t}>
               <line x1={LEFT} x2={width - RIGHT} y1={y(t)} y2={y(t)} className="stroke-gray-700" />
-              <text x={LEFT - 8} y={y(t)} dy="0.32em" textAnchor="end" className="fill-gray-400 text-[11px]">{formatCount(t)}</text>
+              <text x={LEFT - 8} y={y(t)} dy="0.32em" textAnchor="end" className="fill-gray-400 text-[11px]">{format(t)}</text>
             </g>
           ))}
           {rows.map((r, i) => i % labelEvery === 0 && (
             <text key={r.day} x={x(i)} y={HEIGHT - 6} textAnchor="middle" className="fill-gray-400 text-[11px]">{r.date || `Day ${r.day}`}</text>
           ))}
-          <polygon points={[...line((r) => r.openRange.p90), ...line((r) => r.openRange.p10).reverse()].join(' ')} fill="rgb(var(--series-1))" opacity={0.18} />
+          {parts.map((days) => (
+            <polygon key={`band ${days[0]}`} points={[...line(days, (r) => r.p90), ...line(days, (r) => r.p10).reverse()].join(' ')} fill="rgb(var(--series-1))" opacity={0.18} />
+          ))}
           {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={TOP} y2={HEIGHT - BOTTOM} className="stroke-gray-500" />}
-          <polyline points={line((r) => r.openRange.p50).join(' ')} fill="none" stroke="rgb(var(--series-1))" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-          <circle cx={x(hover ?? last)} cy={y(rows[hover ?? last].openRange.p50)} r={4} fill="rgb(var(--series-1))" strokeWidth={2} className="stroke-gray-800" />
-          <text x={x(last) + 10} y={y(rows[last].openRange.p50)} dy="0.32em" className="fill-ink text-xs font-semibold">{rows[last].open.mid}</text>
+          {parts.map((days) => (
+            <polyline key={`line ${days[0]}`} points={line(days, (r) => r.p50).join(' ')} fill="none" stroke="rgb(var(--series-1))" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          ))}
+          {dot !== null && <circle cx={x(dot)} cy={y(ranges[dot].p50)} r={4} fill="rgb(var(--series-1))" strokeWidth={2} className="stroke-gray-800" />}
+          {last !== null && <text x={x(last) + 10} y={y(ranges[last].p50)} dy="0.32em" className="fill-ink text-xs font-semibold">{cell(rows[last]).mid}</text>}
         </svg>
       )}
       {at && hover !== null && (
@@ -81,6 +92,9 @@ export default function DayChart({ rows }: { rows: DayRow[] }) {
         >
           <div className="font-semibold">Day {at.day}{at.date && `, ${at.date}`}</div>
           {at.dayOff && <div className="text-gray-400">Nobody at work</div>}
+          {series.kind === 'busy' && (
+            <div>Busy at {series.label}: {cell(at).mid}{cell(at).spread && ` (${cell(at).spread})`}</div>
+          )}
           <div>Open at end: {at.open.mid}{at.open.spread && ` (${at.open.spread})`}</div>
           <div>Arrived: {at.arrived.mid}</div>
           <div>Finished: {at.finished.mid}</div>

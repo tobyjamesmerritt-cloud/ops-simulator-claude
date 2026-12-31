@@ -301,6 +301,13 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
   overload: StepOverloadSummary
   /** Backlog at the end of each day, as a range across runs. */
   backlogByDay: Range[]
+  /**
+   * Share of the day's workable time spent working at the step (SIM-86): `busyMinutes /
+   * workableMinutes` of the day, as a range across runs. Time spent finishing items after the
+   * shift counts on both sides, so it is never above 1. NaN in a run where nobody could work
+   * at the step that day (a day off), and a day off in every run has n = 0.
+   */
+  busyByDay: Range[]
   /** Items held before the step at the end of each day. Only for a step whose limit holds work. */
   heldByDay?: Range[]
   /** Those held at the end of the run, by the source or step they came from. */
@@ -460,6 +467,11 @@ function heldSummary(runs: ReplicationRun[], id: string): Pick<StepSummary, 'hel
   }
 }
 
+/** One run: busy over workable minutes each day (replications record one period a day). */
+function busyByDay(st: StepTimeline): number[] {
+  return st.busyMinutes.map((busy, i) => (st.workableMinutes[i] > 0 ? busy / st.workableMinutes[i] : NaN))
+}
+
 const overloadRanges = (all: TeamOverload[]): TeamOverloadSummary => ({
   runsFallingBehind: all.filter((o) => o.fallingBehind).length,
   neededPerDay: rangeOf(all.map((o) => o.neededPerDay)),
@@ -539,6 +551,7 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
         minutesToClear: rangeOf(ov.map((o) => o.minutesToClear)),
       },
       backlogByDay: rangesByIndex(ov.map((o) => o.backlogByDay)),
+      busyByDay: rangesByIndex(runs.map(({ result }) => busyByDay((result.timeline as NetworkTimeline).steps[s.id]))),
       ...(s.intakeLimit?.whenFull === 'hold' ? heldSummary(runs, s.id) : {}),
     }
   }

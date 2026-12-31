@@ -82,6 +82,7 @@ export const TIPS = {
   meanWait: 'Average time items waited at this step before someone started them, counting nights and days off. Items still waiting are not counted.',
   newItemWait: 'How long an item arriving at the end of the run would wait here: the backlog, divided by how fast the step works. Rework that comes back, or waiting for the next shift to start, makes it longer.',
   backlogAtEnd: 'Items waiting at this step when the run stopped.',
+  busyByDay: 'Of the time people at this step could work that day, the share they spent working. A step whose team also does other steps counts only the time left for this one. A dash means nobody could work there that day.',
   openAtEnd: 'Items not finished when the day ended: waiting at a step, held before a full step, or being worked on.',
   heldTime: 'Average time held items waited to be let in. Items still held are not counted, so when the pile grows the real wait is longer.',
   overloaded: 'Yes when, in at least half of the runs, more work arrives than the step can do or its backlog passes the limit set on it. Daily numbers are averages over every day, days off included. Fixing an earlier step can send more work to later ones.',

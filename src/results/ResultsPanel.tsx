@@ -4,7 +4,7 @@ import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
 import DayChart from './DayChart'
-import type { DaysView } from './day-view'
+import type { DaySeries, DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import ResultsSwitch from './ResultsSwitch'
 import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
@@ -22,16 +22,26 @@ function Cell({ c }: { c: RangeCell }) {
 
 /** How each day went: a sentence, the chart, and the numbers behind it. */
 function Days({ days }: { days: DaysView }) {
+  // 'open', or the id of the step whose % busy is shown.
+  const [shown, setShown] = useState('open')
+  const index = days.steps.findIndex((s) => s.id === shown)
+  const series: DaySeries = index < 0 ? { kind: 'open' } : { kind: 'busy', index, label: days.steps[index].label }
   return (
     <div className="space-y-2">
       <p className="text-ink">{days.story}</p>
       {days.rows.length > 1 && (
         <div>
           <div className="flex flex-wrap items-baseline gap-x-4 text-xs text-gray-400">
-            <span className="font-semibold text-ink">Open work at the end of each day</span>
+            <label className="font-semibold text-ink">
+              <span className="sr-only">Chart: </span>
+              <select className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-xs" value={series.kind === 'open' ? 'open' : shown} onChange={(e) => setShown(e.target.value)}>
+                <option value="open">Open work at the end of each day</option>
+                {days.steps.map((s) => <option key={s.id} value={s.id}>% busy each day: {s.label}</option>)}
+              </select>
+            </label>
             <span>Line: median. Blue band: P10–P90 spread.{days.rows.some((r) => r.dayOff) && ' Grey: nobody at work.'}</span>
           </div>
-          <DayChart rows={days.rows} />
+          <DayChart rows={days.rows} series={series} />
         </div>
       )}
       <div className="overflow-x-auto">
@@ -44,6 +54,9 @@ function Days({ days }: { days: DaysView }) {
               <th className="font-normal pr-4">Open at end <Tip text={TIPS.openAtEnd} /></th>
               {days.held.map((s) => <th key={`held ${s.id}`} className="font-normal pr-4">Held: {s.label} full</th>)}
               {days.steps.map((s) => <th key={s.id} className="font-normal pr-4">Waiting: {s.label}</th>)}
+              {days.steps.map((s, i) => (
+                <th key={`busy ${s.id}`} className="font-normal pr-4">% busy: {s.label}{i === 0 && <> <Tip text={TIPS.busyByDay} /></>}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -58,6 +71,7 @@ function Days({ days }: { days: DaysView }) {
                 <td className="pr-4"><Cell c={r.open} /></td>
                 {r.held.map((c, i) => <td key={`held ${days.held[i].id}`} className="pr-4"><Cell c={c} /></td>)}
                 {r.waiting.map((c, i) => <td key={days.steps[i].id} className="pr-4"><Cell c={c} /></td>)}
+                {r.busy.map((c, i) => <td key={`busy ${days.steps[i].id}`} className="pr-4"><Cell c={c} /></td>)}
               </tr>
             ))}
           </tbody>
