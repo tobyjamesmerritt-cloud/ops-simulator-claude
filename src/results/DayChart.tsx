@@ -78,6 +78,12 @@ export default function DayChart({ rows, series = { kind: 'open' } }: { rows: Da
             <polygon key={`band ${days[0]}`} points={[...line(days, (r) => r.p90), ...line(days, (r) => r.p10).reverse()].join(' ')} fill="rgb(var(--series-1))" opacity={0.18} />
           ))}
           {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={TOP} y2={HEIGHT - BOTTOM} className="stroke-gray-500" />}
+          {parts.filter((days) => days.length === 1).map(([i]) => (
+            <g key={`alone ${i}`}>
+              <line x1={x(i)} x2={x(i)} y1={y(ranges[i].p10)} y2={y(ranges[i].p90)} stroke="rgb(var(--series-1))" strokeWidth={6} opacity={0.18} />
+              <circle cx={x(i)} cy={y(ranges[i].p50)} r={2.5} fill="rgb(var(--series-1))" />
+            </g>
+          ))}
           {parts.map((days) => (
             <polyline key={`line ${days[0]}`} points={line(days, (r) => r.p50).join(' ')} fill="none" stroke="rgb(var(--series-1))" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
           ))}

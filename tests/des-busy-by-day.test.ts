@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest'
 import { constant, exponential } from '../src/simulation/des/distributions'
 import type { NetworkModel, NetworkTimeline } from '../src/simulation/des/network'
-import { runReplication, runReplications } from '../src/simulation/des/run-summary'
+import { runReplication, runReplications, teamWorkableMinutes } from '../src/simulation/des/run-summary'
 import type { ShiftTemplate } from '../src/simulation/des/calendar'
 import { DEFAULT_SHRINKAGE, NO_SHRINKAGE } from '../src/simulation/des/shrinkage'
 
@@ -82,17 +82,35 @@ describe('% busy by day (SIM-86)', () => {
     }
   })
 
-  it('a shared team: each step counts only the time left for it, so busy at a step ≤ busy of the team', () => {
-    const run = runReplication(weekdays, { duration: 14 * DAY, replications: 1 }, 0)
-    const tl = run.result.timeline as NetworkTimeline
-    const { a, b } = tl.steps
-    a.busyMinutes.forEach((_, i) => {
-      // The team's own workable time: a's workable plus the time spent on b (as in teamBalance).
-      const team = a.workableMinutes[i] + b.busyMinutes[i]
-      if (team === 0) return
-      const teamBusy = (a.busyMinutes[i] + b.busyMinutes[i]) / team
-      expect(a.busyMinutes[i] / a.workableMinutes[i]).toBeLessThanOrEqual(teamBusy + EPS)
-      expect(b.busyMinutes[i] / b.workableMinutes[i]).toBeLessThanOrEqual(teamBusy + EPS)
+  it('a shared team: weighted by workable time, each step\'s days give its whole-run % busy, and the steps add up to the team', () => {
+    // Around the clock with no shrinkage, so nobody is ever due off and both count the same minutes.
+    const shared: NetworkModel = {
+      ...weekdays,
+      teams: [{ id: 't', servers: 3, shrinkage: NO_SHRINKAGE }],
+    }
+    const split: NetworkModel = {
+      ...shared,
+      teams: [{ id: 't', servers: 4, shrinkage: NO_SHRINKAGE, split: { steps: ['a'], percent: Array.from({ length: 7 }, () => [50]) } }],
+    }
+    for (const model of [shared, split]) {
+      const run = runReplication(model, { duration: 10 * DAY, replications: 1 }, 0)
+      const tl = run.result.timeline as NetworkTimeline
+      const team = teamWorkableMinutes(tl, model, 'a')
+      expect(teamWorkableMinutes(tl, model, 'b')).toEqual(team)
+      for (const id of ['a', 'b']) {
+        const busy = tl.steps[id].busyMinutes.reduce((t, x) => t + x, 0)
+        const workable = team.reduce((t, x) => t + x, 0)
+        expect(busy / workable).toBeCloseTo(run.result.steps[id].utilisation, 6)
+      }
+      expect(run.result.steps.a.utilisation + run.result.steps.b.utilisation).toBeCloseTo(run.result.teams!.t.utilisation, 9)
+    }
+  })
+
+  it('a shared team: a busy step does not make the other read 100%', () => {
+    const s = runReplications(weekdays, { duration: 14 * DAY, replications: 5 })
+    s.steps.a.busyByDay.forEach((d, i) => {
+      if (d.n === 0) return
+      expect(d.p50 + s.steps.b.busyByDay[i].p50).toBeLessThanOrEqual(1 + EPS)
     })
   })
 
