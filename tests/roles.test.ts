@@ -130,6 +130,25 @@ describe('results of a role', () => {
     expect(calm.roles[0].overload).toEqual({ level: 'no', text: 'No', detail: '' })
     expect(buildResultsView(await run(line()))).toMatchObject({ roles: [] })
   })
+
+  it('says whose time a shared step is a part of, and how busy the role is', async () => {
+    const view = buildResultsView(await run(shared(300)))
+    const own = buildResultsView(await run(line()))
+    if (view.kind !== 'done' || own.kind !== 'done') throw new Error('invalid')
+    expect(view.steps[0].busyOf).toBe(`of Adjuster's time (role is ${view.roles[0].utilisation.mid} busy)`)
+    expect(own.steps[0].busyOf).toBeNull()
+  })
+
+  it('does not blame a role with time left for a step that only passed its backlog limit', async () => {
+    const o = await run(shared(30))
+    const { overload } = o.summary.steps['step-1']
+    overload.runsFallingBehind = 0
+    overload.runsOverloaded = o.summary.replications
+    const view = buildResultsView(o)
+    if (view.kind !== 'done') throw new Error('invalid')
+    expect(view.roles[0].overload.level).toBe('no')
+    expect(view.steps[0].overload).toMatchObject({ level: 'yes', text: 'Yes: its backlog passed the limit' })
+  })
 })
 
 describe('editing roles', () => {

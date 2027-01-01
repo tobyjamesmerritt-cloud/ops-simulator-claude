@@ -34,6 +34,8 @@ export interface StepRow {
   id: string
   label: string
   utilisation: RangeCell
+  /** For a step that shares a role: whose time `utilisation` is a part of, and how busy the whole role is. */
+  busyOf: string | null
   meanWait: RangeCell
   backlogAtEnd: RangeCell
   /** How long an item arriving at the end of the run would wait here. */
@@ -253,7 +255,7 @@ export function overloadCell(summary: NetworkSummary, id: string): OverloadCell 
       : 'Yes: about as much arrives as it can do'
     return { level: 'yes', text, detail }
   }
-  return o.runsOverloaded >= n / 2 ? { level: 'yes', text: 'Yes', detail } : { level: 'sometimes', text: 'At times', detail }
+  return o.runsOverloaded >= n / 2 ? { level: 'yes', text: 'Yes: its backlog passed the limit', detail } : { level: 'sometimes', text: 'At times', detail }
 }
 
 type Done = Extract<RunOutcome, { status: 'done' }>
@@ -319,10 +321,19 @@ export function splitViews(outcome: Done): SplitView[] {
   })
 }
 
-/** For a step that shares its people, what it could do alone says little. The row of the role has the numbers. */
-function sharedOverload(cell: OverloadCell, roles: RoleRow[], roleId: string | undefined): OverloadCell {
+/** The role that a step shares with other steps. Undefined when the step has its people to itself. */
+function sharedRole(roles: RoleRow[], roleId: string | undefined): RoleRow | undefined {
   const role = roles.find((r) => r.id === roleId)
-  if (cell.level !== 'yes' || !role || role.steps.length < 2) return cell
+  return role && role.steps.length > 1 ? role : undefined
+}
+
+/**
+ * For a step that shares its people, what it could do alone says little. The row of the role has
+ * the numbers. A step that only passed its backlog limit keeps that reason: its role may have time left.
+ */
+function sharedOverload(summary: NetworkSummary, id: string, role: RoleRow | undefined): OverloadCell {
+  const cell = overloadCell(summary, id)
+  if (!role || summary.steps[id].overload.runsFallingBehind < summary.replications / 2) return cell
   return { ...cell, text: `Yes: not enough time left in ${role.label}` }
 }
 
@@ -507,15 +518,19 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     { label: 'Rework per item', value: rangeCell(summary.meanReworkPerItem, (v) => oneDp.format(v)) },
   ]
   const roles = roleRows(outcome)
-  const steps: StepRow[] = Object.entries(summary.steps).filter(([id]) => !outcome.outside.includes(id)).map(([id, s]) => ({
-    id,
-    label: label(labels, id),
-    utilisation: rangeCell(s.utilisation, formatPercent),
-    meanWait: rangeCell(s.meanWait, formatDuration),
-    backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
-    newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
-    overload: sharedOverload(overloadCell(summary, id), roles, outcome.roleOfStep[id]),
-  }))
+  const steps: StepRow[] = Object.entries(summary.steps).filter(([id]) => !outcome.outside.includes(id)).map(([id, s]) => {
+    const role = sharedRole(roles, outcome.roleOfStep[id])
+    return {
+      id,
+      label: label(labels, id),
+      utilisation: rangeCell(s.utilisation, formatPercent),
+      busyOf: role ? `of ${role.label}'s time (role is ${role.utilisation.mid} busy)` : null,
+      meanWait: rangeCell(s.meanWait, formatDuration),
+      backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
+      newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
+      overload: sharedOverload(summary, id, role),
+    }
+  })
   const held = Object.keys(outcome.limits).some((id) => Math.round(summary.steps[id].heldAtEnd.p50) > 0)
   const overloaded = steps.some((s) => s.overload.level === 'yes')
   const caution = overloaded || held
