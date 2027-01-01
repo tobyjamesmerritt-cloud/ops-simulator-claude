@@ -547,7 +547,7 @@ function buildAssumptions(outcome: Extract<RunOutcome, { status: 'done' }>): str
     .map((s) => `${label(outcome.labels, s.id)} (${s.hours})`)
   const except = own.length ? `, except ${own.join('; ')}` : ''
   const shaped = Object.entries(outcome.arrivalShapes)
-    .map(([id, shape]) => `New work at “${label(outcome.labels, id)}” ${describeShape(shape)} `)
+    .map(([id, shape]) => `New work at “${label(outcome.labels, id)}” ${describeShape(shape, outcome.arrivalVolumes[id])} `)
   const even = !outcome.hasEvenArrivals ? '' : `${shaped.length ? 'Other new' : 'New'} work arrives at any hour, nights and weekends included. `
   const people = [
     ...(ownPeople.length > 0 ? [`people work ${usual}${except}, less ${outcome.shrinkagePercent}% shrinkage`] : []),

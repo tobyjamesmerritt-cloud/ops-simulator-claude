@@ -13,7 +13,7 @@ import { groupPeople, roleIdOf, roleName, rolesOf, staffedSteps, stepsOfRole, up
 import { boxHolding, mapAllNodes } from '../utils/sub-process'
 import { workTypesOf } from '../utils/work-types'
 
-/** What a lever changes. `time` is a percentage of the time an item takes on the map. */
+/** What a lever changes. `time` is a percentage of the time an item takes on the map, and so is `arrivals` for volumes by week or month. */
 export type LeverTarget =
   | { kind: 'people'; roleId: string; group: number }
   | { kind: 'people'; stepId: string }
@@ -75,7 +75,10 @@ export function leversOf(workflow: Workflow): Lever[] {
     ...steps.map((n): Lever => ({ kind: 'time', id: `time ${n.id}`, stepId: n.id, unit: '% of the time it takes now', value: 100, who: stepName(workflow, n) })),
     ...workflow.nodes.filter((n) => n.type === 'input').map((n): Lever => {
       const p = (n.params ?? {}) as Partial<InputParams>
-      return { kind: 'arrivals', id: `arrivals ${n.id}`, inputId: n.id, unit: `new items ${p.demandUnit === 'hour' ? 'an hour' : 'a day'}`, value: p.demandRate ?? NaN, who: nameOf(n) }
+      const lever = { kind: 'arrivals' as const, id: `arrivals ${n.id}`, inputId: n.id, who: nameOf(n) }
+      // A number for each week or month is scaled as a whole.
+      if (p.volumes) return { ...lever, unit: '% of the work that arrives now', value: 100 }
+      return { ...lever, unit: `new items ${p.demandUnit === 'hour' ? 'an hour' : `a ${p.demandUnit ?? 'day'}`}`, value: p.demandRate ?? NaN }
     }),
   ]
 }
@@ -109,6 +112,11 @@ export function scaleCurve(c: CurveSpec, by: number): CurveSpec {
   }
 }
 
+function arrivalsOf(input: WorkflowNode, value: number): Partial<InputParams> {
+  const { volumes } = (input.params ?? {}) as Partial<InputParams>
+  return volumes ? { volumes: { ...volumes, values: volumes.values.map((v) => (v * value) / 100) } } : { demandRate: value }
+}
+
 function scaleTimes(workflow: Workflow, step: WorkflowNode, by: number): Partial<ProcessorParams> {
   const p = paramsOf(step)
   const own = Object.entries(p.timeByType ?? {}).map(([id, time]): [string, StepTime] => {
@@ -140,7 +148,7 @@ export function applyChanges(workflow: Workflow, changes: readonly LeverChange[]
       nodes: mapAllNodes(w.nodes, (n) => {
         if (n.id !== id) return n
         const p = paramsOf(n)
-        const params = lever.kind === 'arrivals' ? { demandRate: value }
+        const params = lever.kind === 'arrivals' ? arrivalsOf(n, value)
           : lever.kind === 'people' ? { staffCount: value }
           : lever.kind === 'limit' ? { newWorkLimit: { ...p.newWorkLimit, perPerson: value } }
           : scaleTimes(w, n, value / 100)

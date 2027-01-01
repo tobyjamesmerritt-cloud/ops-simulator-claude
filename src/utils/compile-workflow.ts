@@ -4,7 +4,8 @@
  * is what the Run button runs.
  *
  * Mapping:
- * - input     -> source: random (Poisson) arrivals at `demandRate` per hour or per day,
+ * - input     -> source: random (Poisson) arrivals at `demandRate` per hour, day, week or month,
+ *                or at the number for each week or month in `volumes`,
  *                spread evenly or by its `arrivalShape` (hour of day, weekday; SIM-63).
  * - processor -> step: `staffCount` workers, on duty during the step's own working hours
  *                or else the ones in the settings (SIM-112). Handle time is the step's
@@ -39,7 +40,8 @@ import { curveFromSpec, curveMean, validateCurve, type CurveSpec } from '../simu
 import { shrinkageWarnings, trafficRatesByType, validateNetwork, type NetworkModel, type Route, type SourceConfig, type IntakeLimit, type SendAway, type StepConfig, type StepTypeOverride, type TeamConfig, type WhenFull as EngineWhenFull } from '../simulation/des/network'
 import { unreachedIssues } from './reach'
 import { boxHolding, flattenSubProcesses, mapHolding, openMap, wayOutPort } from './sub-process'
-import { averagePerDay, SHAPE_KINDS, shapeIssue } from './arrival-shape'
+import { averagePerDay, SHAPE_KINDS, shapeIssue, volumesOf } from './arrival-shape'
+import { averagePerRunDay, calendarOf, runVolumeByDay, volumesIssue } from './arrival-volumes'
 import { isOutside, newWorkLimitIssues, overflowProblem, sendsOut, sendsOutside, stepLimit } from './new-work-limit'
 import { needsPercent, ownAway, OWN_PARTY, partiesOf, partyName, timeAway, waitsOn } from './parties'
 import { firstStart, goesFirst, groupPeople, peopleIn, roleIssues, roleName, rolesOf } from './roles'
@@ -84,6 +86,8 @@ export interface CompileIssue {
   message: string
   /** The app can put this right: `fixOverflow` on the step or sub-process with this id. */
   fixOverflow?: true
+  /** Only the period of the run is wrong, so choosing another one in the Run box can solve it. */
+  wrongPeriod?: true
 }
 
 /** A step's limit on new work, as set and for the whole step. */
@@ -128,11 +132,6 @@ function num(params: Params | undefined, key: string): number | undefined {
   return typeof v === 'number' ? v : undefined
 }
 
-/** Run length in minutes for the workflow's run settings (`runDuration` periods). */
-export function runLengthMinutes(settings: Workflow['settings']): number {
-  const per = settings.granularity === 'minute' ? 1 : settings.granularity === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY
-  return settings.runDuration * per
-}
 
 const labelOf = (workflow: Workflow, id: string): string => workflow.nodes.find((n) => n.id === id)?.label || id
 
@@ -241,8 +240,18 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       labels[n.id] = name
       const rate = num(p, 'demandRate')
       const unit = p?.demandUnit
-      if (!(rate !== undefined && rate > 0)) err(n.id, `Input "${name}": "Work arriving" must be more than 0.`)
-      if (unit !== 'hour' && unit !== 'day') err(n.id, `"${name}": demand unit must be "hour" or "day"`)
+      const volumes = volumesOf(p)
+      const byDay = volumes && volumesIssue(volumes) === null ? runVolumeByDay(volumes, workflow.settings, (p?.arrivalShape as ArrivalShape | undefined)?.weekly) : undefined
+      const inRun = byDay?.reduce((a, b) => a + b, 0) ?? 0
+      if (volumes) {
+        const issue = volumesIssue(volumes)
+        if (issue) err(n.id, `Input "${name}": ${issue}`)
+        else if (inRun === 0) {
+          errors.push({ id: n.id, wrongPeriod: true, message: `Input "${name}": No work arrives in the period of the run. Run another period, or put a number above 0 in a ${volumes.per} that the run covers.` })
+        }
+      } else if (!(rate !== undefined && rate > 0)) err(n.id, `Input "${name}": "Work arriving" must be more than 0.`)
+      const knownUnit = unit === 'hour' || unit === 'day' || unit === 'week' || unit === 'month'
+      if (!knownUnit) err(n.id, `"${name}": demand unit must be "hour", "day", "week" or "month"`)
       if (p?.demandProfile !== undefined && p.demandProfile !== 'flat') {
         warnings.push({ id: n.id, message: `"${name}": demand profile "${String(p.demandProfile)}" is not used yet; arrivals are flat` })
       }
@@ -263,10 +272,14 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       if (!conn) err(n.id, `Input "${name}" has no line. Drag from its blue dot to the step that receives the work.`)
       const to = conn ? resolveTarget(conn.toNode, conn.id) : null
       if (to && nodes.get(to)?.type === 'endpoint') err(n.id, `Input "${name}" goes straight to an end point, so nobody does the work. Connect it to a step instead.`)
-      if (rate !== undefined && rate > 0 && (unit === 'hour' || unit === 'day') && to && shapeIssues.length === 0 && inputMixIssues.length === 0) {
-        const perMinute = rate / (unit === 'hour' ? MINUTES_PER_HOUR : MINUTES_PER_DAY)
-        const arrivals = shape.hourly || shape.weekly
-          ? { pattern: { perDay: averagePerDay(p), hourly: shape.hourly, weekly: shape.weekly } }
+      const hasVolume = volumes ? inRun > 0 : rate !== undefined && rate > 0
+      if (hasVolume && knownUnit && to && shapeIssues.length === 0 && inputMixIssues.length === 0) {
+        const perDay = averagePerDay(p, calendarOf(workflow.settings))
+        const perMinute = unit === 'hour' ? rate! / MINUTES_PER_HOUR : perDay / MINUTES_PER_DAY
+        const arrivals = byDay
+          ? { pattern: { perDay: inRun / byDay.length, daily: byDay, hourly: shape.hourly } }
+          : shape.hourly || shape.weekly
+          ? { pattern: { perDay, hourly: shape.hourly, weekly: shape.weekly } }
           : { interarrival: exponential(1 / perMinute) }
         sources.push({ id: n.id, ...arrivals, ...mix, routes: [{ to, share: 100 }] })
       }
@@ -607,7 +620,7 @@ function touchWarnings(workflow: Workflow, model: NetworkModel, types: readonly 
   const meanInterarrival: Record<string, number> = {}
   const arrivals = new Map<string, number>()
   for (const source of model.sources) {
-    const perDay = averagePerDay(workflow.nodes.find((n) => n.id === source.id)?.params)
+    const perDay = averagePerRunDay(workflow.nodes.find((n) => n.id === source.id)?.params, workflow.settings)
     meanInterarrival[source.id] = 1 / perDay
     for (const { type, share } of source.mix ?? []) arrivals.set(type, (arrivals.get(type) ?? 0) + (perDay * share) / 100)
   }

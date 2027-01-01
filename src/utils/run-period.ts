@@ -3,8 +3,7 @@
  * dates with no time zone, as in the engine, so a run gives the same answer everywhere.
  */
 import type { Workflow } from '../types'
-import { weekOffsetOfDate } from '../simulation/des/calendar'
-import { MINUTES_PER_DAY, runLengthMinutes } from './compile-workflow'
+import { MINUTES_PER_DAY, weekOffsetOfDate } from '../simulation/des/calendar'
 
 /** Longest run the Run box accepts. It is there to catch typing mistakes. */
 export const MAX_RUN_DAYS = 366
@@ -17,6 +16,12 @@ export const RUN_LENGTH_CHOICES = [
 ] as const
 
 const MS_PER_DAY = 86_400_000
+
+/** Run length in minutes for the workflow's run settings (`runDuration` periods). */
+export function runLengthMinutes(settings: Workflow['settings']): number {
+  const per = settings.granularity === 'minute' ? 1 : settings.granularity === 'hour' ? 60 : MINUTES_PER_DAY
+  return settings.runDuration * per
+}
 
 export function isRealDate(value: unknown): value is string {
   if (typeof value !== 'string') return false

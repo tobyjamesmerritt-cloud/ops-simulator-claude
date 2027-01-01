@@ -11,6 +11,7 @@ import { LOW_SHRINKAGE_WARNING_PERCENT } from '../simulation/des/shrinkage'
 import { shrinkagePercentIssue, shrinkagePercentOf } from '../utils/shrinkage-setting'
 import { describeWorkingHours, hoursADay, workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { describeShape } from '../utils/arrival-shape'
+import { ARRIVAL_UNITS, volumesPer } from '../utils/arrival-volumes'
 import type { ArrivalShape, NewWorkLimit, StepTime } from '../types'
 import { roleDayMinutes, peopleOn, roleOf } from '../utils/roles'
 import { firstStepInside, isOutside, NEW_WORK_LIMIT, paramsOf, sendsOutside, unusedWayOut } from '../utils/new-work-limit'
@@ -118,15 +119,18 @@ export default function Inspector({ mode, onOpenArrivals }: InspectorProps) {
 
           {node.type === 'input' && (
             <>
-              <NumberField label="Work arriving" tip={TIPS.workArriving} value={p.demandRate} min={0} onChange={(v) => setParams('work arriving', { demandRate: v }, 'demandRate')} />
-              <Field label="Per" tip={TIPS.per}>
-                <select className={inputClass} value={String(p.demandUnit ?? '')} onChange={(e) => setParams('per hour or day', { demandUnit: e.target.value })}>
-                  <option value="hour">hour</option>
-                  <option value="day">day</option>
-                </select>
-              </Field>
+              {volumesPer(p) === undefined && (
+                <>
+                  <NumberField label="Work arriving" tip={TIPS.workArriving} value={p.demandRate} min={0} onChange={(v) => setParams('work arriving', { demandRate: v }, 'demandRate')} />
+                  <Field label="Per" tip={TIPS.per}>
+                    <select className={inputClass} value={String(p.demandUnit ?? '')} onChange={(e) => setParams('the unit of arrivals', { demandUnit: e.target.value })}>
+                      {ARRIVAL_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                    </select>
+                  </Field>
+                </>
+              )}
               <p className="text-[11px] text-gray-500">
-                New work varies at random around this average. It {describeShape(p.arrivalShape as ArrivalShape | undefined)}
+                New work varies at random around this average. It {describeShape(p.arrivalShape as ArrivalShape | undefined, volumesPer(p))}
               </p>
               <button type="button" className={exitButtonClass} onClick={() => onOpenArrivals(node.id)}>Set when work arrives</button>
               {hasGroups(whole) && (

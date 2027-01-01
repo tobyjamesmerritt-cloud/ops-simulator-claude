@@ -94,6 +94,17 @@ describe('a run with a change', () => {
     }
   })
 
+  it('scales a number for each month as a whole, from the day of the change on', async () => {
+    const volumes = { per: 'month' as const, values: [1200, 900, ...Array<number>(10).fill(600)] }
+    const monthly = { ...map, nodes: map.nodes.map((n) => (n.id === 'in' ? { ...n, params: { ...n.params, volumes } } : n)) }
+    expect(leversOf(monthly).find((l) => l.kind === 'arrivals')).toMatchObject({ value: 100, unit: '% of the work that arrives now' })
+    const before = await run(undefined, monthly)
+    const after = await run({ fromDay: 8, changes: [{ leverId: 'arrivals in', value: 200 }] }, monthly)
+    const arrived = (o: Done, from: number, to: number) => o.summary.arrivedByDay.slice(from, to).reduce((n, d) => n + d.mean, 0)
+    expect(arrived(after, 0, 7)).toBe(arrived(before, 0, 7))
+    expect(arrived(after, 7, 21) / arrived(before, 7, 21)).toBeCloseTo(2, 0)
+  })
+
   it('raises a limit for each person when people are added', async () => {
     const before = await run()
     const after = await run({ fromDay: 8, changes: [{ leverId: 'role desk 0', value: 30 }] })

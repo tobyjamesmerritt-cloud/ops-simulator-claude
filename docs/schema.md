@@ -64,7 +64,7 @@ our vendor, vendor's supplier and outside organization. The id `"us"` is always 
 
 | Type | Leaves by | Arrives by | Main `params` |
 |---|---|---|---|
-| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"` or `"day"`). Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes`. Optional `groupId`: the group of work types it brings in; missing means the first |
+| `input` | `claims` | | `demandRate`, `demandUnit` (`"hour"`, `"day"`, `"week"` or `"month"`; a month is one twelfth of a year). Optional `volumes`, used instead of `demandRate`: `per` (`"week"` or `"month"`) and `values`, the total for each week (52, the first week of the year first) or month (12, January first), the same every year. A 53rd week is as busy as the week or month before it. Optional `arrivalShape`: `hourly` (24 numbers, midnight first) and `weekly` (7 numbers, Monday first), either or both. They are relative weights, so they never change the average volume. A missing one means evenly. Optional `workTypeMix`: this input's own share of each work type, a percentage by work type id, totalling exactly 100; a type not listed is 0. Missing means the shares in `workTypes`. Optional `groupId`: the group of work types it brings in; missing means the first |
 | `processor` | `igo`, `nigo`, `escalate`, `overflow` | `claims` | `staffCount`, `handleTimeCurve` (minutes) or `meanHandleTime` with `handleTimeDist`, and `igoRate`, `nigoRate`, `escalationRate`, which total exactly 1. Optional `teamId`: the team that does this step; `staffCount` and `workingHours` are then kept but not used. Optional `workingHours`: this step's own hours, as in the settings. Optional `timeByType`: handle time by work type id, either `"touch"` (the type's `touchTime` divided by its `touches`) or a curve in minutes; a type not listed takes the step's handle time. Optional `creates`: work of other groups that finishes here ends, and new work takes its place. It has `groupId` (the group of the new work), `except` (ids of work types that end without creating anything) and `endId` (the end point those leave by; empty means the only one). Optional `newWorkLimit`, `sendOut` and `outside`, see below |
 | `junction` | `merged` | `flowA`, `flowB` | |
 | `endpoint` | | `claims` | |
@@ -111,6 +111,8 @@ every future state that did not change it. SIM-81 defines the kinds of change.
 ## Settings
 `granularity` (`"minute"`, `"hour"` or `"day"`) and `runDuration` give the run length: 30 with `"day"` is
 30 days. `startDate` (`"YYYY-MM-DD"`, optional) is the first day; the Run box asks for it. `shrinkagePercent` applies to every step without a team (10 when missing).
+Optional `calendar` says how weeks and months fit together: `months` is `"calendar"` (when missing), `"5-4-4"`, `"4-5-4"` or `"4-4-5"`,
+and `yearStart` (1 to 12) is the month that the year of whole weeks starts in, on the Monday nearest to the 1st.
 `workingHours` (`days`, `start`, `end`, as in a team's shift) is when every step works, unless the step has a team or hours of its own
 (8 hours from 09:00, Monday to Friday, when missing). For around the clock, use all seven days, `"00:00"` and `"24:00"`. `speed` is not used.
 

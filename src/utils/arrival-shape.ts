@@ -5,9 +5,10 @@
  * The numbers are relative weights, as in the engine (arrival-pattern.ts). Percentages and
  * real counts both work, and no shape ever changes the average volume.
  */
-import type { ArrivalShape, Workflow } from '../types'
+import type { ArrivalShape, ArrivalVolumes, WorkCalendar, Workflow } from '../types'
 import { updateNode } from '../canvas/workflow-edit'
 import { WEEKDAYS } from '../simulation/des/calendar'
+import { DEFAULT_CALENDAR, daysPerYear, WEEKS_PER_YEAR } from './work-calendar'
 import { dayName } from './working-hours'
 
 /**
@@ -44,10 +45,21 @@ export const SHAPES: Record<ShapeKind, { start: readonly number[]; name: string;
 }
 export const SHAPE_KINDS: readonly ShapeKind[] = ['hourly', 'weekly']
 
-/** Average new work a day over a whole week. NaN while the box is empty. */
-export function averagePerDay(params: Record<string, unknown> | undefined): number {
+/** The numbers of an input that has one for each week or month. */
+export const volumesOf = (params: Record<string, unknown> | undefined): ArrivalVolumes | undefined => params?.volumes as ArrivalVolumes | undefined
+
+/** Average new work a day over a whole year. NaN while a box is empty. */
+export function averagePerDay(params: Record<string, unknown> | undefined, calendar: WorkCalendar = DEFAULT_CALENDAR): number {
+  const volumes = volumesOf(params)
+  if (volumes) return volumes.values.reduce((a, b) => a + b, 0) / (volumes.per === 'week' ? WEEKS_PER_YEAR * 7 : daysPerYear(calendar))
   const rate = params?.demandRate
-  return typeof rate === 'number' ? rate * (params?.demandUnit === 'hour' ? 24 : 1) : NaN
+  if (typeof rate !== 'number') return NaN
+  switch (params?.demandUnit) {
+    case 'hour': return rate * 24
+    case 'week': return rate / 7
+    case 'month': return (rate * 12) / daysPerYear(calendar)
+    default: return rate
+  }
 }
 
 /** What stops a shape from running, or null. */
@@ -80,7 +92,8 @@ export function setShape(workflow: Workflow, inputId: string, kind: ShapeKind, w
 }
 
 /** Finishes a sentence, e.g. "follows your curve through the day, the same every day of the week." */
-export function describeShape(shape: ArrivalShape | undefined): string {
+export function describeShape(shape: ArrivalShape | undefined, volumesPer?: ArrivalVolumes['per']): string {
+  const own = volumesPer ? `has its own number for each ${volumesPer}, ` : ''
   const hours = shape?.hourly ? 'follows your curve through the day' : 'is spread evenly over 24 hours'
-  return `${hours}, ${shape?.weekly ? 'and differs by weekday' : 'the same every day of the week'}.`
+  return `${own}${hours}, ${shape?.weekly ? 'and differs by weekday' : 'the same every day of the week'}.`
 }
