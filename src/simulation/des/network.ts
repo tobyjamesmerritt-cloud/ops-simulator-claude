@@ -625,6 +625,11 @@ export interface StepResult {
   /** Of which arrived after an external wait on the route. */
   arrivedAfterWait: number
   completed: number
+  /**
+   * Items that left through an exit and were last worked on here, whole run. Children, contacts
+   * and items that turned into others are not counted. An item no step worked on counts nowhere.
+   */
+  closed: number
   waitingAtEnd: number
   inServiceAtEnd: number
   /** Mean wait in queue (minutes), services started after warm-up. */
@@ -1626,6 +1631,8 @@ interface WorkItem {
   chainFrom?: number
   /** The item that took the place of this one. */
   becameItem?: WorkItem
+  /** Position of the step that last finished normal work on it. */
+  lastWorkedAt?: number
   /** Time the item joined its current step's queue. */
   enteredStepAt: number
   /** Whether the current visit came via a rework route. */
@@ -1867,6 +1874,7 @@ interface StepState {
   overrunArea: number
   numberArea: number
   completedAfterWarmup: number
+  closed: number
   /** Whole-run totals (not cut by warm-up), used for the timeline. */
   busyAll: number
   capacityAll: number
@@ -2063,6 +2071,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       reworkArrived: 0,
       arrivedAfterWait: 0,
       completed: 0,
+      closed: 0,
       waitSum: 0,
       waitCount: 0,
       waitSumRework: 0,
@@ -2667,6 +2676,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       exited[exit]++
       type.exited[exit]++
       item.closed = true
+      if (item.lastWorkedAt !== undefined) steps[item.lastWorkedAt].closed++
       if (item.starting) {
         start.exited++
         if (now >= warmup) {
@@ -2968,6 +2978,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         continue
       }
       p.item.from = s.cfg.id
+      p.item.lastWorkedAt = p.step
       send(p.item, pickByShare(s.behaviour[p.item.type].routes, rng))
     } else if (p.kind === 'cutoff') {
       const s = steps[p.step]
@@ -3070,6 +3081,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       reworkArrived: s.reworkArrived,
       arrivedAfterWait: s.arrivedAfterWait,
       completed: s.completed,
+      closed: s.closed,
       waitingAtEnd: waiting,
       inServiceAtEnd: s.busy,
       meanWait: s.waitCount ? s.waitSum / s.waitCount : 0,
