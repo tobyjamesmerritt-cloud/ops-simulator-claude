@@ -436,7 +436,7 @@ export interface StaffingChange {
 }
 
 export interface StepChange extends StaffingChange {
-  /** Handle time for every type without one of its own. */
+  /** Handle time for every type without one of its own in the model (`StepConfig.byType`). */
   service?: Sampler
   /** Handle time by work type id, in place of what the type had here. */
   serviceByType?: Record<string, Sampler>
@@ -457,7 +457,7 @@ export interface StepChange extends StaffingChange {
  * soon as somebody is at work. The next arrival from a changed source is drawn afresh from that moment.
  */
 export interface ModelChange {
-  /** Minutes from the start of the run, more than 0. */
+  /** Minutes from the start of the run, more than 0. Each change has a moment of its own. */
   at: number
   /** By source id: how work arrives. Give `interarrival` or `pattern`, as for a source. */
   sources?: Record<string, Pick<SourceConfig, 'interarrival' | 'pattern'>>
@@ -1315,6 +1315,7 @@ function checkChanges(model: NetworkModel, issues: ValidationIssue[]): void {
   model.changes?.forEach((c, i) => {
     const path = `changes[${i}]`
     if (!(Number.isFinite(c.at) && c.at > 0)) issues.push({ path: `${path}.at`, message: `must be a number of minutes above 0 (got ${c.at})` })
+    else if (model.changes!.findIndex((x) => x.at === c.at) !== i) issues.push({ path: `${path}.at`, message: 'put everything that changes at one moment in one change' })
     for (const [id, own] of Object.entries(c.sources ?? {})) {
       const p = `${path}.sources.${id}`
       known(model.sources, id, p)
@@ -1765,6 +1766,8 @@ interface LimitState {
   /** The working day or week being counted; see `IntakeCalendar`. */
   period: number
   used: number
+  /** The one counted before it, for new staffing that makes an earlier day a working day. */
+  previous?: { period: number; used: number }
   held: WorkItemQueue
   offered: number
   taken: number
@@ -2847,6 +2850,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const l = s.limit as LimitState
     const period = (s.calendar as IntakeCalendar).periodAt(now)
     if (period <= l.period) return
+    l.previous = { period: l.period, used: l.used }
     l.period = period
     l.used = 0
   }
@@ -3007,8 +3011,8 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
    * stopped at the cut-off. Which items the leavers hold is not modelled, so the
    * longest-held items (oldest start, then lowest id) are taken as theirs.
    */
-  const stopLeavers = (c: Crew): void => {
-    const over = c.busy - c.capacity
+  const stopLeavers = (c: Crew, most = Infinity): void => {
+    const over = Math.min(most, c.busy - c.capacity)
     if (over <= 0) return
     const cutoff = c.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
     const longestHeld = (at: number[]): { step: number; item: WorkItem }[] =>
@@ -3035,6 +3039,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   /** New staffing: events of the old one no longer count, and workers over the new number stop. */
   const changeStaffing = (c: Crew, { servers, shifts }: StaffingChange): void => {
+    const before = c.rostered
     c.cfg = { ...c.cfg, servers, shifts }
     c.version++
     c.roster = shifts && compileRoster(shifts, weekOffsetAtStart)
@@ -3047,10 +3052,17 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       const s = steps[si]
       if (!s.limit) continue
       s.calendar = new IntakeCalendar(s.limit.cfg, c.roster, weekOffsetAtStart)
+      // Work that came after hours may have been counted toward a day that is no longer the next one.
+      const period = s.calendar.periodAt(now)
+      if (period < s.limit.period) {
+        if (s.limit.previous?.period === period) s.limit.used += s.limit.previous.used
+        s.limit.period = period
+      }
       // The period that `now` counts toward may not have opened yet. If it has, this changes nothing.
       openWhenWorking(si)
     }
-    stopLeavers(c)
+    // Someone who is only drawn onto a break or absent finishes the item in hand, as always.
+    stopLeavers(c, Math.max(0, before - c.rostered))
   }
 
   const applyChange = (change: ModelChange): void => {

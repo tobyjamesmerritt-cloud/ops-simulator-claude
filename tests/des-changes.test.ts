@@ -1,6 +1,6 @@
 /** Changes partway through a run (SIM-146): new staffing, handle times, arrivals and limits from a given minute. */
 import { describe, expect, it } from 'vitest'
-import { WEEKDAYS } from '../src/simulation/des/calendar'
+import { MON_TO_FRI, WEEKDAYS } from '../src/simulation/des/calendar'
 import { constant, exponential } from '../src/simulation/des/distributions'
 import { runNetwork, validateNetwork, type ModelChange, type NetworkModel, type NetworkResult } from '../src/simulation/des/network'
 import { mmc } from '../src/simulation/des/queueing-theory'
@@ -66,6 +66,13 @@ describe('changes partway through a run', () => {
     expect(balance(r)).toBe(0)
   })
 
+  it('stops nobody when people are added, also when the new draw puts more of them on a break', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const model = { ...single({ servers: 20, service: constant(120) }, 7, [{ at: 730, steps: { work: { servers: 21 } } }]), defaultShrinkage: undefined }
+      expect(runNetwork(model, { duration: DAY, seed }).steps.work.cutOffs).toBe(0)
+    }
+  })
+
   it('matches queueing theory after people, handle time and volume change', () => {
     const theory = mmc(3, 2, 0.8)
     const model = single({ servers: 1, service: exponential(1) }, 2, [
@@ -105,6 +112,16 @@ describe('changes partway through a run', () => {
       }
     })
 
+    it('takes its number on a day that only now is a working day', () => {
+      const weekdays = office(50).map((x) => ({ ...x, days: [...MON_TO_FRI] }))
+      // From Saturday on, everyone works every day.
+      const arrived = held({ at: 5 * DAY, steps: { work: { shifts: office(50) } } }, weekdays, 9).timeline!.steps.work.arrived
+      expect(arrived).toEqual(Array(9).fill(10))
+      // Work after hours on Monday was counted toward Tuesday; longer hours that evening bring it back.
+      const longer = office(50).map((x) => ({ ...x, end: '20:00' }))
+      expect(held({ at: 17 * 60, steps: { work: { shifts: longer } } }).timeline!.steps.work.arrived).toEqual(Array(4).fill(10))
+    })
+
     it('lets everything in when the limit is lifted', () => {
       const r = held({ at: 2 * DAY, steps: { work: { intakeCount: Infinity } } })
       expect(r.steps.work.heldAtEnd).toBe(0)
@@ -132,6 +149,7 @@ describe('changes partway through a run', () => {
 
   it('refuses a change that the model has no place for', () => {
     const wrong = (change: ModelChange): string[] => validateNetwork(single({ servers: 1 }, 2, [change])).map((i) => i.path)
+    expect(validateNetwork(single({ servers: 1 }, 2, [{ at: 5 }, { at: 5 }])).map((i) => i.path)).toEqual(['changes[1].at'])
     expect(wrong({ at: 0 })).toEqual(['changes[0].at'])
     expect(wrong({ at: 5, steps: { nowhere: { servers: 2 } } })).toEqual(['changes[0].steps.nowhere'])
     expect(wrong({ at: 5, teams: { crew: { servers: 2 } } })).toEqual(['changes[0].teams.crew'])
