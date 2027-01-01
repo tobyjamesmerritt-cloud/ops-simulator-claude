@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { toFlowElements } from '../src/canvas/flow-elements'
-import { fixOverflow, setNewWorkLimit } from '../src/canvas/overflow'
+import { fixOverflow, sendExtraOutside, setNewWorkLimit } from '../src/canvas/overflow'
 import { addNode, connect, emptyWorkflow, joinExits, splitStep, stepSplits, updateNode } from '../src/canvas/workflow-edit'
 import { parseProject, serializeProject } from '../src/project/project-file'
 import { emptyProject, withCurrentWorkflow } from '../src/project/project'
@@ -215,6 +215,34 @@ describe('limit on new work: the results', () => {
     expect(view.caution).toMatch(/do not include time held/)
     expect(view.days.held).toEqual([{ id: 'step-2', label: 'Review' }])
     expect(view.days.rows[27].held[0]).toEqual(view.limits[0].extra[2].value)
+  })
+
+  it('hold: warns when the pile keeps growing, and says what to change', async () => {
+    const view = await results(withChoice('hold'))
+    expect(view.holding).toHaveLength(1)
+    expect(view.holding[0]).toMatchObject({ stepId: 'step-2', title: 'Review is full, and work is piling up in front of it.' })
+    expect(view.holding[0].facts).toMatch(/^Its limit is 10 new items a day \(2 for each person\)\. It let in 200 of [\d,]+, and [\d,]+ were still held at the end\.$/)
+    expect(view.holding[0].advice).toMatch(/about [89] a day for each person\. The people on Review are \d+% busy/)
+    expect(view.steps[1].overload).toMatchObject({ level: 'yes', text: 'Yes: its limit on new work is too low for what arrives' })
+  })
+
+  it('hold: says when the people have no time for a higher limit', async () => {
+    const slow = updateNode(withChoice('hold'), 'step-2', { params: { meanHandleTime: 150 } })
+    expect((await results(slow)).holding[0].advice).toMatch(/would not have time for that.*Add people, or send the extra work outside\.$/)
+  })
+
+  it('hold: does not warn when the limit keeps up, or when extra work goes elsewhere', async () => {
+    const enough = await results(map({ ...NEW_WORK_LIMIT, perPerson: 12 }))
+    expect(enough.holding).toEqual([])
+    expect(enough.steps[1].overload.level).not.toBe('yes')
+    expect((await results(withChoice('shareOut'))).holding).toEqual([])
+  })
+
+  it('sends the extra work outside with one edit, and then the warning is gone', async () => {
+    const fixed = sendExtraOutside(withChoice('hold'), 'step-2')
+    expect(overflowProblem(fixed, 'step-2')).toBeNull()
+    expect((await results(fixed)).holding).toEqual([])
+    expect(sendExtraOutside(fixed, 'gone')).toBe(fixed)
   })
 
   it('send outside: shows how many went and what they cost, and leaves the vendor out of the step table', async () => {
