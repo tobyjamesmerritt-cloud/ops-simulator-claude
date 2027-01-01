@@ -22,6 +22,7 @@ import { WEEKDAYS } from '../simulation/des/calendar'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
+const DAYS_PER_WEEK = 7
 
 export interface RangeCell {
   /** Median (P50), formatted. */
@@ -144,6 +145,16 @@ export interface WorkRow {
   timeFromStart: RangeCell
 }
 
+/** A step whose limit on new work holds back more and more of it (SIM-145). */
+export interface HoldingWarning {
+  stepId: string
+  title: string
+  /** What happened, in numbers. */
+  facts: string
+  /** What to change. */
+  advice: string
+}
+
 export interface OverloadCell {
   /** 'yes': in at least half of the runs. 'sometimes': in fewer. */
   level: 'no' | 'sometimes' | 'yes'
@@ -176,6 +187,8 @@ export type ResultsView =
       totals: TotalsRow[]
       /** What the average times leave out, when a step is overloaded; empty otherwise. */
       caution: string
+      /** Steps whose limit makes the map fall behind, worst first. */
+      holding: HoldingWarning[]
       steps: StepRow[]
       /** One row for each role that does steps. */
       roles: RoleRow[]
@@ -331,8 +344,10 @@ function sharedRole(roles: RoleRow[], roleId: string | undefined): RoleRow | und
  * For a step that shares its people, what it could do alone says little. The row of the role has
  * the numbers. A step that only passed its backlog limit keeps that reason: its role may have time left.
  */
-function sharedOverload(summary: NetworkSummary, id: string, role: RoleRow | undefined): OverloadCell {
+function stepOverload(summary: NetworkSummary, id: string, role: RoleRow | undefined, limit: StepLimit | undefined): OverloadCell {
   const cell = overloadCell(summary, id)
+  // Work held before the step never reaches it, so the step alone looks fine.
+  if (cell.level !== 'yes' && isHoldingBack(summary, id, limit)) return { ...cell, level: 'yes', text: 'Yes: its limit on new work is too low for what arrives' }
   if (!role || summary.steps[id].overload.runsFallingBehind < summary.replications / 2) return cell
   return { ...cell, text: `Yes: not enough time left in ${role.label}` }
 }
@@ -377,6 +392,50 @@ function limitRow(summary: NetworkSummary, labels: Record<string, string>, id: s
     taken: rangeCell(s.newTaken, formatCount),
     extra,
   }
+}
+
+/**
+ * A limit makes the map fall behind when the work held before the step is more than it lets in
+ * next, and has grown since the same weekday a week earlier. Work held overnight, or a pile
+ * that is going down, is the limit doing its job.
+ */
+export function isHoldingBack(summary: NetworkSummary, id: string, limit: StepLimit | undefined): boolean {
+  const byDay = summary.steps[id].heldByDay
+  if (limit?.whenFull !== 'hold' || !byDay) return false
+  const last = byDay.length - 1
+  const weekEarlier = last >= DAYS_PER_WEEK ? byDay[last - DAYS_PER_WEEK].p50 : 0
+  return byDay[last].p50 > limit.count && byDay[last].p50 > weekEarlier
+}
+
+function holdingWarnings(outcome: Done): HoldingWarning[] {
+  const { summary, labels, limits } = outcome
+  return Object.entries(limits)
+    .filter(([id, limit]) => isHoldingBack(summary, id, limit))
+    .sort(([a], [b]) => summary.steps[b].heldAtEnd.p50 - summary.steps[a].heldAtEnd.p50)
+    .map(([id, limit]) => {
+      const s = summary.steps[id]
+      const name = label(labels, id)
+      const role = outcome.roles.find((r) => r.id === outcome.roleOfStep[id])
+      const busy = (role ? summary.teams![role.id] : s).utilisation.p50
+      // How many times as much new work came as the limit let in.
+      const times = s.newOffered.p50 / s.newTaken.p50
+      const who = role ? roleName(role) : `The people on ${name}`
+      const are = role ? 'is' : 'are'
+      // The work at this step alone. Steps after it need time for the extra items too, so "may".
+      const fits = busy + s.utilisation.p50 * (times - 1) <= 1
+      return {
+        stepId: id,
+        title: `${name} is full, and work is piling up in front of it.`,
+        facts: `Its limit is ${formatCount(limit.count)} new items a ${limit.per} (${+limit.perPerson.toFixed(2)} for each person). ` +
+          `It let in ${formatCount(s.newTaken.p50)} of ${formatCount(s.newOffered.p50)}, and ${formatCount(s.heldAtEnd.p50)} were still held at the end.`,
+        advice: Number.isFinite(times)
+          ? `To let everything in, the limit would have to be about ${formatCount(Math.ceil(limit.perPerson * times))} a ${limit.per} for each person. ` +
+            (fits
+              ? `${who} ${are} ${formatPercent(busy)} busy, so there may be time for that. Raise the limit, or send the extra work outside.`
+              : `${who} ${are} ${formatPercent(busy)} busy and would not have time for that, so raising the limit is not enough. Add people, or send the extra work outside.`)
+          : 'Raise the limit, or send the extra work outside.',
+      }
+    })
 }
 
 type SendOuts = Done['sendOut']
@@ -528,7 +587,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
       meanWait: rangeCell(s.meanWait, formatDuration),
       backlogAtEnd: rangeCell(s.waitingAtEnd, formatCount),
       newItemWait: newItemWaitCell(s.overload.minutesToClear, summary.replications),
-      overload: sharedOverload(summary, id, role),
+      overload: stepOverload(summary, id, role, outcome.limits[id]),
     }
   })
   const held = Object.keys(outcome.limits).some((id) => Math.round(summary.steps[id].heldAtEnd.p50) > 0)
@@ -547,6 +606,7 @@ export function buildResultsView(outcome: RunOutcome): ResultsView {
     assumptions: buildAssumptions(outcome),
     totals,
     caution,
+    holding: holdingWarnings(outcome),
     steps,
     roles,
     splits: splitViews(outcome),

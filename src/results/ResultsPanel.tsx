@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { sendExtraOutside } from '../canvas/overflow'
 import { useFixOverflow } from '../canvas/use-fix-overflow'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
@@ -9,7 +10,7 @@ import { useResultsChoice } from './results-choice'
 import { useResultsSize } from './results-size'
 import ResultsDivider from './ResultsDivider'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
+import { buildResultsView, type HoldingWarning, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
 
@@ -274,9 +275,25 @@ function Work({ rows }: { rows: WorkRow[] }) {
   )
 }
 
+/** A limit that holds back more and more work: what happened, what to change, and a button that does it (SIM-145). */
+function Holding({ warning, onSendOutside }: { warning: HoldingWarning; onSendOutside: () => void }) {
+  return (
+    <div role="alert" className="rounded border border-red-400 px-3 py-2 space-y-1">
+      <p className="font-semibold text-red-400">{warning.title}</p>
+      <p className="text-ink">{warning.facts}</p>
+      <p className="text-ink">{warning.advice}</p>
+      <button type="button" onClick={onSendOutside} className="rounded bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-700">
+        Send the extra work outside
+      </button>
+      <span className="ml-2 text-xs text-gray-400">Changes the map. Undo takes it back.</span>
+    </div>
+  )
+}
+
 /** Run progress, cancel, and the results of the last run as ranges (P50 with P10–P90). */
 export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
   const fixOverflow = useFixOverflow()
+  const sendOutside = useFixOverflow(sendExtraOutside)
   const phase = useRunStore((s) => s.phase)
   const done = useRunStore((s) => s.done)
   const total = useRunStore((s) => s.total)
@@ -349,6 +366,7 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
             </div>
             <ResultsSwitch choice={choice} choose={choose} />
           </div>
+          {view.holding.map((w) => <Holding key={w.stepId} warning={w} onSendOutside={() => { sendOutside(w.stepId); onFixed() }} />)}
           <p className="text-xs text-gray-400">{view.assumptions}</p>
           {choice === 'days' && <Days days={view.days} />}
           {choice === 'end' && <>

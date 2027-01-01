@@ -174,6 +174,14 @@ export function putWayOutToUse(workflow: Workflow, stepId: string): Workflow {
   const map = openMap(workflow, boxHolding(workflow, stepId))
   const step = map.nodes.find((n) => n.id === stepId)
   if (sendsOutside(step)) return fixOverflowAnywhere(workflow, stepId)
+  return sendExtraOutside(workflow, stepId)
+}
+
+/** Has a step send the work over its limit outside, whatever it did with it before, with the lines and the vendor for it. */
+export function sendExtraOutside(workflow: Workflow, stepId: string): Workflow {
+  const map = openMap(workflow, boxHolding(workflow, stepId))
+  const step = map.nodes.find((n) => n.id === stepId)
+  if (!step) return workflow
   const limit = paramsOf(step).newWorkLimit ?? NEW_WORK_LIMIT
   return fixOverflowAnywhere(withOpenMap(workflow, setNewWorkLimit(map, stepId, { ...limit, whenFull: 'sendOutside' })), stepId)
 }
