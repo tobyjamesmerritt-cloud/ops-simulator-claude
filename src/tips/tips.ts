@@ -13,8 +13,11 @@ export const TIPS = {
   swimlanes: 'Swimlanes divide the map from top to bottom, for example by channel or by who does the work. Pull a line down from this bar, or click the bar. Click a name to change it. Drag a line back here to remove it. Swimlanes never change the results.',
 
   name: 'What this box is called on the map and in the results.',
-  workArriving: 'The average number of new items per hour or per day. The run varies it at random around this average.',
-  per: 'Whether the number is for one hour or one day. An hourly number is the average over all 24 hours, so 10 an hour is 240 a day.',
+  workArriving: 'The average number of new items per hour, day, week or month. The run varies it at random around this average.',
+  per: 'What the number is for. An hourly number is the average over all 24 hours, so 10 an hour is 240 a day. For a week or a month you can also enter a number for each one.',
+  byPeriod: 'Off, every week or month is as busy as the next. On, type your forecast or your actual numbers for each one. If you change between week and month, the numbers are converted and the total for the year stays the same.',
+  monthsAre: 'Calendar months have 28 to 31 days. In a 5-4-4 calendar every month is made of whole weeks: each quarter has 13 weeks, split into months of 5, 4 and 4. Pick the one your numbers come from.',
+  yearStart: 'The month your 52-week year starts in. It starts on the Monday nearest to the 1st, so week 1 can begin a few days before the month does. Some years have a 53rd week.',
   arrivalsByHour: 'Off, work arrives at the same rate day and night. On, set how busy each hour is. An hour with 0 gets no new work.',
   arrivalsByWeekday: 'Off, every day gets the same amount. On, set how busy each weekday is. The total for the week stays the same.',
 
@@ -67,7 +70,7 @@ export const TIPS = {
   closedWithoutPayment: 'Work that ends early, such as a claim that turns out not to be covered. It is the same share of every work type in the group.',
   closedAtStep: 'Work closed without payment is treated like the rest until it gets here. This step closes it, in the time set below.',
 
-  startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday. Seasons are not included yet.',
+  startDate: 'The first day of the run. It decides which weekday each day is, which matters for working hours and for work that differs by weekday. It also decides which weeks and months the run covers.',
 
   typical: 'Half of the items take this long or less.',
   slow: '1 item in 10 takes this long or longer. It must be longer than the typical time.',

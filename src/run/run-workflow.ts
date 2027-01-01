@@ -14,10 +14,12 @@
  */
 import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
+import { volumesPer } from '../utils/arrival-volumes'
 import { workTypeName, workTypesOf } from '../utils/work-types'
 import { groupResults, type GroupResult } from './group-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
-import { compileWorkflow, runLengthMinutes, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
+import { runLengthMinutes } from '../utils/run-period'
+import { compileWorkflow, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
 import {
   DEFAULT_REPLICATIONS,
   runReplication,
@@ -84,8 +86,10 @@ export type RunOutcome =
       groups: GroupResult[]
       /** Inputs whose arrivals follow a shape, by input id (SIM-63). The rest arrive evenly. */
       arrivalShapes: Record<string, ArrivalShape>
+      /** Inputs with a number of their own for each week or month, by input id. They are in `arrivalShapes` too. */
+      arrivalVolumes: Record<string, 'week' | 'month'>
       /** Whether any input arrives evenly, day and night. */
-      hasEvenArrivals: boolean
+    hasEvenArrivals: boolean
       /** The period the run covered. No start date in projects that never chose one. */
       period: { startDate?: string; minutes: number }
     }
@@ -171,11 +175,12 @@ export async function runWorkflow(
   const inputs = workflow.nodes.filter((n) => n.type === 'input')
   const shapes = inputs.flatMap((n) => {
     const shape = n.params?.arrivalShape as ArrivalShape | undefined
-    return shape?.hourly || shape?.weekly ? [[n.id, shape] as const] : []
+    return shape?.hourly || shape?.weekly || volumesPer(n.params) ? [[n.id, shape ?? {}] as const] : []
   })
   return {
     status: 'done',
     arrivalShapes: Object.fromEntries(shapes),
+      arrivalVolumes: Object.fromEntries(inputs.flatMap((n) => { const per = volumesPer(n.params); return per ? [[n.id, per] as const] : [] })),
     hasEvenArrivals: shapes.length < inputs.length,
     summary: summariseReplications(compiled.model, cfg, results.flat()),
     warnings: compiled.warnings,
