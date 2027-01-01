@@ -4,24 +4,19 @@ import { useFixOverflow } from '../canvas/use-fix-overflow'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
+import Cell from './Cell'
 import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
 import { useResultsSize } from './results-size'
+import PeopleTab from './PeopleTab'
 import ResultsDivider from './ResultsDivider'
 import ResultsSwitch from './ResultsSwitch'
-import { buildResultsView, type HoldingWarning, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
+import ResultsTabs, { TAB_PANEL_ID, tabId } from './ResultsTabs'
+import { useResultsTab } from './results-tab'
+import { buildResultsView, type HoldingWarning, type LimitRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
 
 const OVERLOAD_COLOUR = { no: 'text-gray-500', sometimes: 'text-yellow-300', yes: 'text-red-400' } as const
-
-function Cell({ c }: { c: RangeCell }) {
-  return (
-    <span>
-      <span className="text-ink font-mono">{c.mid}</span>
-      {c.spread && <span className="text-gray-500 font-mono text-[11px] ml-1">({c.spread})</span>}
-    </span>
-  )
-}
 
 /** How each day went: a sentence, the chart, and the numbers behind it. */
 function Days({ days }: { days: DaysView }) {
@@ -67,40 +62,6 @@ function Days({ days }: { days: DaysView }) {
         </table>
       </div>
     </div>
-  )
-}
-
-/** Each role over all its steps: its people count once (SIM-53). */
-function Roles({ rows }: { rows: RoleRow[] }) {
-  return (
-    <table className="text-xs w-full">
-      <thead className="text-gray-400 text-left">
-        <tr>
-          <th className="font-normal pr-4">Role</th>
-          <th className="font-normal pr-4">Busy <Tip text={TIPS.busy} /></th>
-          <th className="font-normal pr-4">Work that comes in, a day</th>
-          <th className="font-normal pr-4">Time it has, a day <Tip text={TIPS.roleTime} /></th>
-          <th className="font-normal">Short of time <Tip text={TIPS.roleShort} /></th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.id} className="border-t border-gray-700 align-top">
-            <td className="pr-4 py-1 text-ink">
-              {r.label}: {r.people}
-              <div className="text-[11px] text-gray-400">{r.steps.join(' · ')}</div>
-            </td>
-            <td className="pr-4 py-1"><Cell c={r.utilisation} /></td>
-            <td className="pr-4 py-1"><Cell c={r.needed} /></td>
-            <td className="pr-4 py-1"><Cell c={r.available} /></td>
-            <td className={`py-1 ${OVERLOAD_COLOUR[r.overload.level]}`}>
-              {r.overload.text}
-              {r.overload.detail && <span className="text-gray-500 text-[11px] ml-1">({r.overload.detail})</span>}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
   )
 }
 
@@ -302,6 +263,8 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
   const cancel = useRunStore((s) => s.cancel)
   const choice = useResultsChoice((s) => s.choice)
   const choose = useResultsChoice((s) => s.choose)
+  const tab = useResultsTab((s) => s.tab)
+  const openTab = useResultsTab((s) => s.open)
   const share = useResultsSize((s) => s.share)
   const view = useMemo(() => (outcome ? buildResultsView(outcome) : null), [outcome])
 
@@ -359,6 +322,14 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
 
       {view?.kind === 'done' && (
         <div className="space-y-3">
+          <ResultsTabs tab={tab} open={openTab} />
+          <div role="tabpanel" id={TAB_PANEL_ID} aria-labelledby={tabId(tab)} className="space-y-3">
+          {tab === 'people' && outcome?.status === 'done' && <>
+            <p className="font-semibold text-ink">{view.period}</p>
+            <PeopleTab outcome={outcome} />
+            {view.splits.map((s) => <Split key={s.id} split={s} />)}
+          </>}
+          {tab === 'overall' && <>
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="font-semibold text-ink">{view.period}</p>
@@ -381,8 +352,6 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
           {view.caution && <p className="text-xs text-yellow-300">{view.caution}</p>}
           {view.work.length > 0 && <Work rows={view.work} />}
           {view.time && <TimeSplit time={view.time} together={view.work.length > 0} />}
-          {view.roles.length > 0 && <Roles rows={view.roles} />}
-          {view.splits.map((s) => <Split key={s.id} split={s} />)}
           <table className="text-xs w-full">
             <thead className="text-gray-400 text-left">
               <tr>
@@ -416,6 +385,8 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
           {view.limits.length > 0 && <Limits rows={view.limits} />}
           {view.sentOut.length > 0 && <SentOut rows={view.sentOut} />}
           </>}
+          </>}
+          </div>
           <p className="text-gray-500 text-[11px]">
             Median of {view.replications} runs, with the P10–P90 spread in brackets.
           </p>

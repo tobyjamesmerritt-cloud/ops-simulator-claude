@@ -46,6 +46,8 @@ function expectConserved(r: NetworkResult): void {
   expect(total((t) => t.created!)).toBe(total((t) => t.turnedInto!))
   expect(total((t) => sum(t.exited))).toBe(sum(r.exited))
   expect(total((t) => t.workInProgressAtEnd)).toBe(r.workInProgressAtEnd)
+  // SIM-147: each item that left is counted at the one step that worked on it last.
+  expect(Object.values(r.steps).reduce((n, s) => n + s.closed, 0)).toBe(sum(r.exited))
 }
 
 describe('turning into a new item: the books balance', () => {
