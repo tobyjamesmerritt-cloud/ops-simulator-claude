@@ -627,7 +627,8 @@ export interface StepResult {
   completed: number
   /**
    * Items that left through an exit and were last worked on here, whole run. Children, contacts
-   * and items that turned into others are not counted. An item no step worked on counts nowhere.
+   * and items that turned into others are not counted. An item that took the place of another and
+   * then left without more work counts where the first was finished. One no step worked on counts nowhere.
    */
   closed: number
   waitingAtEnd: number
@@ -1631,7 +1632,7 @@ interface WorkItem {
   chainFrom?: number
   /** The item that took the place of this one. */
   becameItem?: WorkItem
-  /** Position of the step that last finished normal work on it. */
+  /** Position of the step that last finished normal work on it, or on the item it took the place of. */
   lastWorkedAt?: number
   /** Time the item joined its current step's queue. */
   enteredStepAt: number
@@ -2550,7 +2551,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     types[type].created++
     const next: WorkItem = {
       id: nextId++, type, createdAt: now, chainFrom: item.chainFrom ?? item.createdAt, enteredStepAt: now, isRework: false, reworkCount: item.reworkCount,
-      serviceToken: 0, serviceEnd: 0, serviceStart: 0, lastUpdate: now, from: item.from,
+      serviceToken: 0, serviceEnd: 0, serviceStart: 0, lastUpdate: now, from: item.from, lastWorkedAt: item.lastWorkedAt,
       ...(item.starting && { starting: true }),
       // A child's time becomes its parent's, so it carries on from the child it replaces.
       ...(item.parent ? { parent: item.parent, parentJoin: item.parentJoin, spent: item.spent, chargedTo: item.chargedTo } : { contacts: item.contacts }),

@@ -96,6 +96,29 @@ describe('people results', () => {
     expect(second.limited).toEqual([])
   })
 
+  it('say when work went outside, because the people needed leave it out', async () => {
+    let w = updateNode(line(240, 1), 'step-1', { params: { sendOut: { afterHours: true, longestWait: 60, costPerItem: 5 } } })
+    const vendor = addNode(w, 'processor', { x: 300, y: 300 })
+    w = updateNode(vendor.workflow, vendor.id, { params: { outside: true } })
+    for (const [from, port, to] of [['step-1', 'overflow', vendor.id], [vendor.id, 'igo', 'end-1']] as const) {
+      const r = connect(w, from, port, to, 'claims')
+      if (!r.ok) throw new Error(r.reason)
+      w = r.workflow
+    }
+    const [row] = buildPeopleView(await run(w), 85).rows
+    expect(row.limited).toHaveLength(1)
+    expect(row.limited[0]).toMatch(/^Step 1 sent work outside: [\d,]+ after hours and [\d,]+ after waiting too long\./)
+  })
+
+  it('let the busier side of a split decide how many people are needed', async () => {
+    const w = withRole(10, 60)
+    const even = await run(w)
+    const split = await run({ ...w, teams: [{ ...w.teams![0], split: { name: 'Calls', restName: 'Claims', steps: ['step-1'], percent: 80 } }] })
+    // Each step needs half of the work. The side with 20% of the people is 2.5 times as busy as the whole.
+    expect(split.people.crews[0].load.p50 / even.people.crews[0].load.p50).toBeGreaterThan(2.2)
+    expect(split.people.crews[0].load.p50 / even.people.crews[0].load.p50).toBeLessThan(2.8)
+  })
+
   it('have words for no work at all', async () => {
     const o = await run(line(20))
     const none = { ...o.people.crews[0], load: { ...o.people.crews[0].load, p50: 0 } }

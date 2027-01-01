@@ -31,7 +31,8 @@ export interface CrewResult extends WorkDone {
   working: Range
   free: Range
   away: Range
-  /** Work that reached them, as a part of the time they had for it. Above 1 is more than they can do. */
+  /** Work that reached them, as a part of the time they had for it. Work that left after waiting
+   * too long is not in it. With a split, this is the busier side. Above 1 is more than they can do. */
   load: Range
   /** Finished, as a part of what reached them. */
   finishedShare: Range
@@ -81,7 +82,8 @@ function loadOf(run: ReplicationRun, crew: Crew): number {
   if (sum(crew.steps.map((id) => run.result.steps[id].arrived)) === 0) return 0
   if (crew.isRole) {
     const team = run.teamOverload![crew.id]
-    return part(team.neededPerDay, team.workablePerDay)
+    // The sides of a split can't help each other, so the busier one decides how many people it takes.
+    return Math.max(...(team.sides ?? [team]).map((s) => (s.neededPerDay === 0 ? 0 : part(s.neededPerDay, s.workablePerDay))))
   }
   const step = run.overload[crew.id]
   return part(step.arrivedPerDay, step.canDoPerDay)

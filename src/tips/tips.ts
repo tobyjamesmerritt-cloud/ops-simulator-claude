@@ -79,7 +79,7 @@ export const TIPS = {
   paidTime: 'Working: on an item. Free: at work with nothing to do. Away: holidays, sickness, breaks and meetings (shrinkage). Averages while on duty, so 12 of 120 working means the work would fill 12 people all day.',
   occupancy: 'Share of the time people are available that they spend on work. It is the same number as Busy. For a step of a role, it is the part of the time of the whole role.',
   targetOccupancy: 'How busy you want people to be at most. 85% is only a starting point. Some free time keeps waits short, because work comes in bursts. Changing it needs no new run.',
-  peopleNeeded: 'People it takes to do all the work that reached them at your target occupancy, with the same hours and time away. The hours below it are an average over every day, days off included. It goes by averages, so check it: change the people and run again to see the waits.',
+  peopleNeeded: 'People it takes to do the work they kept (not what went outside) at your target occupancy, with the same hours and time away. The hours below it are an average over every day, days off included. With a split, the busier side decides. It goes by averages, so check it: change the people and run again to see the waits.',
   finishedPerPerson: 'How often a person finishes their part of an item, for each day they are due to work, time away included. An item that comes back counts again.',
   closedPerPerson: 'Items that left the map and were last worked on by these people. People early in the process close few items, which says nothing about how well they work.',
   closeRate: 'Items closed during the run as a part of those that arrived. Work that takes weeks is still open when a short run stops, so a longer run gives a fairer number.',

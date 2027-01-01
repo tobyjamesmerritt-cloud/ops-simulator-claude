@@ -32,7 +32,7 @@ export interface PeopleRow extends DoneCells {
   hours: string
   finishedShare: RangeCell
   overload: OverloadCell
-  /** Limits on new work that keep work away from these people. */
+  /** Limits on new work, and rules that send work outside, that keep work away from these people. */
   limited: string[]
   /** What was done at each step. Empty when there is only one. */
   steps: ({ id: string; label: string } & DoneCells)[]
@@ -68,7 +68,7 @@ const doneCells = (w: WorkDone): DoneCells => ({
 })
 
 function storyOf(crew: CrewResult, overload: OverloadCell, targetPercent: number): string {
-  if (crew.load.n === 0) return 'Work arrived, but nobody was there to do it.'
+  if (crew.load.n === 0) return 'Work arrived that nobody was there to do.'
   if (crew.load.p50 === 0) return 'No work reached them.'
   const needed = peopleFor(crew.load.p50, crew.people, targetPercent)
   // Work stuck at one of their steps has not reached the next, so an overloaded crew needs more than this.
@@ -83,14 +83,22 @@ function storyOf(crew: CrewResult, overload: OverloadCell, targetPercent: number
 }
 
 /** Free people next to work that is held or sent away look idle, but the limit is the reason. */
-function limitedBy({ summary, limits, labels }: Done, crew: CrewResult): string[] {
-  return crew.steps.flatMap(({ id }) => {
+function limitedBy({ summary, limits, sendOut, labels }: Done, crew: CrewResult): string[] {
+  const sent = crew.steps.flatMap(({ id }) => {
+    if (!sendOut[id]) return []
+    const { sentWhenClosed, leftAfterWait } = summary.steps[id]
+    const parts = [[sentWhenClosed?.p50 ?? 0, 'after hours'], [leftAfterWait?.p50 ?? 0, 'after waiting too long']] as const
+    const went = parts.filter(([n]) => Math.round(n) > 0).map(([n, why]) => `${formatCount(n)} ${why}`)
+    return went.length === 0 ? [] : [`${labels[id] || id} sent work outside: ${went.join(' and ')}. The people needed do not include that work.`]
+  })
+  const limited = crew.steps.flatMap(({ id }) => {
     const limit = limits[id]
     const kept = limit?.whenFull === 'hold' ? summary.steps[id].heldAtEnd.p50 : limit?.whenFull === 'sendOutside' ? summary.steps[id].diverted.p50 : 0
     if (Math.round(kept) === 0) return []
     const what = limit.whenFull === 'hold' ? 'were still held at the end' : 'were sent outside'
     return [`The limit on new work at ${labels[id] || id} keeps work from them: ${formatCount(kept)} ${what}. That work is not in these numbers, and fewer people would also lower the limit.`]
   })
+  return [...limited, ...sent]
 }
 
 export function buildPeopleView(outcome: Done, targetPercent: number): PeopleView {
