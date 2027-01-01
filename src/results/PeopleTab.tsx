@@ -80,6 +80,7 @@ export default function PeopleTab({ outcome }: { outcome: Extract<RunOutcome, { 
                   <td className="max-w-80 py-1.5 pr-4">
                     <div className="font-semibold text-ink">{r.name}: {r.people}</div>
                     <div className={r.overload.level === 'yes' ? 'text-red-400' : 'text-ink'}>{r.story}</div>
+                    <div className="text-[11px] text-gray-400">{r.shrinkage.text} <Tip text={TIPS.shrinkageLoss} /></div>
                     {r.overload.level === 'yes' && <div className="text-[11px] text-gray-400">{r.overload.text.replace(/^Yes: /, '')}</div>}
                     {r.limited.map((l) => <div key={l} className="text-yellow-300">{l}</div>)}
                   </td>

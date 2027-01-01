@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Workflow } from '../src/types'
 import { addNode, connect, updateNode } from '../src/canvas/workflow-edit'
-import { buildPeopleView, peopleFor } from '../src/results/people-view'
+import { buildPeopleView, peopleFor, shrinkageLoss } from '../src/results/people-view'
 import { DEFAULT_TARGET_OCCUPANCY, isOccupancy, readTargetOccupancy } from '../src/results/target-occupancy'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import { addRole, setStepRole, updateGroup } from '../src/utils/roles'
@@ -140,5 +140,40 @@ describe('the target occupancy (REQ-065)', () => {
     for (const bad of [null, '', 'x', '0', '140']) expect(saved(bad)).toBe(DEFAULT_TARGET_OCCUPANCY)
     expect(readTargetOccupancy(() => { throw new Error('blocked') })).toBe(DEFAULT_TARGET_OCCUPANCY)
     expect(isOccupancy(NaN)).toBe(false)
+  })
+})
+
+describe('people lost to shrinkage (SIM-121, REQ-053)', () => {
+  it('match a hand calculation: 106 people at 21% leave about 84, and 22 are lost', () => {
+    const loss = shrinkageLoss(106, 21)
+    // 106 × 0.79 = 83.74.
+    expect(loss).toMatchObject({ paid: 106, percent: 21, available: 84, lost: 22 })
+    expect(loss.text).toBe('You pay for 106 people. At 21% shrinkage, about 84 are available for work and 22 are not.')
+  })
+
+  it('add up to the people paid for, and keep a decimal for small teams', () => {
+    for (const [paid, percent] of [[106, 21], [120, 10], [7, 35], [3, 10], [15, 50], [1, 10], [11, 4.5]]) {
+      const { available, lost } = shrinkageLoss(paid, percent)
+      expect(available + lost).toBeCloseTo(paid, 9)
+    }
+    expect(shrinkageLoss(3, 10).text).toBe('You pay for 3 people. At 10% shrinkage, about 2.7 are available for work and 0.3 are not.')
+    expect(shrinkageLoss(11, 4.5).text).toBe('You pay for 11 people. At 4.5% shrinkage, about 10.5 are available for work and 0.5 are not.')
+    expect(shrinkageLoss(40, 10).text).toBe('You pay for 40 people. At 10% shrinkage, about 36 are available for work and 4 are not.')
+    expect(shrinkageLoss(2, 0).text).toBe('You pay for 2 people. With no shrinkage, all of them are available for work.')
+  })
+
+  it('use the role’s own shrinkage for a role, and the project’s for a step’s own people', async () => {
+    const role = withRole(120, 60)
+    const [r] = buildPeopleView(await run({ ...role, teams: [{ ...role.teams![0], shrinkagePercent: 25 }] }), 85).rows
+    expect(r.shrinkage.text).toBe('You pay for 120 people. At 25% shrinkage, about 90 are available for work and 30 are not.')
+    const own = buildPeopleView(await run(line(20)), 85).rows
+    // line() sets the project to 10%, and each step has 2 people.
+    expect(own.map((x) => x.shrinkage.text)).toEqual(Array(2).fill('You pay for 2 people. At 10% shrinkage, about 1.8 are available for work and 0.2 are not.'))
+  })
+
+  it('agree with what the run measured as away, give or take luck', async () => {
+    const o = await run(withRole(120, 60))
+    const [row] = buildPeopleView(o, 85).rows
+    expect(o.people.crews[0].away.mean * 120).toBeCloseTo(row.shrinkage.lost, -1)
   })
 })

@@ -24,6 +24,8 @@ export interface PeopleRow extends DoneCells {
   people: string
   /** What stands out, in one sentence. */
   story: string
+  /** People paid for against people available, at the shrinkage the run assumed (SIM-121). */
+  shrinkage: ShrinkageLoss
   /** Paid time: shares from 0 to 1 for the bar, and the same as a number of people. */
   time: { id: 'working' | 'free' | 'away'; label: string; share: number; people: string }[]
   /** People the work needs at the target. */
@@ -52,6 +54,36 @@ const twoDp = new Intl.NumberFormat('en', { maximumFractionDigits: 2 })
 /** Under 1 a day, one decimal hides most of the number. */
 const rate = (v: number): string => (v < 1 ? twoDp : oneDp).format(v)
 const counted = (n: number): string => `${formatCount(n)} ${n === 1 ? 'person' : 'people'}`
+
+/** People available for work, and lost to shrinkage, from the settings alone (SIM-121, REQ-053). */
+export interface ShrinkageLoss {
+  paid: number
+  percent: number
+  available: number
+  lost: number
+  /** e.g. "You pay for 106 people. At 21% shrinkage, about 84 are available for work and 22 are not." */
+  text: string
+}
+
+/**
+ * What shrinkage costs in people: paid × (1 − shrinkage). A hand calculation, not a measure of
+ * the run, so that it can be checked and quoted as it is (also in the read-out). Whole people
+ * when 10 or more are lost, one decimal below that, and what is lost is what is left, so the two add up.
+ */
+export function shrinkageLoss(paid: number, percent: number): ShrinkageLoss {
+  // Whole people would turn a few lost into "0", so below 10 lost a decimal is kept.
+  const whole = (paid * percent) / 100 >= 10
+  const round = whole ? (v: number) => Math.round(v) : (v: number) => Math.round(v * 10) / 10
+  // Rounded first, so that 0.79 × 106 = 83.74000000000001 still reads 84 and 0.5s are not lost to noise.
+  const available = round(+((paid * (100 - percent)) / 100).toFixed(6))
+  const lost = round(+(paid - available).toFixed(6))
+  const show = whole ? formatCount : oneDp.format
+  const pay = `You pay for ${counted(paid)}.`
+  const text = percent <= 0
+    ? `${pay} With no shrinkage, all of them are available for work.`
+    : `${pay} At ${oneDp.format(percent)}% shrinkage, about ${show(available)} ${available === 1 ? 'is' : 'are'} available for work and ${show(lost)} ${lost === 1 ? 'is' : 'are'} not.`
+  return { paid, percent, available, lost, text }
+}
 
 /** Whole people for this much work, when each is busy for the target share of their time. */
 export function peopleFor(load: number, people: number, targetPercent: number): number {
@@ -105,6 +137,7 @@ export function buildPeopleView(outcome: Done, targetPercent: number): PeopleVie
   const { people, summary, labels } = outcome
   const roles = new Map(roleRows(outcome).map((r) => [r.id, r]))
   const roleRow = (crew: CrewResult): RoleRow | undefined => (crew.isRole ? roles.get(crew.id) : undefined)
+  const teams = new Map(outcome.roles.map((t) => [t.id, t]))
   const overloadOf = (crew: CrewResult): OverloadCell => roleRow(crew)?.overload ?? overloadCell(summary, crew.id)
   const behind = people.crews.filter((c) => overloadOf(c).level === 'yes').map((c) => c.name)
   return {
@@ -124,6 +157,8 @@ export function buildPeopleView(outcome: Done, targetPercent: number): PeopleVie
         name: crew.name,
         people: counted(crew.people),
         story: storyOf(crew, overload, targetPercent),
+        // A role has its own shrinkage; a step's own people have the project's.
+        shrinkage: shrinkageLoss(crew.people, (crew.isRole ? teams.get(crew.id)?.shrinkagePercent : undefined) ?? outcome.shrinkagePercent),
         time: [time('working', 'Working'), time('free', 'Free'), time('away', 'Away')],
         needed: rangeCell(crew.load, (load) => formatCount(peopleFor(load, crew.people, targetPercent))),
         hours: role ? `${role.needed.mid} of work a day, time for ${role.available.mid}` : '',

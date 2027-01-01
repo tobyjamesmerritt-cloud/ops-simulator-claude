@@ -77,6 +77,7 @@ export const TIPS = {
   timeSplit: 'Touch time is when someone works on the item. The rest is waiting, by who it waits on. Only finished items count, so when work piles up the real waits are longer. Work closed without payment counts in the time, but not in the work type columns.',
   timeSplitShare: 'Part of all the waiting. The shares are medians, so they may not add up to exactly 100%.',
   paidTime: 'Working: on an item. Free: at work with nothing to do. Away: holidays, sickness, breaks and meetings (shrinkage). Averages while on duty, so 12 of 120 working means the work would fill 12 people all day.',
+  shrinkageLoss: 'People you pay for, times the share of their time that shrinkage leaves. It comes from your shrinkage setting, not from the run, so you can check it by hand. Away, in the bar, is what the run measured, so it moves a little with luck.',
   occupancy: 'Share of the time people are available that they spend on work. It is the same number as Busy. For a step of a role, it is the part of the time of the whole role.',
   targetOccupancy: 'How busy you want people to be at most. 85% is only a starting point. Some free time keeps waits short, because work comes in bursts. Changing it needs no new run.',
   peopleNeeded: 'People it takes to do the work they kept (not what went outside) at your target occupancy, with the same hours and time away. The hours below it are an average over every day, days off included. With a split, the busier side decides. It goes by averages, so check it: change the people and run again to see the waits.',
