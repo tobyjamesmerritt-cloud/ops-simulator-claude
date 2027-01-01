@@ -14,6 +14,7 @@
  * A step can limit how much new work it takes in a day or week; work over the limit is
  * taken anyway, held before the step, or diverted elsewhere at a cost (`IntakeLimit`).
  * A step can send work away when it is closed, or once it has waited too long (`SendAway`).
+ * Staffing, handle times, arrivals and limits can change partway through a run (`ModelChange`).
  *
  * Time unit: minutes. Pure TypeScript; no UI or browser imports.
  */
@@ -428,7 +429,47 @@ export interface FailureDemand {
   contact: Sampler
 }
 
+/** New staffing for a step with workers of its own, or for a team. Give `servers` or `shifts`, as for a step. */
+export interface StaffingChange {
+  servers?: number
+  shifts?: ShiftTemplate[]
+}
+
+export interface StepChange extends StaffingChange {
+  /** Handle time for every type without one of its own in the model (`StepConfig.byType`). */
+  service?: Sampler
+  /** Handle time by work type id, in place of what the type had here. */
+  serviceByType?: Record<string, Sampler>
+  /**
+   * New `IntakeLimit.count`; `Infinity` lifts the limit. Only for a step that has a limit from the start,
+   * because that is when the step begins to record which items are new to it.
+   */
+  intakeCount?: number
+}
+
+/**
+ * What is different from a moment in the run on. Anything left out stays as it was, and everything
+ * before that moment is exactly as in a run of the same seed without the change.
+ *
+ * It applies after everything else due at that moment. An item in hand keeps its handle time.
+ * Where there are fewer workers, those who leave stop as at the end of a shift. Who is absent or off
+ * work is drawn afresh for workers that change. Held work that the new limit has room for is let in as
+ * soon as somebody is at work. The next arrival from a changed source is drawn afresh from that moment.
+ */
+export interface ModelChange {
+  /** Minutes from the start of the run, more than 0. Each change has a moment of its own. */
+  at: number
+  /** By source id: how work arrives. Give `interarrival` or `pattern`, as for a source. */
+  sources?: Record<string, Pick<SourceConfig, 'interarrival' | 'pattern'>>
+  /** By team id. */
+  teams?: Record<string, StaffingChange>
+  /** By step id. */
+  steps?: Record<string, StepChange>
+}
+
 export interface NetworkModel {
+  /** Changes partway through the run. `trafficRates` and the staffing search do not count them. Default: none. */
+  changes?: ModelChange[]
   sources: SourceConfig[]
   steps: StepConfig[]
   /** Workers shared by several steps. Default: every step has its own. */
@@ -936,6 +977,8 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
   if (model.sources.length === 0) issues.push({ path: 'sources', message: 'at least one source is required' })
   if (model.exits.length === 0) issues.push({ path: 'exits', message: 'at least one exit is required' })
 
+  checkChanges(model, issues)
+
   // Team ids are a list of their own too: a team may share its id with a step.
   const teamIds = new Set(model.teams?.map((t) => t.id))
   model.teams?.forEach((t, i) => {
@@ -1258,6 +1301,47 @@ export function validateNetwork(model: NetworkModel): ValidationIssue[] {
     }))
   }
   return issues
+}
+
+function checkChanges(model: NetworkModel, issues: ValidationIssue[]): void {
+  const checkStaff = (own: StaffingChange, p: string): void => {
+    if (own.servers !== undefined || own.shifts !== undefined) checkStaffing(own, p, issues)
+  }
+  const known = <T extends { id: string }>(list: readonly T[], id: string, p: string): T | undefined => {
+    const found = list.find((x) => x.id === id)
+    if (!found) issues.push({ path: p, message: `"${id}" is not in the model` })
+    return found
+  }
+  model.changes?.forEach((c, i) => {
+    const path = `changes[${i}]`
+    if (!(Number.isFinite(c.at) && c.at > 0)) issues.push({ path: `${path}.at`, message: `must be a number of minutes above 0 (got ${c.at})` })
+    else if (model.changes!.findIndex((x) => x.at === c.at) !== i) issues.push({ path: `${path}.at`, message: 'put everything that changes at one moment in one change' })
+    for (const [id, own] of Object.entries(c.sources ?? {})) {
+      const p = `${path}.sources.${id}`
+      known(model.sources, id, p)
+      if ((own.interarrival === undefined) === (own.pattern === undefined)) issues.push({ path: p, message: 'give either interarrival or pattern' })
+      else if (own.pattern) issues.push(...validateArrivalPattern(own.pattern, `${p}.pattern`))
+    }
+    for (const [id, own] of Object.entries(c.teams ?? {})) {
+      const p = `${path}.teams.${id}`
+      if (known(model.teams ?? [], id, p)) checkStaff(own, p)
+    }
+    for (const [id, own] of Object.entries(c.steps ?? {})) {
+      const p = `${path}.steps.${id}`
+      const step = known(model.steps, id, p)
+      if (!step) continue
+      if ((step.team !== undefined || step.unlimited) && (own.servers !== undefined || own.shifts !== undefined)) {
+        issues.push({ path: p, message: 'this step has no workers of its own to change' })
+      } else checkStaff(own, p)
+      for (const t of Object.keys(own.serviceByType ?? {})) {
+        if (!model.workTypes?.includes(t)) issues.push({ path: `${p}.serviceByType`, message: `unknown work type "${t}"` })
+      }
+      const count = own.intakeCount
+      if (count === undefined) continue
+      if (!step.intakeLimit) issues.push({ path: `${p}.intakeCount`, message: 'only a step with a limit from the start can change it' })
+      else if (count !== Infinity && !(Number.isInteger(count) && count >= 1)) issues.push({ path: `${p}.intakeCount`, message: 'must be a whole number, 1 or more, or Infinity' })
+    }
+  })
 }
 
 /** Checks who works: a step's own workers, or a team. */
@@ -1682,6 +1766,8 @@ interface LimitState {
   /** The working day or week being counted; see `IntakeCalendar`. */
   period: number
   used: number
+  /** The one counted before it, for new staffing that makes an earlier day a working day. */
+  previous?: { period: number; used: number }
   held: WorkItemQueue
   offered: number
   taken: number
@@ -1716,7 +1802,7 @@ class IntakeCalendar {
   }
 
   /** `t`, or when nobody is rostered then, the next moment somebody is. */
-  private workingTime(t: number): number {
+  workingTime(t: number): number {
     const { roster } = this
     if (roster === undefined) return t
     let at = t
@@ -1793,6 +1879,8 @@ interface SplitState {
 /** The workers of one step, or of a team that several steps share. */
 interface Crew {
   cfg: StepConfig | TeamConfig
+  /** Goes up when its staffing changes, so that events of the old staffing are ignored. */
+  version: number
   unlimited: boolean
   /** The steps they do, by position. */
   steps: number[]
@@ -1890,14 +1978,15 @@ function newSplit(split: TeamSplit, steps: StepConfig[], team: string, weekOffse
 }
 
 type Ev =
-  | { kind: 'arrival'; source: number }
+  | { kind: 'arrival'; source: number; version: number }
   | { kind: 'departure'; step: number; item: WorkItem; token: number }
   | { kind: 'cutoff'; step: number; item: WorkItem; token: number }
   | { kind: 'leave'; step: number; item: WorkItem; token: number }
-  | { kind: 'shift'; crew: number }
-  | { kind: 'shrinkage'; crew: number }
+  | { kind: 'shift'; crew: number; version: number }
+  | { kind: 'shrinkage'; crew: number; version: number }
   | { kind: 'slot'; crew: number }
-  | { kind: 'intake'; step: number; last?: boolean }
+  | { kind: 'intake'; step: number; version: number; last?: boolean; extra?: boolean }
+  | { kind: 'change'; change: ModelChange; last?: boolean }
   | { kind: 'return'; item: WorkItem; route: Route }
   | { kind: 'contact'; item: WorkItem }
   | { kind: 'period' }
@@ -2001,7 +2090,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const totals = shrinkageTotals(unlimited ? NO_SHRINKAGE : effectiveShrinkage(model, c))
     const rostered = roster ? roster.capacityAt(0) : unlimited ? 0 : (c.servers as number)
     const crew: Crew = {
-      cfg: c, unlimited, steps: [], roster, rostered, present: rostered, offWork: 0,
+      cfg: c, version: 0, unlimited, steps: [], roster, rostered, present: rostered, offWork: 0,
       capacity: unlimited ? Infinity : rostered,
       presence: totals.totalPercent > 0
         ? new PresenceTracker(c, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
@@ -2761,6 +2850,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     const l = s.limit as LimitState
     const period = (s.calendar as IntakeCalendar).periodAt(now)
     if (period <= l.period) return
+    l.previous = { period: l.period, used: l.used }
     l.period = period
     l.used = 0
   }
@@ -2830,40 +2920,52 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
 
   // Time of the next arrival from each source. Sources without a pattern draw exactly
   // as before, so existing models give identical results.
-  const nextArrival: ((t: number) => number)[] = model.sources.map((src) => {
+  const arrivalsOf = (src: Pick<SourceConfig, 'interarrival' | 'pattern'>): ((t: number) => number) => {
     if (src.pattern === undefined) {
       const gap = src.interarrival as Sampler
       return (t) => t + gap(rng)
     }
     const process = compileArrivalPattern(src.pattern, cfg.startDate)
     return (t) => process.next(t, rng)
-  })
-  model.sources.forEach((_src, i) => {
-    const t = nextArrival[i](0)
-    if (t < Infinity) events.schedule(t, { kind: 'arrival', source: i })
-  })
+  }
+  const nextArrival = model.sources.map(arrivalsOf)
+  const sourceVersion = model.sources.map(() => 0)
+  const scheduleArrival = (source: number): void => {
+    const t = nextArrival[source](now)
+    if (t < Infinity) events.schedule(t, { kind: 'arrival', source, version: sourceVersion[source] })
+  }
+  model.sources.forEach((_src, i) => scheduleArrival(i))
+  // First among the events of their moment, so that the second time round they come after the
+  // others but before the opening of a new working day.
+  for (const change of model.changes ?? []) events.schedule(change.at, { kind: 'change', change })
   // Shift changes draw no random numbers, so adding a roster never disturbs the arrival
   // and handle-time streams of an otherwise identical model.
-  crews.forEach((c, i) => {
-    const t = c.roster?.nextChangeAfter(0) ?? Infinity
-    if (t < Infinity) events.schedule(t, { kind: 'shift', crew: i })
-  })
+  const scheduleShift = (c: Crew): void => {
+    const t = c.roster?.nextChangeAfter(now) ?? Infinity
+    if (t < Infinity) events.schedule(t, { kind: 'shift', crew: crews.indexOf(c), version: c.version })
+  }
+  crews.forEach(scheduleShift)
   // Period boundaries draw no random numbers either, so asking for a timeline never
   // changes what happens in the run. Only boundaries before the end are events: the
   // last period is closed after the loop, once every event at the end time has run
   // (a break or shift change exactly at the end would otherwise be missed).
   if (bucket !== undefined && bucket < cfg.duration) events.schedule(bucket, { kind: 'period' })
   // Held work is let in when a new working day or week starts. No random numbers here either.
-  steps.forEach((s, i) => {
-    if (s.limit?.cfg.whenFull === 'hold') events.schedule((s.calendar as IntakeCalendar).nextOpening(0), { kind: 'intake', step: i })
-  })
+  const scheduleOpening = (step: number): void => {
+    const s = steps[step]
+    if (s.limit?.cfg.whenFull === 'hold') events.schedule((s.calendar as IntakeCalendar).nextOpening(now), { kind: 'intake', step, version: s.crew.version })
+  }
+  steps.forEach((_s, i) => scheduleOpening(i))
   // Shrinkage: initial absences and off-work, then a change event at every shift and
   // off-work block boundary.
-  crews.forEach((c, i) => {
-    if (!c.presence) return
+  const scheduleShrinkage = (c: Crew): void => {
+    if (c.presence) events.schedule(c.presence.nextChangeAfter(now), { kind: 'shrinkage', crew: crews.indexOf(c), version: c.version })
+  }
+  for (const c of crews) {
+    if (!c.presence) continue
     refreshCapacity(c, true)
-    events.schedule(c.presence.nextChangeAfter(0), { kind: 'shrinkage', crew: i })
-  })
+    scheduleShrinkage(c)
+  }
   // A run starts at midnight, so the slots of a split change at whole multiples of their length.
   crews.forEach((c, i) => {
     if (c.split) events.schedule(c.split.slotMinutes, { kind: 'slot', crew: i })
@@ -2904,6 +3006,97 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     }
   }
 
+  /**
+   * Workers going off shift: any item that cannot finish within the cut-off is
+   * stopped at the cut-off. Which items the leavers hold is not modelled, so the
+   * longest-held items (oldest start, then lowest id) are taken as theirs.
+   */
+  const stopLeavers = (c: Crew, most = Infinity): void => {
+    const over = Math.min(most, c.busy - c.capacity)
+    if (over <= 0) return
+    const cutoff = c.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
+    const longestHeld = (at: number[]): { step: number; item: WorkItem }[] =>
+      at.flatMap((step) => [...steps[step].inService.values()].map((item) => ({ step, item })))
+        .sort((a, b) => a.item.serviceStart - b.item.serviceStart || a.item.id - b.item.id)
+    // With a split, each side gives up only what it has beyond its own people.
+    const split = c.split
+    const held = (split
+      ? [split.chosen, split.rest].flatMap((side) => longestHeld(side.steps).slice(0, Math.max(0, side.busy - sidePeople(c, split, side))))
+          .sort((a, b) => a.item.serviceStart - b.item.serviceStart || a.item.id - b.item.id)
+      : longestHeld(c.steps)).slice(0, over)
+    for (const { step, item } of held) {
+      if (item.serviceEnd > now + cutoff) {
+        events.schedule(now + cutoff, { kind: 'cutoff', step, item, token: item.serviceToken })
+      }
+    }
+  }
+
+  /** Lets in held work when somebody is next at work, apart from the regular openings if `extra`. */
+  const openWhenWorking = (step: number, extra?: true): void => {
+    const s = steps[step]
+    if (s.limit?.cfg.whenFull === 'hold') events.schedule((s.calendar as IntakeCalendar).workingTime(now), { kind: 'intake', step, version: s.crew.version, extra })
+  }
+
+  /** New staffing: events of the old one no longer count, and workers over the new number stop. */
+  const changeStaffing = (c: Crew, { servers, shifts }: StaffingChange): void => {
+    const before = c.rostered
+    c.cfg = { ...c.cfg, servers, shifts }
+    c.version++
+    c.roster = shifts && compileRoster(shifts, weekOffsetAtStart)
+    const totals = shrinkageTotals(effectiveShrinkage(model, c.cfg))
+    if (c.presence) c.presence = new PresenceTracker(c.cfg, weekOffsetAtStart, totals.absenceProbability, totals.offWorkProbability > 0)
+    refreshCapacity(c, true)
+    scheduleShift(c)
+    scheduleShrinkage(c)
+    for (const si of c.steps) {
+      const s = steps[si]
+      if (!s.limit) continue
+      s.calendar = new IntakeCalendar(s.limit.cfg, c.roster, weekOffsetAtStart)
+      // Work that came after hours may have been counted toward a day that is no longer the next one.
+      const period = s.calendar.periodAt(now)
+      if (period < s.limit.period) {
+        if (s.limit.previous?.period === period) s.limit.used += s.limit.previous.used
+        s.limit.period = period
+      }
+      // The period that `now` counts toward may not have opened yet. If it has, this changes nothing.
+      openWhenWorking(si)
+    }
+    // Someone who is only drawn onto a break or absent finishes the item in hand, as always.
+    stopLeavers(c, Math.max(0, before - c.rostered))
+  }
+
+  const applyChange = (change: ModelChange): void => {
+    for (const [id, arrivals] of Object.entries(change.sources ?? {})) {
+      const i = model.sources.findIndex((src) => src.id === id)
+      nextArrival[i] = arrivalsOf(arrivals)
+      sourceVersion[i]++
+      scheduleArrival(i)
+    }
+    const changesStaff = (x: StaffingChange): boolean => x.servers !== undefined || x.shifts !== undefined
+    for (const [id, staffing] of Object.entries(change.teams ?? {})) {
+      const crew = crewOfTeam.get(id)
+      // A team without steps does nothing in a run.
+      if (crew && changesStaff(staffing)) changeStaffing(crew, staffing)
+    }
+    for (const [id, own] of Object.entries(change.steps ?? {})) {
+      const si = stepIndex.get(id) as number
+      const s = steps[si]
+      if (changesStaff(own)) changeStaffing(s.crew, own)
+      s.behaviour = s.behaviour.map((b, i) => {
+        const type = typeIds[i]
+        const shared = type !== undefined && ownValue(s.cfg.byType, type)?.service !== undefined ? undefined : own.service
+        return { ...b, service: (type === undefined ? undefined : ownValue(own.serviceByType, type)) ?? shared ?? b.service }
+      })
+      if (own.intakeCount !== undefined) {
+        const l = s.limit as LimitState
+        l.cfg = { ...l.cfg, count: own.intakeCount }
+        openWhenWorking(si, true)
+      }
+    }
+    // After every part of the change, so that nobody starts on work under half of it.
+    crews.forEach(offerWork)
+  }
+
   while (events.size > 0 || choosing.size > 0 || leaving.length > 0) {
     if ((choosing.size > 0 || leaving.length > 0) && !(events.size > 0 && (events.peekTime() as number) <= now)) {
       // Free workers choose first, so that an item leaves only when nobody could take it.
@@ -2920,6 +3113,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
     now = ev.time
     const p = ev.payload
     if (p.kind === 'arrival') {
+      if (p.version !== sourceVersion[p.source]) continue
       const src = model.sources[p.source]
       arrived++
       arrivedBySource[p.source]++
@@ -2931,8 +3125,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       }
       if (fd) scheduleCandidate(item)
       send(item, pickByShare(src.routes, rng))
-      const t = nextArrival[p.source](now)
-      if (t < Infinity) events.schedule(t, { kind: 'arrival', source: p.source })
+      scheduleArrival(p.source)
     } else if (p.kind === 'departure') {
       if (p.token !== p.item.serviceToken) continue // stopped at a cut-off earlier
       const s = steps[p.step]
@@ -2998,15 +3191,21 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       scheduleCandidate(p.item)
     } else if (p.kind === 'shrinkage') {
       const c = crews[p.crew]
+      if (p.version !== c.version) continue
       // Workers going on a break or absent finish the item in hand; no cut-off applies.
       refreshCapacity(c, true)
       offerWork(c)
-      events.schedule((c.presence as PresenceTracker).nextChangeAfter(now), { kind: 'shrinkage', crew: p.crew })
+      scheduleShrinkage(c)
     } else if (p.kind === 'slot') {
       const c = crews[p.crew]
       offerWork(c)
       events.schedule(now + (c.split as SplitState).slotMinutes, { kind: 'slot', crew: p.crew })
+    } else if (p.kind === 'change') {
+      // Behind everything else due now, as with held work: a timeline period ending at this moment closes first.
+      if (p.last) applyChange(p.change)
+      else events.schedule(now, { ...p, last: true })
     } else if (p.kind === 'intake') {
+      if (p.version !== steps[p.step].crew.version) continue
       if (!p.last) {
         // Go behind everything else due now, so that a timeline period ending at this moment
         // closes before the held work is let in.
@@ -3014,7 +3213,7 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
         continue
       }
       letIn(p.step)
-      events.schedule((steps[p.step].calendar as IntakeCalendar).nextOpening(now), { kind: 'intake', step: p.step })
+      if (!p.extra) scheduleOpening(p.step)
     } else if (p.kind === 'period') {
       closePeriod(now)
       // Multiply rather than add, so boundaries never drift with rounding.
@@ -3022,33 +3221,13 @@ export function runNetwork(model: NetworkModel, cfg: NetworkRunConfig): NetworkR
       if (next < cfg.duration) events.schedule(next, { kind: 'period' })
     } else {
       const c = crews[p.crew]
-      const roster = c.roster as Roster
+      if (p.version !== c.version) continue
       refreshCapacity(c, false)
-      // Workers going off shift: any item that cannot finish within the cut-off is
-      // stopped at the cut-off. Which items the leavers hold is not modelled, so the
-      // longest-held items (oldest start, then lowest id) are taken as theirs.
-      const over = c.busy - c.capacity
-      if (over > 0) {
-        const cutoff = c.cfg.shiftEndCutoffMinutes ?? DEFAULT_SHIFT_END_CUTOFF_MINUTES
-        const longestHeld = (at: number[]): { step: number; item: WorkItem }[] =>
-          at.flatMap((step) => [...steps[step].inService.values()].map((item) => ({ step, item })))
-            .sort((a, b) => a.item.serviceStart - b.item.serviceStart || a.item.id - b.item.id)
-        // With a split, each side gives up only what it has beyond its own people.
-        const split = c.split
-        const held = (split
-          ? [split.chosen, split.rest].flatMap((side) => longestHeld(side.steps).slice(0, Math.max(0, side.busy - sidePeople(c, split, side))))
-              .sort((a, b) => a.item.serviceStart - b.item.serviceStart || a.item.id - b.item.id)
-          : longestHeld(c.steps)).slice(0, over)
-        for (const { step, item } of held) {
-          if (item.serviceEnd > now + cutoff) {
-            events.schedule(now + cutoff, { kind: 'cutoff', step, item, token: item.serviceToken })
-          }
-        }
-      }
+      stopLeavers(c)
       // Workers coming on shift pick up waiting work. Workers going off shift finish
       // their current item; no new work starts while busy >= capacity.
       offerWork(c)
-      events.schedule(roster.nextChangeAfter(now), { kind: 'shift', crew: p.crew })
+      scheduleShift(c)
     }
   }
   advance(cfg.duration)
