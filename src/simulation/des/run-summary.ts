@@ -301,6 +301,14 @@ export type StepSummary = { [K in keyof StepResult]: Range } & {
   overload: StepOverloadSummary
   /** Backlog at the end of each day, as a range across runs. */
   backlogByDay: Range[]
+  /**
+   * Share of the day's workable time spent working at the step (SIM-86), as a range across
+   * runs. For a step done by a shared team it is the share of the whole team's time, as for
+   * `utilisation`, so the steps of a team add up to the team. Time spent finishing items
+   * after the shift counts on both sides, so it is never above 1. NaN in a run where nobody
+   * could work that day (a day off), and a day off in every run has n = 0.
+   */
+  busyByDay: Range[]
   /** Items held before the step at the end of each day. Only for a step whose limit holds work. */
   heldByDay?: Range[]
   /** Those held at the end of the run, by the source or step they came from. */
@@ -460,6 +468,25 @@ function heldSummary(runs: ReplicationRun[], id: string): Pick<StepSummary, 'hel
   }
 }
 
+/**
+ * Worker-minutes that the people of a step could work in each period. For a shared team a
+ * step's own `workableMinutes` leaves out the time spent on the team's other steps, so add
+ * that back, side by side for a split team.
+ */
+export function teamWorkableMinutes(timeline: NetworkTimeline, model: Staffed, id: string): number[] {
+  const team = model.teams?.find((t) => t.id === model.steps.find((s) => s.id === id)?.team)
+  if (team === undefined) return timeline.steps[id].workableMinutes
+  const sides = sidesOf(model, team).filter((ids) => ids.length > 0)
+  return timeline.periodEnd.map((_, i) => sides.reduce((n, [first, ...rest]) =>
+    n + timeline.steps[first].workableMinutes[i] + rest.reduce((m, x) => m + timeline.steps[x].busyMinutes[i], 0), 0))
+}
+
+/** One run: busy over workable minutes each day (replications record one period a day). */
+function busyByDay(timeline: NetworkTimeline, model: Staffed, id: string): number[] {
+  const workable = teamWorkableMinutes(timeline, model, id)
+  return timeline.steps[id].busyMinutes.map((busy, i) => (workable[i] > 0 ? busy / workable[i] : NaN))
+}
+
 const overloadRanges = (all: TeamOverload[]): TeamOverloadSummary => ({
   runsFallingBehind: all.filter((o) => o.fallingBehind).length,
   neededPerDay: rangeOf(all.map((o) => o.neededPerDay)),
@@ -539,6 +566,7 @@ export function summariseReplications(model: NetworkModel, cfg: ReplicationConfi
         minutesToClear: rangeOf(ov.map((o) => o.minutesToClear)),
       },
       backlogByDay: rangesByIndex(ov.map((o) => o.backlogByDay)),
+      busyByDay: rangesByIndex(runs.map(({ result }) => busyByDay(result.timeline as NetworkTimeline, model, s.id))),
       ...(s.intakeLimit?.whenFull === 'hold' ? heldSummary(runs, s.id) : {}),
     }
   }

@@ -4,6 +4,7 @@ import simple from '../examples/simple.project.json'
 import { updateNode } from '../src/canvas/workflow-edit'
 import { currentWorkflow } from '../src/project/project'
 import { parseProject } from '../src/project/project-file'
+import { segments, seriesOf } from '../src/results/day-view'
 import { buildResultsView } from '../src/results/results-view'
 import { inThreadExecutor, runWorkflow } from '../src/run/run-workflow'
 import type { Workflow } from '../src/types'
@@ -75,5 +76,42 @@ describe('day by day (REQ-037)', () => {
     const part = await run(example({ granularity: 'hour', runDuration: 30, startDate: undefined }))
     expect(part.days.rows.map((r) => [r.partDay, r.date])).toEqual([[false, ''], [true, '']])
     expect(part.days.story).toContain('The last day, day 2, ended with')
+  })
+
+  it('shows % busy at each step each day, with a dash when nobody is at work (SIM-86)', async () => {
+    const { days, summary } = await run(example())
+    const i = days.steps.findIndex((s) => s.label === 'Intake')
+    expect(days.rows.every((r) => r.busy.length === days.steps.length && r.busyRange.length === days.steps.length)).toBe(true)
+    for (const r of days.rows) {
+      if (r.dayOff) expect(r.busy[i]).toEqual({ mid: '–', spread: '' })
+      else {
+        expect(r.busy[i].mid).toMatch(/^\d+%$/)
+        expect(r.busyRange[i].p50).toBe(summary.steps[days.steps[i].id].busyByDay[r.day - 1].p50)
+      }
+    }
+  })
+
+  it('a short-staffed step is at least as busy every working day, and busier overall', async () => {
+    const intake = (d: Awaited<ReturnType<typeof run>>['days']) => {
+      const i = d.steps.findIndex((s) => s.label === 'Intake')
+      return d.rows.filter((r) => !r.dayOff).map((r) => r.busyRange[i].p50)
+    }
+    const normal = intake((await run(example())).days)
+    const short = intake((await run(updateNode(example(), intakeId, { params: { staffCount: 2 } }))).days)
+    short.forEach((b, day) => expect(b).toBeGreaterThanOrEqual(normal[day]))
+    const mean = (xs: number[]) => xs.reduce((t, x) => t + x, 0) / xs.length
+    expect(mean(short)).toBeGreaterThan(mean(normal))
+  })
+
+  it('the chart breaks its line on days with no figure, and can show open work or % busy', async () => {
+    expect(segments([1, 2, NaN, NaN, 3, 4, 5, NaN])).toEqual([[0, 1], [4, 5, 6]])
+    expect(segments([NaN, NaN])).toEqual([])
+    const { days } = await run(example())
+    const open = seriesOf({ kind: 'open' })
+    const busy = seriesOf({ kind: 'busy', index: 0, label: days.steps[0].label })
+    expect([open.percent, busy.percent]).toEqual([false, true])
+    expect(open.range(days.rows[0])).toBe(days.rows[0].openRange)
+    expect(busy.cell(days.rows[0])).toBe(days.rows[0].busy[0])
+    expect(busy.format(0.5)).toBe('50%')
   })
 })

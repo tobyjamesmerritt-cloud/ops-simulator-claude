@@ -8,7 +8,7 @@ import type { NetworkSummary, Range } from '../simulation/des/run-summary'
 import { MINUTES_PER_DAY } from '../utils/compile-workflow'
 import { addDays, formatDate } from '../utils/run-period'
 import { worksOn, type WorkingHours } from '../utils/working-hours'
-import { formatCount, rangeCell, type RangeCell } from './results-view'
+import { formatCount, formatPercent, rangeCell, type RangeCell } from './results-view'
 
 const DAYS_PER_WEEK = 7
 
@@ -28,9 +28,18 @@ export interface DayRow {
   waiting: RangeCell[]
   /** Items held before each full step at the end of the day, in the order of `DaysView.held`. */
   held: RangeCell[]
+  /** Share of each step's workable time spent working that day, in the order of `DaysView.steps` (SIM-86). */
+  busy: RangeCell[]
   /** Figures for the chart: open at the end of the day. */
-  openRange: Pick<Range, 'p10' | 'p50' | 'p90'>
+  openRange: ChartRange
+  /** Figures for the chart: % busy at each step, as shares (0.8 = 80%), in the order of `DaysView.steps`. */
+  busyRange: ChartRange[]
 }
+
+/** P10, P50 and P90 of one day. NaN when no run had a figure that day, such as % busy on a day off. */
+export type ChartRange = Pick<Range, 'p10' | 'p50' | 'p90'>
+
+const chartRange = (r: Range): ChartRange => ({ p10: r.p10, p50: r.p50, p90: r.p90 })
 
 export interface DaysView {
   story: string
@@ -66,10 +75,41 @@ export function buildDaysView(
       open: rangeCell(open, formatCount),
       waiting: steps.map((s) => rangeCell(summary.steps[s.id].backlogByDay[i], formatCount)),
       held: held.map((s) => rangeCell(summary.steps[s.id].heldByDay![i], formatCount)),
-      openRange: { p10: open.p10, p50: open.p50, p90: open.p90 },
+      busy: steps.map((s) => rangeCell(summary.steps[s.id].busyByDay[i], formatPercent)),
+      openRange: chartRange(open),
+      busyRange: steps.map((s) => chartRange(summary.steps[s.id].busyByDay[i])),
     }
   })
   return { story: buildStory(summary, rows, steps), steps, held, rows }
+}
+
+/** What the chart shows: open work at the end of the day, or % busy at one step. */
+export type DaySeries =
+  | { kind: 'open' }
+  | { kind: 'busy'; index: number; label: string }
+
+/** Runs of consecutive days that have a figure. A day with none (NaN) breaks the line. */
+export function segments(values: number[]): number[][] {
+  const out: number[][] = []
+  values.forEach((v, i) => {
+    if (!Number.isFinite(v)) return
+    const last = out[out.length - 1]
+    if (last && last[last.length - 1] === i - 1) last.push(i)
+    else out.push([i])
+  })
+  return out
+}
+
+/** The day's figures for the series. */
+export function seriesOf(series: DaySeries): {
+  range: (r: DayRow) => ChartRange
+  cell: (r: DayRow) => RangeCell
+  format: (v: number) => string
+  percent: boolean
+} {
+  return series.kind === 'open'
+    ? { range: (r) => r.openRange, cell: (r) => r.open, format: formatCount, percent: false }
+    : { range: (r) => r.busyRange[series.index], cell: (r) => r.busy[series.index], format: formatPercent, percent: true }
 }
 
 const items = (open: string): string => `${open} ${open === '1' ? 'item' : 'items'} open`
