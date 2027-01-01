@@ -6,6 +6,8 @@ import { TIPS } from '../tips/tips'
 import DayChart from './DayChart'
 import type { DaysView } from './day-view'
 import { useResultsChoice } from './results-choice'
+import { useResultsSize } from './results-size'
+import ResultsDivider from './ResultsDivider'
 import ResultsSwitch from './ResultsSwitch'
 import { buildResultsView, type LimitRow, type RangeCell, type RoleRow, type SentOutRow, type SplitView, type TimeView, type WorkRow } from './results-view'
 
@@ -283,12 +285,23 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
   const cancel = useRunStore((s) => s.cancel)
   const choice = useResultsChoice((s) => s.choice)
   const choose = useResultsChoice((s) => s.choose)
+  const share = useResultsSize((s) => s.share)
   const view = useMemo(() => (outcome ? buildResultsView(outcome) : null), [outcome])
 
   if (phase === 'idle') return null
 
+  /** Progress and messages are short, so only results can be sized. */
+  const sized = view?.kind === 'done'
+
   return (
-    <section className="shrink-0 max-h-[55%] overflow-y-auto bg-gray-800 border-t border-gray-700 px-4 py-3 text-sm">
+    <>
+    {sized && <ResultsDivider />}
+    <section
+      aria-label="Results"
+      // A chosen size gives way when the window or the split panel leaves too little for the map.
+      className={`overflow-y-auto bg-gray-800 border-t border-gray-700 px-4 py-3 text-sm ${sized && share !== null ? 'min-h-20' : 'shrink-0 max-h-[55%]'}`}
+      style={sized && share !== null ? { height: `${share * 100}%` } : undefined}
+    >
       {phase === 'running' && (
         <div className="flex items-center gap-3">
           <span className="text-gray-300">
@@ -397,5 +410,6 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
         </details>
       )}
     </section>
+    </>
   )
 }
