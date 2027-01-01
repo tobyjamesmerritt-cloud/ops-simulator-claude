@@ -337,7 +337,7 @@ export default function Canvas({ mode, onOpenExample, onOpenArrivals }: CanvasPr
     />
   )
   return (
-    <div className="flex flex-1 min-h-0 flex-col">
+    <div className="flex flex-1 min-h-[120px] flex-col">
     {openBoxId !== null && (
       <nav aria-label="Where you are" className="flex shrink-0 items-center gap-2 border-b border-gray-700 bg-gray-800 px-3 py-1.5 text-sm">
         <button type="button" onClick={() => openBox(null)} className="rounded bg-gray-700 px-2 py-0.5 hover:bg-gray-600">← Main map</button>
