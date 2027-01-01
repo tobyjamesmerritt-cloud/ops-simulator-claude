@@ -22,6 +22,8 @@ export interface RunState {
   outcome: RunOutcome | null
   /** Present when phase is 'failed'. */
   message: string | null
+  /** What the last run was started with, to run it again with a change. */
+  ran: { workflow: Workflow; options: RunOptions } | null
 
   /** Starts a run of `workflow`. Any run already going is cancelled first. */
   start: (workflow: Workflow, options?: StartOptions) => Promise<void>
@@ -38,7 +40,7 @@ export interface StartOptions extends RunOptions {
   parts?: number
 }
 
-const IDLE = { phase: 'idle' as const, done: 0, total: 0, outcome: null, message: null }
+const IDLE = { phase: 'idle' as const, done: 0, total: 0, outcome: null, message: null, ran: null }
 
 export const createRunStore = () => {
   let controller: AbortController | null = null
@@ -52,9 +54,9 @@ export const createRunStore = () => {
       const mine = ++runId
       const ctrl = new AbortController()
       controller = ctrl
-      set({ phase: 'running', done: 0, total: 0, outcome: null, message: null })
-
       const { executor = workerExecutor, parts = defaultParallelism(), ...runOptions } = options
+      set({ ...IDLE, phase: 'running', ran: { workflow, options: runOptions } })
+
       try {
         const outcome = await runWorkflow(workflow, runOptions, executor, parts, {
           signal: ctrl.signal,
@@ -92,3 +94,6 @@ export const createRunStore = () => {
 }
 
 export const useRunStore = createRunStore()
+
+/** The trial run of a change, apart from the run it is compared with (SIM-146). */
+export const useTrialStore = createRunStore()

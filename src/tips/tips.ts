@@ -91,4 +91,8 @@ export const TIPS = {
   openAtEnd: 'Items not finished when the day ended: waiting at a step, held before a full step, or being worked on.',
   heldTime: 'Average time held items waited to be let in. Items still held are not counted, so when the pile grows the real wait is longer.',
   overloaded: 'Yes when, in at least half of the runs, more work arrives than the step can do or its backlog passes the limit set on it. Daily numbers are averages over every day, days off included. Fixing an earlier step can send more work to later ones.',
+
+  fixRun: 'Both runs get the same arrivals and the same luck, so a difference comes from the change. Start on a later day to see how fast the operation recovers.',
+  compareDifference: 'Each run is compared with the same run without the change. The number is the median of those differences, so it can differ a little from the two columns.',
+  leadTimeFinished: 'Lead time counts finished items only. When a change gets old work finished at last, lead time can go up although customers are better off.',
 } as const

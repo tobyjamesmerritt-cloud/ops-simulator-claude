@@ -18,7 +18,8 @@ import { workTypeName, workTypesOf } from '../utils/work-types'
 import { groupResults, type GroupResult } from './group-results'
 import { peopleResults, roleCrew, stepCrew, type PeopleResult } from './people-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
-import { compileWorkflow, runLengthMinutes, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
+import { compileWithChange, type RunChange } from '../fix/levers'
+import { runLengthMinutes, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
 import {
   DEFAULT_REPLICATIONS,
   runReplication,
@@ -33,6 +34,8 @@ export interface RunOptions {
   replications?: number
   /** Replication i uses seed baseSeed + i. Default 1. */
   baseSeed?: number
+  /** What is different from a day of the run on (SIM-146). The map itself stays as it is. */
+  change?: RunChange
 }
 
 /** One chunk of work for a worker. Plain data (structured-cloneable). */
@@ -53,6 +56,37 @@ export type WorkerMessage = { loaded: true } | ChunkResponse
 /** Runs one chunk somewhere (this thread, a worker) and resolves with its runs. */
 export type ChunkExecutor = (request: ChunkRequest, signal?: AbortSignal) => Promise<ReplicationRun[]>
 
+export interface PerRun {
+  openAtEnd: number[]
+  finished: number[]
+  /** Mean minutes from start to finish of finished items; NaN when none finished. */
+  leadTime: number[]
+  /** Of work sent outside. */
+  cost: number[]
+  /** Items held before full steps at the end. */
+  held: number[]
+  /** Share of their time that people work, by role id, or step id for a step with people of its own. */
+  busy: Record<string, number[]>
+}
+
+const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+
+function perRun(runs: ReplicationRun[], model: NonNullable<CompileResult['model']>): PerRun {
+  const ownPeople = model.steps.filter((s) => s.team === undefined && !s.unlimited).map((s) => s.id)
+  const each = (of: (r: ReplicationRun['result']) => number): number[] => [...runs].sort((a, b) => a.index - b.index).map((r) => of(r.result))
+  return {
+    openAtEnd: each((r) => r.workInProgressAtEnd),
+    finished: each((r) => sum(Object.values(r.exited))),
+    leadTime: each((r) => r.meanTimeInNetwork),
+    cost: each((r) => sum(Object.values(r.steps).map((s) => s.divertedCost + (s.sentAwayCost ?? 0)))),
+    held: each((r) => sum(Object.values(r.steps).map((s) => s.heldAtEnd))),
+    busy: Object.fromEntries([
+      ...(model.teams ?? []).map((t) => [t.id, each((r) => r.teams![t.id].utilisation)] as const),
+      ...ownPeople.map((id) => [id, each((r) => r.steps[id].utilisation)] as const),
+    ]),
+  }
+}
+
 export type RunOutcome =
   | { status: 'invalid'; errors: CompileIssue[]; warnings: CompileIssue[] }
   | {
@@ -61,6 +95,8 @@ export type RunOutcome =
       warnings: CompileIssue[]
       /** Display label per source, step and exit id. */
       labels: Record<string, string>
+      /** Figures of each repeat, in the order of the seeds, to compare two runs repeat by repeat. */
+      perRun: PerRun
       /** Number of chunks the replications were split into. */
       chunks: number
       /** Shrinkage percentage the run assumed (SIM-45). */
@@ -125,7 +161,7 @@ export function planChunks(replications: number, parts: number): number[][] {
 /** Runs one chunk in this thread. Used by the worker and by the in-thread executor. */
 export function runChunk(request: ChunkRequest): ChunkResponse {
   try {
-    const compiled = compileWorkflow(request.workflow)
+    const compiled = compileWithChange(request.workflow, request.options.change)
     if (!compiled.model) {
       return { ok: false, message: `workflow has errors: ${compiled.errors.map((e) => e.message).join('; ')}` }
     }
@@ -156,7 +192,7 @@ export async function runWorkflow(
   parts = 1,
   hooks: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
 ): Promise<RunOutcome> {
-  const compiled = compileWorkflow(workflow)
+  const compiled = compileWithChange(workflow, options.change)
   if (!compiled.model) return { status: 'invalid', errors: compiled.errors, warnings: compiled.warnings }
 
   const cfg = replicationConfig(workflow, options, compiled.overloadMultiple)
@@ -189,6 +225,7 @@ export async function runWorkflow(
     hasEvenArrivals: shapes.length < inputs.length,
     summary: summariseReplications(model, cfg, runs),
     warnings: compiled.warnings,
+    perRun: perRun(results.flat(), compiled.model),
     labels: compiled.labels,
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,

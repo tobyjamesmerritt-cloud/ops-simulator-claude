@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { sendExtraOutside } from '../canvas/overflow'
 import { useFixOverflow } from '../canvas/use-fix-overflow'
+import FixTab from '../fix/FixTab'
 import { useRunStore } from '../store/runStore'
 import Tip from '../tips/Tip'
 import { TIPS } from '../tips/tips'
@@ -328,6 +329,10 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
             <p className="font-semibold text-ink">{view.period}</p>
             <PeopleTab outcome={outcome} />
             {view.splits.map((s) => <Split key={s.id} split={s} />)}
+          </>}
+          {tab === 'fix' && <>
+            <p className="font-semibold text-ink">{view.period}</p>
+            <FixTab onFixed={onFixed} />
           </>}
           {tab === 'overall' && <>
           <div className="flex items-start justify-between gap-4">
