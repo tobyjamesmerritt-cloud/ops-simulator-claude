@@ -125,6 +125,41 @@ describe('limit on new work: warning and fix', () => {
     expect(compileWorkflow(fixed).errors).toEqual([])
   })
 
+  it('uses a vendor that no work reaches, also when its work goes somewhere else, and says where (SIM-142)', () => {
+    const outside: NewWorkLimit = { ...NEW_WORK_LIMIT, whenFull: 'sendOutside' }
+    const vendor = (w: Workflow, label: string, x: number): { workflow: Workflow; id: string } => {
+      const added = addNode(w, 'outside', { x, y: 400 })
+      return { workflow: updateNode(added.workflow, added.id, { label }), id: added.id }
+    }
+    // Intake sends its work to Review; "Overflow" was drawn with a line to the end point.
+    const far = vendor(setNewWorkLimit(map(), 'step-1', outside), 'Far away', 2000)
+    const near = vendor(add(far.workflow, far.id, 'igo', 'end-1'), 'Overflow', 200)
+    const w = add(near.workflow, near.id, 'igo', 'end-1')
+    expect(overflowProblem(w, 'step-1')).toMatch(/isn’t connected to “Overflow”\. Its finished work goes to “.+”, not to “Review”/)
+    const fixed = fixOverflow(w, 'step-1')
+    expect(fixed.nodes).toHaveLength(w.nodes.length)
+    expect(fixed.connections).toHaveLength(w.connections.length + 1)
+    expect(fixed.connections).toContainEqual(expect.objectContaining({ fromNode: 'step-1', fromPort: 'overflow', toNode: near.id }))
+    expect(compileWorkflow(fixed).errors).toEqual([])
+    // One whose work goes where the step's own goes, or nowhere yet, is better than a nearer one.
+    const ready = vendor(w, 'Ready', 1500)
+    expect(overflowProblem(ready.workflow, 'step-1')).toMatch(/isn’t connected to “Ready”\.$/)
+    // A wait on the customer is not a vendor, and neither is one that sends the work back.
+    const waits = { ...w, nodes: w.nodes.map((n) => (n.type === 'processor' && n.id.startsWith('outside') ? { ...n, params: { ...n.params, waitingOn: 'customer' } } : n)) } as Workflow
+    expect(fixOverflow(waits, 'step-1').nodes).toHaveLength(w.nodes.length + 1)
+    const back = { ...w, connections: w.connections.map((c) => (c.fromNode.startsWith('outside') ? { ...c, toNode: 'step-1' } : c)) }
+    expect(fixOverflow(back, 'step-1').nodes).toHaveLength(w.nodes.length + 1)
+  })
+
+  it('uses a vendor that no work reaches before one that another step uses (SIM-142)', () => {
+    const outside: NewWorkLimit = { ...NEW_WORK_LIMIT, whenFull: 'sendOutside' }
+    let w = fixOverflow(setNewWorkLimit(map(outside), 'step-1', outside), 'step-1')
+    const spare = addNode(w, 'outside', { x: 900, y: 900 })
+    w = fixOverflow(spare.workflow, 'step-2')
+    expect(w.nodes).toHaveLength(spare.workflow.nodes.length)
+    expect(w.connections).toContainEqual(expect.objectContaining({ fromNode: 'step-2', fromPort: 'overflow', toNode: spare.id }))
+  })
+
   it('adds a second vendor rather than one that would send the work back or past a step', () => {
     const outside: NewWorkLimit = { ...NEW_WORK_LIMIT, whenFull: 'sendOutside' }
     for (const [first, second, target] of [['step-1', 'step-2', 'end-1'], ['step-2', 'step-1', 'step-2']]) {

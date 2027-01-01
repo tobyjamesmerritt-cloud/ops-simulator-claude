@@ -88,16 +88,32 @@ export function vendorTarget(workflow: Workflow, stepId: string): { node: string
 }
 
 /**
- * A vendor already on the map that suits this step: its work goes on to where the step's own
- * goes, or nowhere yet. Any other would skip steps, or send the work back to this one.
+ * The vendor on the map that this step should send work to. First one that no line leads to, because it
+ * was most likely drawn for this (SIM-142): best one whose work goes on to where the step's own goes, or
+ * nowhere yet, then the nearest. Its own line on is the user's choice and stays. Otherwise a vendor in use,
+ * but only when its work goes where the step's own goes: any other would skip steps.
  */
 export function vendorFor(workflow: Workflow, stepId: string): WorkflowNode | undefined {
   const target = vendorTarget(workflow, stepId)
-  return workflow.nodes.find((n) => {
-    if (!isOutside(n) || n.id === target?.node) return false
-    const lines = workflow.connections.filter((c) => c.fromNode === n.id)
-    return lines.every((c) => c.toNode === target?.node)
-  })
+  const { nodes, connections } = workflow
+  const at = nodes.find((n) => n.id === stepId)?.position ?? { x: 0, y: 0 }
+  const distance = (n: WorkflowNode): number => Math.hypot(n.position.x - at.x, n.position.y - at.y)
+  const suits = (n: WorkflowNode): boolean => connections.every((c) => c.fromNode !== n.id || c.toNode === target?.node)
+  // A wait on a customer is not someone to send work to, and a line back to the step would go round for ever.
+  const unused = (n: WorkflowNode): boolean =>
+    paramsOf(n).waitingOn !== 'customer' && !connections.some((c) => c.toNode === n.id || (c.fromNode === n.id && c.toNode === stepId))
+  const vendors = nodes.filter((n) => isOutside(n) && n.id !== target?.node)
+  const free = vendors.filter(unused).sort((a, b) => Number(suits(b)) - Number(suits(a)) || distance(a) - distance(b))
+  return free[0] ?? vendors.find(suits)
+}
+
+/** Where the vendor's own line goes, when that is somewhere else than where the step sends its work. */
+function goesElsewhere(workflow: Workflow, stepId: string, vendor: WorkflowNode): string {
+  const target = vendorTarget(workflow, stepId)
+  const line = workflow.connections.find((c) => c.fromNode === vendor.id && c.toNode !== target?.node)
+  if (!line || !target) return ''
+  const named = (id: string): string => { const n = workflow.nodes.find((x) => x.id === id); return `“${n?.label || id}”` }
+  return ` Its finished work goes to ${named(line.toNode)}, not to ${named(target.node)} like the work of this step. Move that line if that isn’t what you want.`
 }
 
 export interface UnusedWayOut {
@@ -145,6 +161,6 @@ export function overflowProblem(workflow: Workflow, stepId: string): string | nu
     return 'You’ve chosen to send work outside, but the purple dot isn’t connected, and no vendor on the map sends its work where this step does.'
   }
   return vendor
-    ? `You’ve chosen to send work outside, but the purple dot isn’t connected to “${vendor.label || vendor.id}”.`
+    ? `You’ve chosen to send work outside, but the purple dot isn’t connected to “${vendor.label || vendor.id}”.${goesElsewhere(workflow, stepId, vendor)}`
     : 'You’ve chosen to send work outside, but there’s no vendor step to send it to.'
 }
