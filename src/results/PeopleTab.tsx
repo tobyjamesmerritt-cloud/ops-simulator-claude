@@ -28,7 +28,7 @@ function TimeBar({ time }: { time: PeopleRow['time'] }) {
 }
 
 /** The target can be changed here, and the people needed follow at once without a new run. */
-function Target() {
+export function Target() {
   const { percent, setPercent } = useTargetOccupancy()
   const [typed, setTyped] = useState(String(percent))
   const valid = typed.trim() !== '' && isOccupancy(Number(typed))
