@@ -15,7 +15,7 @@ const EFFECT = {
 export default function CompareTable({ rows }: { rows: readonly CompareRow[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full max-w-4xl text-xs">
+      <table className="w-full max-w-4xl whitespace-nowrap text-xs">
         <thead className="text-left text-gray-400">
           <tr>
             <th className="pr-4 font-normal" />

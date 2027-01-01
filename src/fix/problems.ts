@@ -62,3 +62,9 @@ const shortage = (o: Done, roleId: string): number => {
   const { neededPerDay, workablePerDay } = o.summary.teams![roleId].overload
   return neededPerDay.p50 / workablePerDay.p50
 }
+
+/** Roles with far more people than the work needs, the least busy first. */
+export const idleRoles = (outcome: Done): string[] =>
+  outcome.roles.map((r) => r.id)
+    .filter((id) => outcome.summary.teams![id].utilisation.p50 < IDLE_BELOW)
+    .sort((a, b) => outcome.summary.teams![a].utilisation.p50 - outcome.summary.teams![b].utilisation.p50)
