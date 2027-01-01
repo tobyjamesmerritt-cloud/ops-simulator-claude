@@ -16,6 +16,7 @@ import type { Party, Team } from '../project/project'
 import type { ArrivalShape, Workflow } from '../types'
 import { workTypeName, workTypesOf } from '../utils/work-types'
 import { groupResults, type GroupResult } from './group-results'
+import { peopleResults, roleCrew, stepCrew, type PeopleResult } from './people-results'
 import { workingHoursOf, type WorkingHours } from '../utils/working-hours'
 import { compileWorkflow, runLengthMinutes, type CompileIssue, type CompileResult, type StepLimit } from '../utils/compile-workflow'
 import {
@@ -70,6 +71,8 @@ export type RunOutcome =
       roles: Team[]
       /** The role of each step that has one, by step id. */
       roleOfStep: Record<string, string>
+      /** What each role, and each step with its own people, got done (SIM-147). */
+      people: PeopleResult
       /** Limits on new work, by step id (SIM-117). */
       limits: Record<string, StepLimit>
       /** Steps that send work outside after hours or for waiting, by step id (SIM-65). */
@@ -173,24 +176,32 @@ export async function runWorkflow(
     const shape = n.params?.arrivalShape as ArrivalShape | undefined
     return shape?.hourly || shape?.weekly ? [[n.id, shape] as const] : []
   })
+  const runs = results.flat()
+  const { model } = compiled
+  const crews = [
+    ...compiled.roles.map((r) => roleCrew(r, model.steps.filter((s) => s.team === r.id).map((s) => s.id))),
+    ...model.steps.filter((s) => s.team === undefined && !s.unlimited)
+      .map((s) => stepCrew(s.id, compiled.labels[s.id] || s.id, s.servers ?? s.shifts![0].headcount, compiled.workingHours[s.id][0])),
+  ]
   return {
     status: 'done',
     arrivalShapes: Object.fromEntries(shapes),
     hasEvenArrivals: shapes.length < inputs.length,
-    summary: summariseReplications(compiled.model, cfg, results.flat()),
+    summary: summariseReplications(model, cfg, runs),
     warnings: compiled.warnings,
     labels: compiled.labels,
     chunks: chunks.length,
     shrinkagePercent: compiled.shrinkagePercent,
     workingHours: { shared: workingHoursOf(workflow.settings), byStep: compiled.workingHours },
     roles: compiled.roles,
-    roleOfStep: Object.fromEntries(compiled.model.steps.flatMap((s) => (s.team === undefined ? [] : [[s.id, s.team]]))),
+    roleOfStep: Object.fromEntries(model.steps.flatMap((s) => (s.team === undefined ? [] : [[s.id, s.team]]))),
     limits: compiled.limits,
     sendOut: compiled.sendOut,
     outside: compiled.outside,
     parties: compiled.parties,
     workTypeNames: Object.fromEntries(workTypesOf(workflow).map((t) => [t.id, workTypeName(t)])),
-    groups: groupResults(workflow, results.flat().map((r) => r.result)),
+    groups: groupResults(workflow, runs.map((r) => r.result)),
+    people: peopleResults(crews, compiled.outside, runs),
     period: { startDate: workflow.settings.startDate, minutes: cfg.duration },
   }
 }
