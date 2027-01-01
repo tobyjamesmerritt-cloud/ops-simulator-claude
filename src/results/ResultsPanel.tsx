@@ -367,7 +367,10 @@ export default function ResultsPanel({ onFixed }: { onFixed: () => void }) {
               {view.steps.map((s) => (
                 <tr key={s.id} className="border-t border-gray-700">
                   <td className="pr-4 py-1 text-ink">{s.label}</td>
-                  <td className="pr-4"><Cell c={s.utilisation} /></td>
+                  <td className="pr-4">
+                    <Cell c={s.utilisation} />
+                    {s.busyOf && <div className="text-[11px] text-gray-400">{s.busyOf}</div>}
+                  </td>
                   <td className="pr-4"><Cell c={s.meanWait} /></td>
                   <td className="pr-4"><Cell c={s.newItemWait} /></td>
                   <td className="pr-4"><Cell c={s.backlogAtEnd} /></td>
