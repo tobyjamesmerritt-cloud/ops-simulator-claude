@@ -6,7 +6,8 @@
  */
 import { describe, it, expect } from 'vitest'
 import type { Connection, Workflow, WorkflowNode } from '../src/types'
-import { compileWorkflow, runLengthMinutes } from '../src/utils/compile-workflow'
+import { compileWorkflow } from '../src/utils/compile-workflow'
+import { runLengthMinutes } from '../src/utils/run-period'
 import { detectOverload, runReplication, runReplications, summariseReplications, type ReplicationRun } from '../src/simulation/des/run-summary'
 import { runNetwork, type NetworkTimeline } from '../src/simulation/des/network'
 import { inThreadExecutor, planChunks, runChunk, runWorkflow, type ChunkExecutor } from '../src/run/run-workflow'

@@ -14,6 +14,10 @@
  * Combined, totals are exact over whole weeks within a season. A calendar year is 52
  * weeks and a day or two, so a yearly total can differ by that extra day (under 0.1%).
  *
+ * Instead of `weekly` and `monthly`, `daily` gives one weight for each day of the run. It is
+ * for volumes that follow a calendar the engine does not know; `perDay` is then the average
+ * over those days, and nothing arrives after the last one.
+ *
  * Within each clock hour the rate is constant and arrivals are random (Poisson), so a
  * pattern with no shapes is the same process as random gaps with mean 1440 / perDay.
  * Each arrival uses exactly one random number (inversion of the cumulative rate).
@@ -34,6 +38,8 @@ export interface ArrivalPattern {
   monthly?: readonly number[]
   /** 24 relative weights, one per clock hour (00:00–01:00 first). */
   hourly?: readonly number[]
+  /** Relative weights, one per day of the run, day 0 first. Not together with `weekly` or `monthly`. */
+  daily?: readonly number[]
 }
 
 export interface ArrivalProcess {
@@ -81,6 +87,10 @@ export function validateArrivalPattern(pattern: unknown, path: string): Validati
   checkShape(p.weekly, 7, 'weekly', path, issues)
   checkShape(p.monthly, 12, 'monthly', path, issues)
   checkShape(p.hourly, 24, 'hourly', path, issues)
+  if (p.daily !== undefined) {
+    checkShape(p.daily, Array.isArray(p.daily) ? Math.max(1, p.daily.length) : 1, 'daily', path, issues)
+    if (p.weekly !== undefined || p.monthly !== undefined) issues.push({ path: `${path}.daily`, message: 'daily cannot be combined with weekly or monthly' })
+  }
   return issues
 }
 
@@ -108,6 +118,7 @@ export function compileArrivalPattern(pattern: ArrivalPattern, startDate?: strin
   const basePerMinute = pattern.perDay / MINUTES_PER_DAY
   const weekly = pattern.weekly ? normalise(pattern.weekly) : undefined
   const monthly = pattern.monthly ? normalise(pattern.monthly, DAYS_IN_MONTH) : undefined
+  const daily = pattern.daily ? normalise(pattern.daily) : undefined
   const hourly = pattern.hourly ? normalise(pattern.hourly) : undefined
 
   const firstWeekday = startDate === undefined ? 0 : weekOffsetOfDate(startDate) / MINUTES_PER_DAY
@@ -119,6 +130,7 @@ export function compileArrivalPattern(pattern: ArrivalPattern, startDate?: strin
     let f = dayFactors[day]
     if (f === undefined) {
       f = 1
+      if (daily) f = daily[day] ?? 0
       if (weekly) f *= weekly[(firstWeekday + day) % 7]
       if (monthly) f *= monthly[new Date(startMs + day * MS_PER_DAY).getUTCMonth()]
       dayFactors[day] = f
@@ -131,6 +143,9 @@ export function compileArrivalPattern(pattern: ArrivalPattern, startDate?: strin
     const hour = Math.floor((t - day * MINUTES_PER_DAY) / MINUTES_PER_HOUR)
     return basePerMinute * dayFactor(day) * (hourly ? hourly[hour] : 1)
   }
+
+  /** No work arrives from here on. */
+  const end = daily ? daily.length * MINUTES_PER_DAY : Infinity
 
   // Every shape has a positive weight and every month holds every weekday, so some hour
   // in any year has a positive rate. The guard only protects against bad input slipping
@@ -145,6 +160,7 @@ export function compileArrivalPattern(pattern: ArrivalPattern, startDate?: strin
       let t = now
       let emptyHours = 0
       for (;;) {
+        if (t >= end) return Infinity
         const hourEnd = (Math.floor(t / MINUTES_PER_HOUR) + 1) * MINUTES_PER_HOUR
         const r = rateAt(t)
         if (r > 0) {

@@ -4,7 +4,8 @@
  */
 import { describe, it, expect } from 'vitest'
 import type { Connection, Workflow, WorkflowNode } from '../src/types'
-import { compileWorkflow, runLengthMinutes, BELL_HANDLE_TIME_CV } from '../src/utils/compile-workflow'
+import { compileWorkflow, BELL_HANDLE_TIME_CV } from '../src/utils/compile-workflow'
+import { runLengthMinutes } from '../src/utils/run-period'
 import { runNetwork, trafficRates } from '../src/simulation/des/network'
 import { replicate } from '../src/simulation/des/replications'
 import { createRng } from '../src/simulation/des/rng'
@@ -123,7 +124,7 @@ describe('compile workflow: errors (nothing defaulted silently)', () => {
 
   it('rejects bad inputs', () => {
     const w = base({})
-    w.nodes[0].params = { demandRate: 0, demandUnit: 'week' }
+    w.nodes[0].params = { demandRate: 0, demandUnit: 'year' }
     expect(messages(w)).toMatch(/"Work arriving" must be more than 0.*demand unit/)
     expect(messages(wf([input('in', 5), end('done')], [conn('in', 'claims', 'done')]))).toMatch(/straight to an end point/)
     expect(messages(wf([input('in', 5), step('a', {}), end('done')], [conn('a', 'igo', 'done')]))).toMatch(/has no line/)

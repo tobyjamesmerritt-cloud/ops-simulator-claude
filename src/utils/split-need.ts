@@ -3,16 +3,17 @@ import type { Team } from '../project/project'
 import { WEEKDAYS } from '../simulation/des/calendar'
 import { trafficRatesByType } from '../simulation/des/network'
 import type { ArrivalShape, Workflow } from '../types'
-import { arrivalsBySlot, averagePerDay, DEFAULT_HOURLY, DEFAULT_WEEKLY } from './arrival-shape'
+import { arrivalsBySlot, DEFAULT_HOURLY, DEFAULT_WEEKLY } from './arrival-shape'
+import { averagePerRunDay } from './arrival-volumes'
 import { compileWorkflow } from './compile-workflow'
 import { HOURS, splitSteps } from './split'
 import { allNodes } from './sub-process'
 import { averageMinutes } from './sub-process-times'
 
 /** Average arrivals at an input by weekday and hour. */
-function arrivalsByHour(params: Record<string, unknown> | undefined): number[][] {
+function arrivalsByHour(params: Record<string, unknown> | undefined, settings: Workflow['settings']): number[][] {
   const shape = params?.arrivalShape as ArrivalShape | undefined
-  const perDay = averagePerDay(params)
+  const perDay = averagePerRunDay(params, settings)
   const days = arrivalsBySlot('weekly', shape?.weekly ?? DEFAULT_WEEKLY.map(() => 1), perDay)
   return days.map((n) => arrivalsBySlot('hourly', shape?.hourly ?? DEFAULT_HOURLY.map(() => 1), n))
 }
@@ -41,7 +42,7 @@ export function peopleNeeded(workflow: Workflow, role: Team): number[][] | null 
       // Work that goes round almost without end has no average.
       return null
     }
-    arrivalsByHour(workflow.nodes.find((n) => n.id === source.id)?.params)
+    arrivalsByHour(workflow.nodes.find((n) => n.id === source.id)?.params, workflow.settings)
       .forEach((hours, d) => hours.forEach((n, h) => { out[d][h] += (n * minutesEach) / 60 / working }))
   }
   return out

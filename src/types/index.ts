@@ -60,7 +60,16 @@ export interface Workflow {
     shrinkagePercent?: number
     /** When people work, for every step without its own hours (SIM-112). Missing means DEFAULT_WORKING_HOURS. */
     workingHours?: TeamShift
+    /** How weeks and months fit together (SIM-63). Missing means ordinary calendar months. */
+    calendar?: WorkCalendar
   }
+}
+
+export interface WorkCalendar {
+  /** Ordinary months, or months of whole weeks: how each 13-week quarter is split. */
+  months: 'calendar' | '5-4-4' | '4-5-4' | '4-4-5'
+  /** Month the year of whole weeks starts in, 1 to 12. */
+  yearStart: number
 }
 
 /** "touch": one touch of the work type, from its touch time and touches. Or a curve in minutes. */
@@ -154,9 +163,20 @@ export interface ArrivalShape {
   weekly?: number[]
 }
 
+export type ArrivalUnit = 'hour' | 'day' | 'week' | 'month'
+
+/** A number for each week or month, the same every year. */
+export interface ArrivalVolumes {
+  per: 'week' | 'month'
+  /** 52 numbers, the first week of the year first, or 12 numbers, January first. */
+  values: number[]
+}
+
 export interface InputParams {
   demandRate: number
-  demandUnit: 'hour' | 'day'
+  demandUnit: ArrivalUnit
+  /** Used instead of `demandRate`. Missing means the same average all year. */
+  volumes?: ArrivalVolumes
   demandProfile: 'flat'
   startTime: number
   /** Optional so older files still open; missing means evenly, day and night. */

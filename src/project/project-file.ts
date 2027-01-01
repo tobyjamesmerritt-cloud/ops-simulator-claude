@@ -17,6 +17,8 @@ import { CURVE_LIBRARY } from '../simulation/des/curves'
 import type { WorkflowNode } from '../types'
 import { WHEN_FULL_CHOICES } from '../utils/new-work-limit'
 import { DEFAULT_PARTIES, OWN_PARTY } from '../utils/parties'
+import { PERIODS_PER_YEAR } from '../utils/arrival-volumes'
+import { MONTH_CHOICES } from '../utils/work-calendar'
 import { SHAPE_KINDS, SHAPES } from '../utils/arrival-shape'
 import { WAYS_OUT, wayOutPort } from '../utils/sub-process'
 import { compileWorkflow } from '../utils/compile-workflow'
@@ -187,6 +189,13 @@ function shapeProblems(file: Json): string[] {
     }
   }
 
+  const volumes = (value: unknown, at: string): void => {
+    if (!isObject(value)) { bad(at, 'must be an object'); return }
+    if (value.per !== 'week' && value.per !== 'month') { bad(at, 'needs per as week or month'); return }
+    const count = PERIODS_PER_YEAR[value.per]
+    if (!(Array.isArray(value.values) && value.values.length === count && value.values.every(isNumber))) bad(`${at}.values`, `must be a list of ${count} numbers`)
+  }
+
   text(file, 'name', 'the project')
 
   const teamIds = list(file.teams, 'teams', (team, at) => {
@@ -289,6 +298,7 @@ function shapeProblems(file: Json): string[] {
         if (node.params[key] !== undefined) number(node.params, key, at)
       }
       if (type === 'input' && node.params.arrivalShape !== undefined) arrivalShape(node.params.arrivalShape, `${at}.arrivalShape`)
+      if (type === 'input' && node.params.volumes !== undefined) volumes(node.params.volumes, `${at}.volumes`)
       if (type === 'input') inGroup(node.params, at)
       const mix = type === 'input' ? node.params.workTypeMix : undefined
       if (mix !== undefined && !isObject(mix)) bad(`${at}.workTypeMix`, 'must be an object')
@@ -407,6 +417,14 @@ function shapeProblems(file: Json): string[] {
     number(s, 'speed', 'settings')
     if (s.startDate !== undefined && !isRealDate(s.startDate)) bad('settings', 'needs startDate as a real date, "YYYY-MM-DD"')
     if (s.workingHours !== undefined) shift(s.workingHours, 'settings.workingHours')
+    if (s.calendar !== undefined) {
+      const c = s.calendar
+      if (!isObject(c)) bad('settings.calendar', 'must be an object')
+      else {
+        if (!MONTH_CHOICES.some((m) => m.id === c.months)) bad('settings.calendar', `needs months as ${MONTH_CHOICES.map((m) => m.id).join(', ')}`)
+        if (!(Number.isInteger(c.yearStart) && (c.yearStart as number) >= 1 && (c.yearStart as number) <= 12)) bad('settings.calendar', 'needs yearStart as a month, 1 to 12')
+      }
+    }
     if (s.shrinkagePercent !== undefined) number(s, 'shrinkagePercent', 'settings')
   }
   return out
