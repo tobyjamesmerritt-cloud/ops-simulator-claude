@@ -68,6 +68,8 @@ function roundKeepingTotal(values: readonly number[]): number[] {
   let exact = 0
   let given = 0
   return values.map((v) => {
+    // An empty box stays empty, and leaves the rest alone.
+    if (Number.isNaN(v)) return v
     exact += v * scale
     const next = Math.round(exact) - given
     given += next
@@ -88,7 +90,8 @@ export function convertVolumes(volumes: ArrivalVolumes, per: PeriodKind, calenda
   // 52 weeks are a day or two short of 12 calendar months.
   const wanted = volumes.values.reduce((a, b) => a + b, 0)
   const got = values.reduce((a, b) => a + b, 0)
-  return { per, values: roundKeepingTotal(got > 0 ? values.map((v) => (v * wanted) / got) : values) }
+  // With an empty box there is no total to keep.
+  return { per, values: roundKeepingTotal(got > 0 && Number.isFinite(wanted) ? values.map((v) => (v * wanted) / got) : values) }
 }
 
 /** Gives an input a number for each week or month of its own, starting at its average, or one average again. */
@@ -132,11 +135,11 @@ export function setVolumes(workflow: Workflow, inputId: string, index: number, n
   return updateNode(workflow, inputId, { params: { volumes: { ...volumes, values } } })
 }
 
-/** Numbers copied from a spreadsheet, in a row or a column. Null when the text is one number or not only numbers. */
+/** Numbers copied from a spreadsheet, in a row or a column. A blank cell is NaN, an empty box. Null when the text is one cell or not only numbers. */
 export function pastedNumbers(text: string): number[] | null {
-  const cells = text.trim().split(/[\t\r\n]+/).map((c) => c.trim().replace(/[,\s](?=\d{3}(\D|$))/g, ''))
+  const cells = text.replace(/[\r\n]+$/, '').split(/\r\n|[\t\r\n]/).map((c) => c.trim().replace(/[,\s](?=\d{3}(\D|$))/g, ''))
   const numbers = cells.map((c) => (c === '' ? NaN : Number(c)))
-  return cells.length > 1 && numbers.every(Number.isFinite) ? numbers : null
+  return cells.length > 1 && cells.some((c) => c !== '') && cells.every((c, i) => c === '' || Number.isFinite(numbers[i])) ? numbers : null
 }
 
 /** e.g. "week" when the input has a number for each week. */

@@ -86,6 +86,8 @@ export interface CompileIssue {
   message: string
   /** The app can put this right: `fixOverflow` on the step or sub-process with this id. */
   fixOverflow?: true
+  /** Only the period of the run is wrong, so choosing another one in the Run box can solve it. */
+  wrongPeriod?: true
 }
 
 /** A step's limit on new work, as set and for the whole step. */
@@ -242,8 +244,11 @@ export function compileWorkflow(drawn: Workflow): CompileResult {
       const byDay = volumes && volumesIssue(volumes) === null ? runVolumeByDay(volumes, workflow.settings, (p?.arrivalShape as ArrivalShape | undefined)?.weekly) : undefined
       const inRun = byDay?.reduce((a, b) => a + b, 0) ?? 0
       if (volumes) {
-        const issue = volumesIssue(volumes) ?? (inRun === 0 ? `No work arrives in the period of the run. Put a number above 0 in a ${volumes.per} that the run covers.` : null)
+        const issue = volumesIssue(volumes)
         if (issue) err(n.id, `Input "${name}": ${issue}`)
+        else if (inRun === 0) {
+          errors.push({ id: n.id, wrongPeriod: true, message: `Input "${name}": No work arrives in the period of the run. Run another period, or put a number above 0 in a ${volumes.per} that the run covers.` })
+        }
       } else if (!(rate !== undefined && rate > 0)) err(n.id, `Input "${name}": "Work arriving" must be more than 0.`)
       const knownUnit = unit === 'hour' || unit === 'day' || unit === 'week' || unit === 'month'
       if (!knownUnit) err(n.id, `"${name}": demand unit must be "hour", "day", "week" or "month"`)

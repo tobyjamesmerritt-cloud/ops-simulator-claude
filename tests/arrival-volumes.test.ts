@@ -139,7 +139,11 @@ describe('a number for each week or month', () => {
     expect(errors(map({ volumes: byMonth(values), demandUnit: 'month' }))).toEqual(['Input "Calls": Arrivals for each month: July needs a number, 0 or more.'])
     const summer = Array<number>(12).fill(0)
     summer[6] = 10
-    expect(errors(map({ volumes: byMonth(summer), demandUnit: 'month' }))).toEqual(['Input "Calls": No work arrives in the period of the run. Put a number above 0 in a month that the run covers.'])
+    // Marked, so that the Run box still opens and another period can be chosen.
+    expect(compileWorkflow(map({ volumes: byMonth(summer), demandUnit: 'month' })).errors).toEqual([
+      { id: 'in', wrongPeriod: true, message: 'Input "Calls": No work arrives in the period of the run. Run another period, or put a number above 0 in a month that the run covers.' },
+    ])
+    expect(errors(map({ volumes: byMonth(summer), demandUnit: 'month' }, { startDate: '2027-07-05' }))).toEqual([])
   })
 })
 
@@ -176,6 +180,14 @@ describe('changing between units', () => {
     expect(march.values.slice(7, 14)).toEqual([0, 70, 70, 70, 70, 30, 0])
   })
 
+  it('an empty box only empties the periods it is part of', () => {
+    const values = Array<number>(52).fill(700)
+    values[20] = NaN // May 24 to 30
+    const months = convertVolumes(byWeek(values), 'month', CALENDAR, dayOfDate('2027-01-04')).values
+    expect(months.map(Number.isNaN)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((m) => m === 4))
+    expect(months[5]).toBe(3000)
+  })
+
   it('the unit can go to a day, which gives one average again', () => {
     const w = map({ volumes: byWeek(Array(52).fill(700)), demandUnit: 'week' })
     expect(params(setUnit(w, 'in', 'day'))).toMatchObject({ demandUnit: 'day', demandRate: 100, volumes: undefined })
@@ -186,6 +198,7 @@ describe('changing between units', () => {
   it('a column from a spreadsheet fills the boxes from the one it is pasted in', () => {
     expect(pastedNumbers('1,200\r\n1 300\r\n1400.5\r\n')).toEqual([1200, 1300, 1400.5])
     expect(pastedNumbers('10\t20')).toEqual([10, 20])
+    expect(pastedNumbers('10\n\n30\n')).toEqual([10, NaN, 30]) // a blank week stays in its place
     expect(pastedNumbers('1200')).toBeNull()
     expect(pastedNumbers('Jan\n12')).toBeNull()
     const order = [3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2]

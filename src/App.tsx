@@ -63,7 +63,7 @@ export default function App() {
 
   /** Asks for the period first. A map that can't run says why straight away instead. */
   const askToRun = (): void => {
-    if (compileWorkflow(useWorkflowStore.getState().workflow).model) setChoosingPeriod(true)
+    if (compileWorkflow(useWorkflowStore.getState().workflow).errors.every((e) => e.wrongPeriod)) setChoosingPeriod(true)
     else run()
   }
 
